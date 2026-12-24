@@ -262,10 +262,20 @@ Section "Xournal++" SecXournalpp
 	WriteRegStr SHCTX "Software\Xournal++" "" '"$INSTDIR"'
 
 	; Set program information
-	WriteRegStr SHCTX "Software\Classes\Applications\xournalpp.exe" "" '"$INSTDIR\bin\xournalpp-wrapper.exe"'
+	WriteRegStr SHCTX "Software\Classes\Applications\xournalpp.exe" "" '"$INSTDIR\bin\xournalpp.exe"'
 	WriteRegStr SHCTX "Software\Classes\Applications\xournalpp.exe" "FriendlyAppName" "Xournal++"
-	WriteRegExpandStr SHCTX "Software\Classes\Applications\xournalpp.exe" "DefaultIcon" '"$INSTDIR\bin\xournalpp-wrapper.exe",0'
-	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\App Paths\xournalpp.exe" "" '"$INSTDIR\bin\xournalpp-wrapper.exe"'
+	WriteRegExpandStr SHCTX "Software\Classes\Applications\xournalpp.exe" "DefaultIcon" '"$INSTDIR\bin\xournalpp.exe",0'
+	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\App Paths\xournalpp.exe" "" '"$INSTDIR\bin\xournalpp.exe"'
+
+	; Register Windows 10/11 Default Apps Capabilities
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities" "ApplicationName" "Xournal++"
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities" "ApplicationDescription" "Xournal++ Modern PDF & Note Studio"
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities" "ApplicationIcon" '"$INSTDIR\bin\xournalpp.exe",0'
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities\FileAssociations" ".pdf" "Xournal++.AnnotatePdf"
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities\FileAssociations" ".xopp" "Xournal++.File"
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities\FileAssociations" ".xopt" "Xournal++.Template"
+	WriteRegStr SHCTX "Software\Xournal++\Capabilities\FileAssociations" ".xoj" "Xournal++.Xournal"
+	WriteRegStr SHCTX "Software\RegisteredApplications" "Xournal++" "Software\Xournal++\Capabilities"
 
 	; Add file type information
 	!insertmacro RegisterExt ".xopp" "Xournal++.File"
@@ -273,7 +283,7 @@ Section "Xournal++" SecXournalpp
 	!insertmacro RegisterExt ".xoj" "Xournal++.Xournal"
 	!insertmacro RegisterExt ".pdf" "Xournal++.AnnotatePdf"
 	push $R0
-	StrCpy $R0 "$INSTDIR\bin\xournalpp-wrapper.exe"
+	StrCpy $R0 "$INSTDIR\bin\xournalpp.exe"
 	!insertmacro AddProgId "Xournal++.File" "$R0" "Xournal++ file"
 	!insertmacro AddProgId "Xournal++.Template" "$R0" "Xournal++ template file"
 	!insertmacro AddProgId "Xournal++.Xournal" "$R0" "Xournal file"
@@ -283,7 +293,7 @@ Section "Xournal++" SecXournalpp
 	; Create uninstaller
 	WriteUninstaller "$INSTDIR\Uninstall.exe"
 	; Add uninstall entry. See https://docs.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key
-	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Xournal++" "DisplayIcon" '"$INSTDIR\bin\xournalpp-wrapper.exe"'
+	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Xournal++" "DisplayIcon" '"$INSTDIR\bin\xournalpp.exe"'
 	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Xournal++" "DisplayName" "Xournal++"
 	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Xournal++" "DisplayVersion" "${XOURNALPP_VERSION}"
 	WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Xournal++" "Publisher" "The Xournal++ Team"
@@ -296,7 +306,7 @@ Section "Xournal++" SecXournalpp
 	!insertmacro MUI_STARTMENU_WRITE_BEGIN Application
 		;Create shortcuts
 		CreateDirectory "$SMPROGRAMS\$StartMenuFolder"
-		CreateShortcut "$SMPROGRAMS\$StartMenuFolder\Xournal++.lnk" '"$INSTDIR\bin\xournalpp-wrapper.exe"'
+		CreateShortcut "$SMPROGRAMS\$StartMenuFolder\Xournal++.lnk" '"$INSTDIR\bin\xournalpp.exe"'
 		CreateShortcut "$SMPROGRAMS\$StartMenuFolder\Uninstall.lnk" '"$INSTDIR\Uninstall.exe"'
 		
 		!insertmacro RefreshShellIconCreate "$SMPROGRAMS\$StartMenuFolder\Xournal++.lnk"
@@ -338,6 +348,7 @@ Section "Uninstall"
 	${ENDIF}
 
 	; Remove registry keys
+	DeleteRegValue SHCTX "Software\RegisteredApplications" "Xournal++"
 	DeleteRegKey SHCTX "Software\Xournal++"
 	DeleteRegKey SHCTX "Software\Classes\Applications\xournalpp.exe"
 	DeleteRegKey SHCTX "Software\Microsoft\Windows\CurrentVersion\App Paths\xournalpp.exe"
