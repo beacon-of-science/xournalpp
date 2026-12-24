@@ -70,7 +70,8 @@ xoj::SaveExportDialog::SaveExportDialog(Settings* settings, fs::path suggestedPa
 void xoj::SaveExportDialog::showSaveFileDialog(GtkWindow* parent, Settings* settings, fs::path suggestedPath,
                                                xoj::util::move_only_function<void(std::optional<fs::path>)> callback) {
     auto popup = xoj::popup::PopupWindowWrapper<SaveExportDialog>(settings, std::move(suggestedPath), _("Save File"),
-                                                                  _("Save"), xoj::FileTypes::XOPP, std::move(callback));
+                                                                  _("Save"), xoj::FileTypes::PDF, std::move(callback));
+    xoj::addFilterForFile(popup.getPopup()->getFileChooser(), xoj::FileTypes::XOPP);
     popup.showNative(parent);
 }
 

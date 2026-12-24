@@ -914,6 +914,15 @@ auto Settings::load() -> bool {
         ms.setBool("migrated", true);
     }
 
+    int zMode = 0;
+    if (ms.getInt("PdfOpenZoomMode", zMode)) {
+        this->pdfOpenZoomMode = std::clamp(zMode, 0, 3);
+    }
+    int zPct = 115;
+    if (ms.getInt("PdfOpenZoomPercent", zPct)) {
+        this->pdfOpenZoomPercent = std::clamp(zPct, 50, 250);
+    }
+
     // This must be done before the color palette to ensure the color names are translated properly
 #ifdef _WIN32
     _putenv_s("LANGUAGE", this->preferredLocale.c_str());
@@ -2181,6 +2190,30 @@ void Settings::setPDFPageRerenderThreshold(double threshold) {
 }
 
 auto Settings::getPdfPageCacheSize() const -> int { return this->pdfPageCacheSize; }
+
+auto Settings::getPdfOpenZoomMode() const -> int { return this->pdfOpenZoomMode; }
+
+void Settings::setPdfOpenZoomMode(int mode) {
+    mode = std::clamp(mode, 0, 3);
+    if (this->pdfOpenZoomMode == mode) {
+        return;
+    }
+    this->pdfOpenZoomMode = mode;
+    getCustomElement("modernStudio").setInt("PdfOpenZoomMode", mode);
+    save();
+}
+
+auto Settings::getPdfOpenZoomPercent() const -> int { return this->pdfOpenZoomPercent; }
+
+void Settings::setPdfOpenZoomPercent(int percent) {
+    percent = std::clamp(percent, 50, 250);
+    if (this->pdfOpenZoomPercent == percent) {
+        return;
+    }
+    this->pdfOpenZoomPercent = percent;
+    getCustomElement("modernStudio").setInt("PdfOpenZoomPercent", percent);
+    save();
+}
 
 void Settings::setPdfPageCacheSize(int size) {
     if (this->pdfPageCacheSize == size) {

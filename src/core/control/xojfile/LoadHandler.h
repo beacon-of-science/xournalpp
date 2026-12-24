@@ -70,6 +70,13 @@ public:
     std::unique_ptr<Document> loadDocument(fs::path const& filepath);
 
     /**
+     * Load a document directly from an embedded XML buffer (e.g. from an editable Hybrid PDF)
+     * using preloaded clean base PDF bytes without touching disk locks.
+     */
+    std::unique_ptr<Document> loadDocumentFromXmlBuffer(std::string xmlContent, const fs::path& pdfFilepath,
+                                                        std::unique_ptr<std::string> cleanPdfBytes);
+
+    /**
      * The attached PDF file was not found.
      * Here "attached" refers to either a file in the zip archive, or a file in
      * the same directory as the document prefixed with the filename of the
@@ -185,6 +192,7 @@ private:
     std::vector<std::string>* errorMessages;
 
     fs::path missingPdf;
+    std::unique_ptr<std::string> preloadedPdfBytes;
     bool attachedPdfMissing;
     bool pdfFilenameParsed;
 

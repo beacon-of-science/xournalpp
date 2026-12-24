@@ -181,6 +181,7 @@ public:
     void saveSettings();
 
     void updateWindowTitle();
+    void applyPreferredOpenZoom(int targetPage = -1);
     void setViewPairedPages(bool enabled);
     void setViewFullscreenMode(bool enabled);
     void setViewPresentationMode(bool enabled);

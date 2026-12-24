@@ -87,6 +87,7 @@
 #include "model/TexImage.h"                                      // for TexI...
 #include "model/Text.h"                                          // for Text
 #include "model/XojPage.h"                                       // for XojPage
+#include "pdf/base/InplacePdfPersistence.h"                      // for InplacePdfPersistence
 #include "pdf/base/XojPdfPage.h"                                 // for XojP...
 #include "plugin/PluginController.h"                             // for Plug...
 #include "settings/RecolorParameters.h"                          // for RecolorParameters
@@ -1709,12 +1710,22 @@ void Control::openXoppFile(fs::path filepath, int scrollToPage, std::function<vo
 
 bool Control::openPdfFile(fs::path filepath, bool attachToDocument, int scrollToPage) {
     this->getCursor()->setCursorBusy(true);
-    auto doc = std::make_unique<Document>(this);
-    bool success = doc->readPdf(filepath, /*initPages=*/true, attachToDocument);
-    if (success) {
+    std::unique_ptr<Document> doc;
+    bool success = false;
+    std::string errMsg;
+    if (!attachToDocument) {
+        success = InplacePdfPersistence::openEditablePdf(this, filepath, doc, errMsg);
+    } else {
+        doc = std::make_unique<Document>(this);
+        success = doc->readPdf(filepath, /*initPages=*/true, attachToDocument);
+        if (!success) {
+            errMsg = doc->getLastErrorMsg();
+        }
+    }
+    if (success && doc) {
         this->replaceDocument(std::move(doc), scrollToPage);
     } else {
-        std::string msg = FS(_F("Error reading PDF file \"{1}\"\n{2}") % filepath.u8string() % doc->getLastErrorMsg());
+        std::string msg = FS(_F("Error reading PDF file \"{1}\"\n{2}") % filepath.u8string() % errMsg);
         XojMsgBox::showErrorToUser(this->getGtkWindow(), msg);
     }
     this->getCursor()->setCursorBusy(false);
@@ -1844,9 +1855,68 @@ void Control::openFile(fs::path filepath, std::function<void(bool)> callback, in
             false, true, forceOpen);
 }
 
+void Control::applyPreferredOpenZoom(int targetPage) {
+    if (!this->win || !this->zoom || !this->settings) {
+        return;
+    }
+    if (this->doc->getPageCount() == 0) {
+        return;
+    }
+    const size_t pageIdx =
+            (targetPage >= 0 && static_cast<size_t>(targetPage) < this->doc->getPageCount()) ?
+                    static_cast<size_t>(targetPage) :
+                    0;
+    XojPageView* pv = this->win->getXournal()->getViewFor(pageIdx);
+    if (!pv) {
+        return;
+    }
+    auto rect = this->zoom->getVisibleRect();
+    if (rect.width < 120.0 || rect.height < 120.0) {
+        return;
+    }
+
+    const double pageW = std::max(1.0, pv->getWidth());
+    const double pageH = std::max(1.0, pv->getHeight());
+    const double z100 = this->zoom->getZoom100Value();
+    const int mode = this->settings->getPdfOpenZoomMode();
+
+    switch (mode) {
+        case 0: {  // Comfortable width (86% of viewport width, capped at 160%)
+            this->zoom->setZoomFitMode(false);
+            const double targetZoom = std::min((rect.width * 0.86) / pageW, 1.60 * z100);
+            this->zoom->setZoom(targetZoom);
+            break;
+        }
+        case 1: {  // Full Fit Width
+            this->zoom->updateZoomFitValue(pageIdx);
+            this->zoom->setZoomFitMode(true);
+            break;
+        }
+        case 2: {  // Fit Entire Page
+            this->zoom->setZoomFitMode(false);
+            const double zx = std::max(100.0, rect.width - 36.0) / pageW;
+            const double zy = std::max(100.0, rect.height - 96.0) / pageH;
+            this->zoom->setZoom(std::min(zx, zy));
+            break;
+        }
+        case 3: {  // Custom fixed percentage
+            this->zoom->setZoomFitMode(false);
+            const double pct = std::clamp(this->settings->getPdfOpenZoomPercent(), 50, 250) / 100.0;
+            this->zoom->setZoom(pct * z100);
+            break;
+        }
+        default:
+            this->zoom->setZoomFitMode(false);
+            this->zoom->setZoom(std::min((rect.width * 0.86) / pageW, 1.60 * z100));
+            break;
+    }
+    this->zoom->updateZoomFitValue(pageIdx);
+}
+
 void Control::fileLoaded(int scrollToPage) {
     this->doc->lock_shared();
     auto filepath = this->doc->getEvMetadataFilename();
+    const bool hasPdf = this->doc->getPdfPageCount() > 0;
     this->doc->unlock_shared();
 
     if (!filepath.empty()) {
@@ -1859,15 +1929,22 @@ void Control::fileLoaded(int scrollToPage) {
         }
         RecentManager::addRecentFileFilename(filepath);
 
-        if (settings->getForceZoomToFitOnLoad()) {
-            zoom->updateZoomFitValue();
-            zoom->setZoomFitMode(true);
+        if (hasPdf || settings->getForceZoomToFitOnLoad()) {
+            applyPreferredOpenZoom(scrollToPage);
         }
-
     } else {
-        zoom->updateZoomFitValue();
-        zoom->setZoomFitMode(true);
+        applyPreferredOpenZoom(scrollToPage);
     }
+
+    // Re-apply once after GTK completes initial window size allocation on startup
+    g_idle_add(
+            [](gpointer data) -> gboolean {
+                auto* pair = static_cast<std::pair<Control*, int>*>(data);
+                pair->first->applyPreferredOpenZoom(pair->second);
+                delete pair;
+                return G_SOURCE_REMOVE;
+            },
+            new std::pair<Control*, int>(this, scrollToPage));
 
     updateWindowTitle();
     win->getXournal()->forceUpdatePagenumbers();
@@ -2203,7 +2280,7 @@ void Control::saveImpl(bool saveAs, std::function<void(bool)> callback) {
         this->doc->lock_shared();
         this->doc->setCreateBackupOnSave(false);
         auto suggestedPath = this->doc->createSaveFoldername(this->settings->getLastSavePath());
-        suggestedPath /= this->doc->createSaveFilename(Document::XOPP, this->settings->getDefaultSaveName());
+        suggestedPath /= this->doc->createSaveFilename(Document::PDF, this->settings->getDefaultSaveName());
         this->doc->unlock_shared();
         xoj::SaveExportDialog::showSaveFileDialog(getGtkWindow(), settings, std::move(suggestedPath),
                                                   [doSave = std::move(doSave), ctrl = this](std::optional<fs::path> p) {

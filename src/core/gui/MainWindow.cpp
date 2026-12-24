@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <regex>
 
 #include <gdk-pixbuf/gdk-pixbuf.h>  // for gdk_pixbuf_new_fr...
@@ -59,6 +60,23 @@
 #define Point Point_CF
 #include <CoreFoundation/CoreFoundation.h>
 #undef Point
+#endif
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <gdk/gdkwin32.h>
+#include <imm.h>
+#ifdef DELETE
+#undef DELETE
+#endif
+#ifdef ERROR
+#undef ERROR
+#endif
 #endif
 
 using std::string;
@@ -175,6 +193,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     });
 
     this->topPillRevealer = get("topPillRevealer");
+    this->topPillContainer = get("topPillContainer");
+    if (this->topPillContainer) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->topPillContainer), "pill-size-lg");
+    }
     if (this->topPillRevealer) {
         gtk_overlay_add_overlay(overlay, this->topPillRevealer);
         gtk_overlay_set_overlay_pass_through(overlay, this->topPillRevealer, false);
@@ -246,6 +268,23 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     g_signal_connect(this->window, "key-press-event", G_CALLBACK(keyPropagate), nullptr);
     g_signal_connect(this->window, "key-release-event", G_CALLBACK(keyPropagate), nullptr);
 
+    g_signal_connect_after(this->window, "realize",
+                           G_CALLBACK(+[](GtkWidget*, gpointer self) {
+                               static_cast<MainWindow*>(self)->syncImeForFocus();
+                           }),
+                           this);
+    g_signal_connect(this->window, "focus-in-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer self) -> gboolean {
+                         static_cast<MainWindow*>(self)->syncImeForFocus();
+                         return FALSE;
+                     }),
+                     this);
+    g_signal_connect_after(this->window, "set-focus",
+                           G_CALLBACK(+[](GtkWindow*, GtkWidget*, gpointer self) {
+                               static_cast<MainWindow*>(self)->syncImeForFocus();
+                           }),
+                           this);
+
     updateScrollbarSidebarPosition();
 
     gtk_window_set_default_size(GTK_WINDOW(this->window), control->getSettings()->getMainWndWidth(),
@@ -292,7 +331,13 @@ void MainWindow::populate(GladeSearchpath* gladeSearchPath) {
 
 GMenuModel* MainWindow::getMenuModel() const { return menubar->getModel(); }
 
-MainWindow::~MainWindow() { stopSidebarAnimation(); }
+MainWindow::~MainWindow() {
+    if (this->pillResizeIdleId != 0) {
+        g_source_remove(this->pillResizeIdleId);
+        this->pillResizeIdleId = 0;
+    }
+    stopSidebarAnimation();
+}
 
 struct ThemeProperties {
     bool dark;
@@ -952,9 +997,151 @@ void MainWindow::toggleMenubarVisibility() {
     control->setShowMenubar(nextVis);
 }
 
+void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride) {
+#ifdef _WIN32
+    if (!this->window || !gtk_widget_get_realized(this->window)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(this->window));
+    const bool editableFocused = focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused));
+    const bool textEditorActive = textEditorOverride.has_value() ?
+                                          *textEditorOverride :
+                                          (this->xournal && this->xournal->getTextEditor() != nullptr);
+    const bool enableIme = editableFocused || textEditorActive;
+    ImmAssociateContextEx(hwnd, nullptr, enableIme ? IACE_DEFAULT : 0);
+#else
+    (void)textEditorOverride;
+#endif
+}
+
 bool MainWindow::isTopPillVisible() const {
     return this->topPillRevealer && !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
            gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+}
+
+int MainWindow::getTopPillClearance() const {
+    if (!isTopPillVisible()) {
+        return 0;
+    }
+    switch (this->pillScaleTier) {
+        case PillScaleTier::Large:
+            return 90;
+        case PillScaleTier::Medium:
+            return 76;
+        case PillScaleTier::Compact:
+            return 64;
+    }
+    return 90;
+}
+
+void MainWindow::scheduleTopPillScaleTierForWidth(int vpWidth) {
+    PillScaleTier next = this->pillScaleTier;
+    switch (this->pillScaleTier) {
+        case PillScaleTier::Large:
+            if (vpWidth < 930) {
+                next = PillScaleTier::Compact;
+            } else if (vpWidth < 1330) {
+                next = PillScaleTier::Medium;
+            }
+            break;
+        case PillScaleTier::Medium:
+            if (vpWidth >= 1360) {
+                next = PillScaleTier::Large;
+            } else if (vpWidth < 930) {
+                next = PillScaleTier::Compact;
+            }
+            break;
+        case PillScaleTier::Compact:
+            if (vpWidth >= 1360) {
+                next = PillScaleTier::Large;
+            } else if (vpWidth >= 960) {
+                next = PillScaleTier::Medium;
+            }
+            break;
+    }
+
+    if (next == this->pillScaleTier) {
+        return;
+    }
+    this->pillScaleTier = next;
+    if (this->pillResizeIdleId == 0) {
+        this->pillResizeIdleId = g_idle_add(
+                +[](gpointer selfPtr) -> gboolean {
+                    auto* self = static_cast<MainWindow*>(selfPtr);
+                    self->pillResizeIdleId = 0;
+                    self->applyTopPillScaleTier(self->pillScaleTier);
+                    return G_SOURCE_REMOVE;
+                },
+                this);
+    }
+}
+
+void MainWindow::applyTopPillScaleTier(PillScaleTier tier) {
+    if (this->topPillContainer) {
+        GtkStyleContext* ctx = gtk_widget_get_style_context(this->topPillContainer);
+        gtk_style_context_remove_class(ctx, "pill-size-lg");
+        gtk_style_context_remove_class(ctx, "pill-size-md");
+        gtk_style_context_remove_class(ctx, "pill-size-sm");
+        switch (tier) {
+            case PillScaleTier::Large:
+                gtk_style_context_add_class(ctx, "pill-size-lg");
+                break;
+            case PillScaleTier::Medium:
+                gtk_style_context_add_class(ctx, "pill-size-md");
+                break;
+            case PillScaleTier::Compact:
+                gtk_style_context_add_class(ctx, "pill-size-sm");
+                break;
+        }
+    }
+
+    const int iconSize = (tier == PillScaleTier::Large) ? 28 : ((tier == PillScaleTier::Medium) ? 23 : 19);
+    auto hasComboArrowAncestor = [](GtkWidget* w) {
+        for (GtkWidget* cur = w; cur != nullptr; cur = gtk_widget_get_parent(cur)) {
+            if (gtk_style_context_has_class(gtk_widget_get_style_context(cur), "combo-arrow-btn")) {
+                return true;
+            }
+            if (GTK_IS_TOOLBAR(cur)) {
+                break;
+            }
+        }
+        return false;
+    };
+    std::function<void(GtkWidget*)> rescaleIcons = [&](GtkWidget* w) {
+        if (!w) {
+            return;
+        }
+        if (GTK_IS_IMAGE(w) && !hasComboArrowAncestor(w)) {
+            GtkImage* img = GTK_IMAGE(w);
+            if (gtk_image_get_storage_type(img) == GTK_IMAGE_ICON_NAME) {
+                gtk_image_set_pixel_size(img, iconSize);
+            }
+        }
+        if (GTK_IS_CONTAINER(w)) {
+            GList* children = gtk_container_get_children(GTK_CONTAINER(w));
+            for (GList* it = children; it != nullptr; it = it->next) {
+                rescaleIcons(GTK_WIDGET(it->data));
+            }
+            g_list_free(children);
+        }
+    };
+    if (this->toolbarWidgets[1]) {
+        rescaleIcons(this->toolbarWidgets[1].get());
+    }
+    if (this->topPillRevealer) {
+        gtk_widget_queue_resize(this->topPillRevealer);
+    }
+    if (this->xournal) {
+        this->xournal->layoutPages();
+    }
 }
 
 void MainWindow::notifyToolColorChanged() {
@@ -969,14 +1156,28 @@ bool MainWindow::getTopPillOverlayPosition(GtkOverlay* overlay, GtkWidget* widge
         return false;
     }
 
-    GtkRequisition natural{};
-    gtk_widget_get_preferred_size(widget, nullptr, &natural);
-    alloc->width = natural.width;
-    alloc->height = natural.height;
-
     const int vpWidth = gtk_widget_get_allocated_width(win->winXournal);
-    int relX = std::max(12, (vpWidth - alloc->width) / 2);
-    int relY = 12;
+    if (vpWidth <= 0) {
+        return false;
+    }
+    win->scheduleTopPillScaleTierForWidth(vpWidth);
+
+    const int marginX = (vpWidth >= 1100) ? 14 : ((vpWidth >= 720) ? 8 : 4);
+    const int targetWidth = std::max(120, vpWidth - 2 * marginX);
+
+    int minH = 0;
+    int natH = 0;
+    gtk_widget_get_preferred_height_for_width(widget, targetWidth, &minH, &natH);
+    if (natH <= 0) {
+        GtkRequisition nat{};
+        gtk_widget_get_preferred_size(widget, nullptr, &nat);
+        natH = nat.height;
+    }
+
+    alloc->width = targetWidth;
+    alloc->height = std::max(34, natH);
+    const int relX = marginX;
+    const int relY = (vpWidth >= 960) ? 8 : 5;
 
     gtk_widget_translate_coordinates(win->winXournal, GTK_WIDGET(overlay), relX, relY, &alloc->x, &alloc->y);
     return true;
@@ -1050,6 +1251,7 @@ void MainWindow::loadToolbar(ToolbarData* d) {
         gtk_widget_set_visible(this->topPillRevealer, true);
         gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
         gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
+        applyTopPillScaleTier(this->pillScaleTier);
     }
 }
 

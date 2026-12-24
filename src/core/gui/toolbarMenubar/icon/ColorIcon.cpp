@@ -32,14 +32,27 @@ auto newGdkPixbuf(Color color, int size, bool circle, std::optional<Color> secon
         const double mid = .5 * size;
         const double radius = mid - PADDING;
         cairo_arc(cr.get(), mid, mid, radius, 0, 2 * M_PI);
+        cairo_fill_preserve(cr.get());
+        cairo_set_source_rgba(cr.get(), 0, 0, 0, 0.25);
+        cairo_set_line_width(cr.get(), 1);
+        cairo_stroke(cr.get());
     } else {
-        cairo_rectangle(cr.get(), PADDING, PADDING, size - 2 * PADDING, size - 2 * PADDING);
+        const double x = PADDING;
+        const double y = PADDING;
+        const double w = size - 2 * PADDING;
+        const double h = size - 2 * PADDING;
+        const double r = 6.0;
+        cairo_new_sub_path(cr.get());
+        cairo_arc(cr.get(), x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+        cairo_arc(cr.get(), x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+        cairo_arc(cr.get(), x + r, y + h - r, r, M_PI * 0.5, M_PI);
+        cairo_arc(cr.get(), x + r, y + r, r, M_PI, M_PI * 1.5);
+        cairo_close_path(cr.get());
+        cairo_fill_preserve(cr.get());
+        cairo_set_source_rgba(cr.get(), 0, 0, 0, 0.22);
+        cairo_set_line_width(cr.get(), 1);
+        cairo_stroke(cr.get());
     }
-    cairo_fill_preserve(cr.get());
-
-    cairo_set_source_rgba(cr.get(), 0, 0, 0, 1);
-    cairo_set_line_width(cr.get(), 1);
-    cairo_stroke(cr.get());
 
     if (secondaryColor) {
         // Draw an indicator for the secondary color

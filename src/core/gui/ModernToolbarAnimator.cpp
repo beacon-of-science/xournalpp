@@ -6,7 +6,7 @@
 
 namespace {
 constexpr double ANIM_STIFFNESS = 22.0;  // framerate-independent exponential decay
-constexpr double CORNER_RADIUS = 9.0;
+constexpr double CORNER_RADIUS = 12.0;
 constexpr double INSET_X = 2.0;
 constexpr double INSET_Y = 2.0;
 
@@ -102,7 +102,7 @@ bool ModernToolbarAnimator::findActiveToolRect(GdkRectangle& outRect) const {
     const int n = gtk_toolbar_get_n_items(this->toolbar);
     for (int i = 0; i < n; i++) {
         GtkToolItem* item = gtk_toolbar_get_nth_item(this->toolbar, i);
-        if (!item || !gtk_widget_get_visible(GTK_WIDGET(item))) {
+        if (!item || !gtk_widget_get_visible(GTK_WIDGET(item)) || !gtk_widget_get_child_visible(GTK_WIDGET(item))) {
             continue;
         }
         GtkWidget* btn = findToggleButtonInItem(GTK_WIDGET(item));
@@ -232,8 +232,8 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
         cairo_stroke(cr);
 
         // Dynamic pen-color indicator bar at the bottom of the pill
-        const double barW = std::min(16.0, std::max(8.0, self->currW * 0.45));
-        const double barH = 2.5;
+        const double barW = std::min(22.0, std::max(12.0, self->currW * 0.50));
+        const double barH = 3.2;
         const double barX = self->currX + (self->currW - barW) * 0.5;
         const double barY = self->currY + self->currH - barH - 2.0;
         drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);

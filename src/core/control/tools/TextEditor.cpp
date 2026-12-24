@@ -14,6 +14,7 @@
 #include "control/actions/ActionDatabase.h"
 #include "control/settings/Settings.h"
 #include "gui/FlyingClickableIcon.h"
+#include "gui/MainWindow.h"
 #include "gui/XournalppCursor.h"  // for XournalppCursor
 #include "model/Document.h"       // for Document
 #include "model/Font.h"           // for XojFont
@@ -153,6 +154,10 @@ TextEditor::TextEditor(Control* control, const PageRef& page, GtkWidget* xournal
             this->cursorBlinkingTimeOn = cursorBlinkingPeriod * CURSOR_ON_MULTIPLIER / CURSOR_DIVIDER;
             this->cursorBlinkingTimeOff = cursorBlinkingPeriod - this->cursorBlinkingTimeOn;
         }
+    }
+
+    if (this->control && this->control->getWindow()) {
+        this->control->getWindow()->syncImeForFocus(true);
     }
 
     gtk_im_context_set_client_widget(this->imContext.get(), this->xournalWidget);
@@ -304,6 +309,10 @@ TextEditor::TextEditor(Control* control, const PageRef& page, GtkWidget* xournal
 
 TextEditor::~TextEditor() {
     gtk_im_context_focus_out(this->imContext.get());
+
+    if (this->control && this->control->getWindow()) {
+        this->control->getWindow()->syncImeForFocus(false);
+    }
 
     this->xournalWidget = nullptr;
     control->setCopyCutEnabled(false);

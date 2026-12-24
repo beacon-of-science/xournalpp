@@ -5,7 +5,7 @@
 #include <cmath>          // for isnan
 #include <cstddef>        // for byte
 #include <cstdlib>        // for atoi, size_t
-#include <cstring>        // for strcmp, strlen
+#include <cstring>        // for memcpy, strcmp, strlen
 #include <iterator>       // for back_inserter
 #include <memory>         // for make_unique, make_shared...
 #include <optional>       // for optional
@@ -59,6 +59,26 @@ constexpr size_t MAX_MIMETYPE_LENGTH = 25;
 
 struct zip_file_deleter {
     void operator()(zip_file_t* ptr) noexcept { zip_fclose(ptr); }
+};
+
+class MemoryInputStream: public xoj::util::InputStream {
+public:
+    explicit MemoryInputStream(std::string data): data(std::move(data)) {}
+    int read(char* buffer, unsigned int len) noexcept override {
+        if (this->pos >= this->data.size()) {
+            return 0;
+        }
+        const size_t avail = this->data.size() - this->pos;
+        const size_t toCopy = std::min(static_cast<size_t>(len), avail);
+        std::memcpy(buffer, this->data.data() + this->pos, toCopy);
+        this->pos += toCopy;
+        return static_cast<int>(toCopy);
+    }
+    void close() override { this->pos = this->data.size(); }
+
+private:
+    std::string data;
+    size_t pos = 0;
 };
 }  // namespace
 
@@ -250,6 +270,15 @@ void LoadHandler::setBgPixmapCloned(size_t pageNr) {
 void LoadHandler::setBgPdf(size_t pageno) { this->page->setBackgroundPdfPageNr(pageno); }
 
 void LoadHandler::loadBgPdf(bool attach, const fs::path& filename) {
+    if (this->preloadedPdfBytes != nullptr) {
+        this->doc->readPdf(this->xournalFilepath, false, false, std::move(this->preloadedPdfBytes));
+        if (!this->doc->getLastErrorMsg().empty()) {
+            logError(FS(_F("Error reading PDF: {1}") % this->doc->getLastErrorMsg()));
+        }
+        this->pdfFilenameParsed = true;
+        return;
+    }
+
     if (this->isGzFile || !attach) {
         // Resolve correct file path
         const fs::path pdfFilepath = getAbsoluteFilepath(filename, attach);
@@ -782,6 +811,43 @@ void LoadHandler::setAudioAttributes(AudioContent& audio, fs::path filename, siz
         }
         audio.setTimestamp(timestamp);
     }
+}
+
+auto LoadHandler::loadDocumentFromXmlBuffer(std::string xmlContent, const fs::path& pdfFilepath,
+                                            std::unique_ptr<std::string> cleanPdfBytes)
+        -> std::unique_ptr<Document> {
+    this->isGzFile = true;
+    this->xournalFilepath = pdfFilepath;
+    this->preloadedPdfBytes = std::move(cleanPdfBytes);
+
+    this->parsingComplete = false;
+    this->pdfFilenameParsed = false;
+    this->attachedPdfMissing = false;
+    this->missingPdf.clear();
+    this->pages.clear();
+    this->page.reset();
+    this->layer.reset();
+    this->stroke.reset();
+    this->text.reset();
+    this->image.reset();
+    this->teximage.reset();
+    this->link.reset();
+    this->doc.reset();
+
+    auto stream = std::make_unique<MemoryInputStream>(std::move(xmlContent));
+    parseXml(std::move(stream));
+    this->preloadedPdfBytes.reset();
+
+    if (!this->parsingComplete || !this->doc) {
+        throw std::runtime_error{_("Failed to parse embedded Xournal++ project XML from PDF")};
+    }
+
+    if (!this->pdfFilenameParsed) {
+        this->doc->setPdfAttributes(fs::path{}, false);
+    }
+
+    this->doc->setFilepath(pdfFilepath);
+    return std::move(this->doc);
 }
 
 auto LoadHandler::getTempFileForPath(fs::path const& filename) -> fs::path {

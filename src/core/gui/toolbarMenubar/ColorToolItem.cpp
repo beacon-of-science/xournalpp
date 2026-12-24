@@ -10,7 +10,7 @@
 #include "util/gtk4_helper.h"
 
 namespace {
-constexpr double SWATCH_SIZE = 28.0;
+constexpr double SWATCH_SIZE = 26.0;
 constexpr double SWATCH_STIFFNESS = 20.0;
 
 struct SwatchAnimState {
@@ -65,23 +65,25 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     const int h = gtk_widget_get_allocated_height(widget);
 
     const double cx = w * 0.5;
-    const double lift = -2.0 * std::max(st->activeProgress, st->hoverProgress * 0.65);
+    const double lift = -2.5 * std::max(st->activeProgress, st->hoverProgress * 0.65);
     const double cy = h * 0.5 + lift;
 
     const double r = st->color.red / 255.0;
     const double g = st->color.green / 255.0;
     const double b = st->color.blue / 255.0;
 
-    const double dotRadius = 7.4 + 0.6 * st->hoverProgress - 0.3 * st->activeProgress;
+    const double minDim = static_cast<double>(std::min(w, h));
+    const double baseRadius = std::clamp(minDim * 0.275, 6.8, 10.8);
+    const double dotRadius = baseRadius + 0.7 * st->hoverProgress - 0.35 * st->activeProgress;
 
     // Expanding double-layer active ring (GoodNotes 5 / Notability style)
     if (st->activeProgress > 0.02) {
-        const double ringRadius = dotRadius + 2.6 + 1.1 * st->activeProgress;
+        const double ringRadius = dotRadius + std::clamp(minDim * 0.095, 2.4, 3.6) + 1.3 * st->activeProgress;
         cairo_arc(cr, cx, cy, ringRadius, 0.0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, r, g, b, 0.20 * st->activeProgress);
+        cairo_set_source_rgba(cr, r, g, b, 0.22 * st->activeProgress);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, r, g, b, 0.90 * st->activeProgress);
-        cairo_set_line_width(cr, 1.8 * st->activeProgress);
+        cairo_set_source_rgba(cr, r, g, b, 0.92 * st->activeProgress);
+        cairo_set_line_width(cr, 2.2 * st->activeProgress);
         cairo_stroke(cr);
     }
 

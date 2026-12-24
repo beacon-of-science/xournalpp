@@ -6,8 +6,11 @@
 
 #include "control/Control.h"
 #include "control/ScrollHandler.h"
+#include "control/settings/Settings.h"
 #include "control/zoom/ZoomControl.h"
 #include "gui/MainWindow.h"
+#include "gui/PageView.h"
+#include "gui/XournalView.h"
 
 namespace {
 constexpr int FADE_IN_MS = 140;
@@ -72,15 +75,12 @@ GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockP
                         break;
                     case HudGlyph::ModeToggle: {
                         const bool isDock = d->modeIsDockPtr && *d->modeIsDockPtr;
-                        // Outer frame
                         cairo_rectangle(cr, cx - 5.2, cy - 4.6, 10.4, 9.2);
                         cairo_stroke(cr);
                         if (isDock) {
-                            // Show top-bar indicator (click to go to top pill mode)
                             cairo_rectangle(cr, cx - 3.6, cy - 3.0, 7.2, 2.0);
                             cairo_fill(cr);
                         } else {
-                            // Show left-dock indicator (click to go to floating dock mode)
                             cairo_rectangle(cr, cx - 3.6, cy - 2.8, 2.2, 5.6);
                             cairo_fill(cr);
                         }
@@ -115,6 +115,13 @@ GtkWidget* makeHudSeparator() {
     gtk_widget_set_margin_top(sep, 4);
     gtk_widget_set_margin_bottom(sep, 4);
     return sep;
+}
+
+GtkWidget* makeChipButton(const char* label) {
+    GtkWidget* btn = gtk_button_new_with_label(label);
+    gtk_widget_set_can_focus(btn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(btn), "hud-popover-chip");
+    return btn;
 }
 }  // namespace
 
@@ -163,23 +170,21 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
-    GtkWidget* btnZoomReset = gtk_button_new();
-    gtk_button_set_relief(GTK_BUTTON(btnZoomReset), GTK_RELIEF_NONE);
-    gtk_widget_set_can_focus(btnZoomReset, FALSE);
-    gtk_widget_set_tooltip_text(btnZoomReset, "Click to toggle Fit Width / 100%");
-    gtk_style_context_add_class(gtk_widget_get_style_context(btnZoomReset), "hud-zoom-btn");
+    GtkWidget* btnZoomMenu = gtk_button_new();
+    gtk_button_set_relief(GTK_BUTTON(btnZoomMenu), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(btnZoomMenu, FALSE);
+    gtk_widget_set_tooltip_text(btnZoomMenu, "Zoom presets & default PDF open zoom");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnZoomMenu), "hud-zoom-btn");
     this->zoomLabel = gtk_label_new("100%");
-    gtk_container_add(GTK_CONTAINER(btnZoomReset), this->zoomLabel);
-    g_signal_connect(btnZoomReset, "clicked",
+    gtk_container_add(GTK_CONTAINER(btnZoomMenu), this->zoomLabel);
+
+    buildZoomPopover(btnZoomMenu);
+
+    g_signal_connect(btnZoomMenu, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
-                         auto* zc = self->control->getZoomControl();
-                         if (zc->isZoomFitMode()) {
-                             zc->setZoomFitMode(false);
-                             zc->zoom100();
-                         } else {
-                             zc->setZoomFitMode(true);
-                         }
+                         self->refreshZoomPopoverState();
+                         gtk_popover_popup(GTK_POPOVER(self->zoomPopover));
                          self->notifyActivity();
                      }),
                      this);
@@ -212,7 +217,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_box_pack_start(GTK_BOX(box), btnNext, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), btnZoomReset, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), btnZoomMenu, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomIn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), btnMode, FALSE, FALSE, 0);
@@ -233,9 +238,238 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     scheduleAutoHide();
 }
 
+void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
+    this->zoomPopover = gtk_popover_new(relativeBtn);
+    gtk_popover_set_position(GTK_POPOVER(this->zoomPopover), GTK_POS_TOP);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->zoomPopover), "hud-zoom-popover");
+
+    g_signal_connect(this->zoomPopover, "show",
+                     G_CALLBACK(+[](GtkWidget*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         self->popoverOpen = true;
+                         self->stopAutoHideTimer();
+                         self->fadeTo(1.0, FADE_IN_MS);
+                     }),
+                     this);
+    g_signal_connect(this->zoomPopover, "closed",
+                     G_CALLBACK(+[](GtkPopover*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         self->popoverOpen = false;
+                         self->scheduleAutoHide();
+                     }),
+                     this);
+
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_container_add(GTK_CONTAINER(this->zoomPopover), root);
+
+    // Quick zoom presets for current view
+    GtkWidget* quickTitle = gtk_label_new("当前视图缩放");
+    gtk_widget_set_halign(quickTitle, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(quickTitle), "hud-popover-title");
+    gtk_box_pack_start(GTK_BOX(root), quickTitle, FALSE, FALSE, 0);
+
+    GtkWidget* quickGrid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(quickGrid), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(quickGrid), 6);
+    gtk_grid_set_column_homogeneous(GTK_GRID(quickGrid), TRUE);
+
+    auto attachQuick = [&](GtkWidget* b, int col, int row) { gtk_grid_attach(GTK_GRID(quickGrid), b, col, row, 1, 1); };
+
+    GtkWidget* qComfy = makeChipButton("舒适页宽");
+    g_signal_connect(qComfy, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         auto* zc = self->control->getZoomControl();
+                         auto* pv = self->mainWindow->getXournal()->getViewFor(
+                                 self->mainWindow->getXournal()->getCurrentPage());
+                         if (pv) {
+                             zc->setZoomFitMode(false);
+                             auto r = zc->getVisibleRect();
+                             const double target = std::min((r.width * 0.86) / std::max(1.0, pv->getWidth()),
+                                                            1.60 * zc->getZoom100Value());
+                             zc->animateZoomTo(target, {r.width * 0.5, r.height * 0.5});
+                         }
+                         gtk_popover_popdown(GTK_POPOVER(self->zoomPopover));
+                     }),
+                     this);
+
+    GtkWidget* qFitW = makeChipButton("撑满页宽");
+    g_signal_connect(qFitW, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         auto* zc = self->control->getZoomControl();
+                         zc->updateZoomFitValue();
+                         zc->setZoomFitMode(true);
+                         gtk_popover_popdown(GTK_POPOVER(self->zoomPopover));
+                     }),
+                     this);
+
+    GtkWidget* qFitP = makeChipButton("适应整页");
+    g_signal_connect(qFitP, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         auto* zc = self->control->getZoomControl();
+                         auto* pv = self->mainWindow->getXournal()->getViewFor(
+                                 self->mainWindow->getXournal()->getCurrentPage());
+                         if (pv) {
+                             zc->setZoomFitMode(false);
+                             auto r = zc->getVisibleRect();
+                             const double zx = std::max(100.0, r.width - 36.0) / std::max(1.0, pv->getWidth());
+                             const double zy = std::max(100.0, r.height - 96.0) / std::max(1.0, pv->getHeight());
+                             zc->animateZoomTo(std::min(zx, zy), {r.width * 0.5, r.height * 0.5});
+                         }
+                         gtk_popover_popdown(GTK_POPOVER(self->zoomPopover));
+                     }),
+                     this);
+
+    auto makePctBtn = [&](const char* label, double factor) {
+        GtkWidget* b = makeChipButton(label);
+        struct PctData {
+            FloatingHud* self;
+            double factor;
+        };
+        g_signal_connect_data(
+                b, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer ptr) {
+                    auto* d = static_cast<PctData*>(ptr);
+                    auto* zc = d->self->control->getZoomControl();
+                    zc->setZoomFitMode(false);
+                    auto r = zc->getVisibleRect();
+                    zc->animateZoomTo(d->factor * zc->getZoom100Value(), {r.width * 0.5, r.height * 0.5});
+                    gtk_popover_popdown(GTK_POPOVER(d->self->zoomPopover));
+                }),
+                new PctData{this, factor}, [](gpointer p, GClosure*) { delete static_cast<PctData*>(p); },
+                GConnectFlags(0));
+        return b;
+    };
+
+    attachQuick(qComfy, 0, 0);
+    attachQuick(qFitW, 1, 0);
+    attachQuick(qFitP, 2, 0);
+    attachQuick(makePctBtn("100%", 1.00), 0, 1);
+    attachQuick(makePctBtn("125%", 1.25), 1, 1);
+    attachQuick(makePctBtn("150%", 1.50), 2, 1);
+    gtk_box_pack_start(GTK_BOX(root), quickGrid, FALSE, FALSE, 0);
+
+    gtk_box_pack_start(GTK_BOX(root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 2);
+
+    // Default zoom preference when opening new PDFs
+    GtkWidget* defTitle = gtk_label_new("打开新 PDF 默认缩放");
+    gtk_widget_set_halign(defTitle, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(defTitle), "hud-popover-title");
+    gtk_box_pack_start(GTK_BOX(root), defTitle, FALSE, FALSE, 0);
+
+    GtkWidget* modeGrid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(modeGrid), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(modeGrid), 6);
+    gtk_grid_set_column_homogeneous(GTK_GRID(modeGrid), TRUE);
+
+    const char* modeLabels[4] = {"舒适页宽 (推荐)", "撑满页宽", "适应整页", "自定义比例"};
+    for (int i = 0; i < 4; i++) {
+        GtkWidget* b = makeChipButton(modeLabels[i]);
+        this->modeChipButtons[i] = b;
+        struct ModeData {
+            FloatingHud* self;
+            int mode;
+        };
+        g_signal_connect_data(
+                b, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer ptr) {
+                    auto* d = static_cast<ModeData*>(ptr);
+                    d->self->control->getSettings()->setPdfOpenZoomMode(d->mode);
+                    d->self->control->applyPreferredOpenZoom();
+                    d->self->refreshZoomPopoverState();
+                }),
+                new ModeData{this, i}, [](gpointer p, GClosure*) { delete static_cast<ModeData*>(p); },
+                GConnectFlags(0));
+        gtk_grid_attach(GTK_GRID(modeGrid), b, i % 2, i / 2, 1, 1);
+    }
+    gtk_box_pack_start(GTK_BOX(root), modeGrid, FALSE, FALSE, 0);
+
+    // Custom percentage stepper row
+    GtkWidget* customRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* btnMinus = makeChipButton("−");
+    GtkWidget* btnPlus = makeChipButton("+");
+    this->customPctLabel = gtk_label_new("115%");
+    gtk_widget_set_hexpand(this->customPctLabel, TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->customPctLabel), "hud-page-label");
+
+    g_signal_connect(btnMinus, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         auto* s = self->control->getSettings();
+                         s->setPdfOpenZoomPercent(s->getPdfOpenZoomPercent() - 5);
+                         s->setPdfOpenZoomMode(3);
+                         self->control->applyPreferredOpenZoom();
+                         self->refreshZoomPopoverState();
+                     }),
+                     this);
+    g_signal_connect(btnPlus, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         auto* s = self->control->getSettings();
+                         s->setPdfOpenZoomPercent(s->getPdfOpenZoomPercent() + 5);
+                         s->setPdfOpenZoomMode(3);
+                         self->control->applyPreferredOpenZoom();
+                         self->refreshZoomPopoverState();
+                     }),
+                     this);
+
+    gtk_box_pack_start(GTK_BOX(customRow), btnMinus, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(customRow), this->customPctLabel, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(customRow), btnPlus, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(root), customRow, FALSE, FALSE, 0);
+
+    // One-click "Use current zoom as default" button
+    GtkWidget* btnSetCurr = makeChipButton("将当前缩放设为打开默认");
+    g_signal_connect(btnSetCurr, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         const int currPct = std::clamp(
+                                 static_cast<int>(std::lround(self->control->getZoomControl()->getZoomReal() * 100.0)),
+                                 50, 250);
+                         auto* s = self->control->getSettings();
+                         s->setPdfOpenZoomPercent(currPct);
+                         s->setPdfOpenZoomMode(3);
+                         self->refreshZoomPopoverState();
+                     }),
+                     this);
+    gtk_box_pack_start(GTK_BOX(root), btnSetCurr, FALSE, FALSE, 0);
+
+    gtk_widget_show_all(root);
+    refreshZoomPopoverState();
+}
+
+void FloatingHud::refreshZoomPopoverState() {
+    if (!this->control || !this->control->getSettings()) {
+        return;
+    }
+    Settings* s = this->control->getSettings();
+    const int mode = s->getPdfOpenZoomMode();
+    for (int i = 0; i < 4; i++) {
+        if (!this->modeChipButtons[i]) {
+            continue;
+        }
+        GtkStyleContext* ctx = gtk_widget_get_style_context(this->modeChipButtons[i]);
+        if (i == mode) {
+            gtk_style_context_add_class(ctx, "active-mode");
+        } else {
+            gtk_style_context_remove_class(ctx, "active-mode");
+        }
+    }
+    if (this->customPctLabel) {
+        std::string txt = std::to_string(s->getPdfOpenZoomPercent()) + "%";
+        gtk_label_set_text(GTK_LABEL(this->customPctLabel), txt.c_str());
+    }
+}
+
 FloatingHud::~FloatingHud() {
     stopFade();
     stopAutoHideTimer();
+    if (this->zoomPopover) {
+        gtk_widget_destroy(this->zoomPopover);
+        this->zoomPopover = nullptr;
+    }
     if (this->control && this->control->getZoomControl()) {
         this->control->getZoomControl()->removeZoomListener(this);
     }
@@ -305,7 +539,7 @@ void FloatingHud::notifyActivity() {
 }
 
 void FloatingHud::notifyPenDown() {
-    if (!this->container) {
+    if (!this->container || this->popoverOpen) {
         return;
     }
     stopAutoHideTimer();
@@ -329,7 +563,7 @@ void FloatingHud::stopAutoHideTimer() {
 
 void FloatingHud::scheduleAutoHide() {
     stopAutoHideTimer();
-    if (this->pointerInside) {
+    if (this->pointerInside || this->popoverOpen) {
         return;
     }
     this->hideTimerId = g_timeout_add(AUTO_HIDE_DELAY_MS, onAutoHideTimeout, this);
@@ -375,7 +609,7 @@ gboolean FloatingHud::onFadeTick(GtkWidget*, GdkFrameClock*, gpointer userData) 
 gboolean FloatingHud::onAutoHideTimeout(gpointer userData) {
     auto* self = static_cast<FloatingHud*>(userData);
     self->hideTimerId = 0;
-    if (!self->pointerInside) {
+    if (!self->pointerInside && !self->popoverOpen) {
         self->fadeTo(0.0, FADE_OUT_MS);
     }
     return G_SOURCE_REMOVE;

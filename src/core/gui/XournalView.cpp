@@ -151,6 +151,18 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
 
     auto keyval = event.keyval;
     auto state = event.state;
+
+    // E key quick toggle: Eraser <-> Pen (ignore CapsLock/NumLock; skip editable inputs and modifier combos)
+    const auto activeMods = state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK);
+    if (activeMods == 0 && (keyval == GDK_KEY_e || keyval == GDK_KEY_E)) {
+        GtkWidget* focused = control->getGtkWindow() ? gtk_window_get_focus(control->getGtkWindow()) : nullptr;
+        if (!focused || (!GTK_IS_EDITABLE(focused) && !GTK_IS_TEXT_VIEW(focused))) {
+            const ToolType curr = control->getToolHandler()->getToolType();
+            const ToolType next = (curr == TOOL_ERASER) ? TOOL_PEN : TOOL_ERASER;
+            control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
+            return true;
+        }
+    }
     if (auto* tool = getControl()->getWindow()->getPdfToolbox(); tool->hasSelection()) {
         if ((keyval == GDK_KEY_c && state == GDK_CONTROL_MASK) || keyval == GDK_KEY_Copy) {
             // Shortcut to get selected PDF text.
@@ -453,16 +465,21 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
         double targetX = vis.x;
         double targetY = vis.y;
         const int pad = 12;
+        int topPad = pad;
+        if (auto* win = control->getWindow(); win && win->isTopPillVisible()) {
+            topPad = win->getTopPillClearance();
+        }
         if (x < vis.x) {
             targetX = x - pad;
         } else if (x + width > vis.x + vis.width) {
             targetX = width < vis.width ? (x + width - vis.width + pad) : (x - pad);
         }
-        if (y < vis.y) {
-            targetY = y - pad;
+        if (y < vis.y + topPad) {
+            targetY = y - topPad;
         } else if (y + height > vis.y + vis.height) {
-            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - pad);
+            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - topPad);
         }
+        targetY = std::max(0.0, targetY);
         layout->smoothScrollAbs(targetX, targetY, 220);
     }
 
@@ -570,16 +587,21 @@ void XournalView::ensureRectIsVisible(int x, int y, int width, int height) {
         double targetX = vis.x;
         double targetY = vis.y;
         const int pad = 12;
+        int topPad = pad;
+        if (auto* win = control->getWindow(); win && win->isTopPillVisible()) {
+            topPad = win->getTopPillClearance();
+        }
         if (x < vis.x) {
             targetX = x - pad;
         } else if (x + width > vis.x + vis.width) {
             targetX = width < vis.width ? (x + width - vis.width + pad) : (x - pad);
         }
-        if (y < vis.y) {
-            targetY = y - pad;
+        if (y < vis.y + topPad) {
+            targetY = y - topPad;
         } else if (y + height > vis.y + vis.height) {
-            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - pad);
+            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - topPad);
         }
+        targetY = std::max(0.0, targetY);
         layout->smoothScrollAbs(targetX, targetY, 220);
     }
 }

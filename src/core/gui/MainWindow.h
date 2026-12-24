@@ -15,6 +15,7 @@
 #include <atomic>   // for atomic_bool
 #include <cstddef>  // for size_t
 #include <memory>   // for unique_ptr
+#include <optional> // for optional
 #include <string>   // for string
 #include <vector>   // for vector
 
@@ -100,8 +101,10 @@ public:
     void toggleStudioMode();
     void toggleDarkTheme();
     void toggleMenubarVisibility();
+    void syncImeForFocus(std::optional<bool> textEditorOverride = std::nullopt);
     bool isStudioDockMode() const { return studioDockMode; }
     bool isTopPillVisible() const;
+    int getTopPillClearance() const;
     void notifyToolColorChanged();
 
     void updateScrollbarSidebarPosition();
@@ -137,8 +140,12 @@ public:
     StatusBar* getStatusBar() const { return statusbar.get(); }
 
 private:
+    enum class PillScaleTier { Large, Medium, Compact };
+
     void initXournalWidget();
     void initModernHeaderControls(GtkOverlay* overlay);
+    void scheduleTopPillScaleTierForWidth(int vpWidth);
+    void applyTopPillScaleTier(PillScaleTier tier);
     void stopSidebarAnimation();
     void finalizeSidebarHide();
 
@@ -191,6 +198,9 @@ private:
     std::vector<std::unique_ptr<ModernToolbarAnimator>> toolbarAnimators;
 
     GtkWidget* topPillRevealer = nullptr;
+    GtkWidget* topPillContainer = nullptr;
+    PillScaleTier pillScaleTier = PillScaleTier::Large;
+    guint pillResizeIdleId = 0;
     GtkWidget* modeToggleIconArea = nullptr;
     GtkWidget* themeToggleIconArea = nullptr;
     GtkWidget* menuToggleIconArea = nullptr;

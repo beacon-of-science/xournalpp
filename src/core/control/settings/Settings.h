@@ -412,6 +412,14 @@ public:
     int getPdfPageCacheSize() const;
     [[maybe_unused]] void setPdfPageCacheSize(int size);
 
+    /// Preferred zoom behavior when opening a new PDF (0=Comfortable 86%, 1=Fit Width, 2=Fit Page, 3=Custom %)
+    int getPdfOpenZoomMode() const;
+    void setPdfOpenZoomMode(int mode);
+
+    /// Custom zoom percentage (50-250) used when getPdfOpenZoomMode() == 3
+    int getPdfOpenZoomPercent() const;
+    void setPdfOpenZoomPercent(int percent);
+
     unsigned int getPreloadPagesBefore() const;
     void setPreloadPagesBefore(unsigned int n);
 
@@ -1000,6 +1008,8 @@ private:
      *  The count of pages which will be cached
      */
     int pdfPageCacheSize{};
+    int pdfOpenZoomMode = 0;
+    int pdfOpenZoomPercent = 115;
 
     /**
      *  Percentage by which the page's zoom must change

@@ -78,6 +78,11 @@ struct has_state<a, std::void_t<typename ActionProperties<a>::state_type>>: std:
 /** File Menu **/
 template <>
 struct ActionProperties<Action::NEW_FILE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>N", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>N", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         ctrl->clearSelectionEndText();
         ctrl->newFile();
@@ -86,6 +91,11 @@ struct ActionProperties<Action::NEW_FILE> {
 
 template <>
 struct ActionProperties<Action::OPEN> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>O", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>O", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->askToOpenFile(); }
 };
 
@@ -99,11 +109,21 @@ struct ActionProperties<Action::ANNOTATE_PDF> {
 
 template <>
 struct ActionProperties<Action::SAVE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>S", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>S", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->save(); }
 };
 
 template <>
 struct ActionProperties<Action::SAVE_AS> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>S", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>S", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->saveAs(); }
 };
 
@@ -114,10 +134,20 @@ struct ActionProperties<Action::EXPORT_AS_PDF> {
 
 template <>
 struct ActionProperties<Action::EXPORT_AS> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>E", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>E", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->exportAs(); }
 };
 template <>
 struct ActionProperties<Action::PRINT> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>P", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>P", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->print(); }
 };
 template <>
@@ -185,6 +215,11 @@ struct ActionProperties<Action::PASTE> {
 };
 template <>
 struct ActionProperties<Action::SEARCH> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>F", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>F", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         ctrl->clearSelectionEndText();
         ctrl->getSearchBar()->showSearchBar(true);
@@ -193,10 +228,16 @@ struct ActionProperties<Action::SEARCH> {
 
 template <>
 struct ActionProperties<Action::SELECT_ALL> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>A", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>A", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->selectAllOnPage(); }
 };
 template <>
 struct ActionProperties<Action::DELETE> {
+    static constexpr const char* accelerators[] = {"Delete", nullptr};
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         if (!ctrl->getWindow()->getXournal()->actionDelete()) {
             ctrl->clipboardDeleteSelection();
@@ -289,6 +330,7 @@ struct ActionProperties<Action::PAIRED_PAGES_OFFSET> {
 template <>
 struct ActionProperties<Action::PRESENTATION_MODE> {
     using state_type = bool;
+    static constexpr const char* accelerators[] = {"F5", nullptr};
     static state_type initialState(Control* ctrl) { return ctrl->getSettings()->isPresentationMode(); }
     static void callback(GSimpleAction* ga, GVariant* p, Control* ctrl) {
         g_simple_action_set_state(ga, p);
@@ -300,6 +342,7 @@ struct ActionProperties<Action::PRESENTATION_MODE> {
 template <>
 struct ActionProperties<Action::FULLSCREEN> {
     using state_type = bool;
+    static constexpr const char* accelerators[] = {"F11", nullptr};
     static constexpr state_type initialState(Control*) { return false; }
     static void callback(GSimpleAction* ga, GVariant* p, Control* ctrl) {
         g_simple_action_set_state(ga, p);
@@ -311,6 +354,7 @@ struct ActionProperties<Action::FULLSCREEN> {
 template <>
 struct ActionProperties<Action::SHOW_SIDEBAR> {
     using state_type = bool;
+    static constexpr const char* accelerators[] = {"F12", nullptr};
     static state_type initialState(Control* ctrl) { return ctrl->getSettings()->isSidebarVisible(); }
     static void callback(GSimpleAction*, GVariant* p, Control* ctrl) { ctrl->setShowSidebar(g_variant_get_boolean(p)); }
 };
@@ -318,6 +362,7 @@ struct ActionProperties<Action::SHOW_SIDEBAR> {
 template <>
 struct ActionProperties<Action::SHOW_TOOLBAR> {
     using state_type = bool;
+    static constexpr const char* accelerators[] = {"F9", nullptr};
     static state_type initialState(Control* ctrl) { return ctrl->getSettings()->isToolbarVisible(); }
     static void callback(GSimpleAction*, GVariant* p, Control* ctrl) { ctrl->setShowToolbar(g_variant_get_boolean(p)); }
 };
@@ -389,6 +434,7 @@ struct ActionProperties<Action::CUSTOMIZE_TOOLBAR> {
 template <>
 struct ActionProperties<Action::SHOW_MENUBAR> {
     using state_type = bool;
+    static constexpr const char* accelerators[] = {"F10", nullptr};
     static state_type initialState(Control* ctrl) { return ctrl->getSettings()->isMenubarVisible(); }
     static void callback(GSimpleAction*, GVariant* p, Control* ctrl) { ctrl->setShowMenubar(g_variant_get_boolean(p)); }
 };
@@ -467,28 +513,58 @@ struct ActionProperties<Action::ZOOM> {
 /** Navigation menu **/
 template <>
 struct ActionProperties<Action::GOTO_FIRST> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>Home", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>Home", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->getScrollHandler()->goToFirstPage(); }
 };
 template <>
 struct ActionProperties<Action::GOTO_PREVIOUS> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>Page_Up", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>Page_Up", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->getScrollHandler()->goToPreviousPage(); }
 };
 
 template <>
 struct ActionProperties<Action::GOTO_PAGE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>G", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>G", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->gotoPage(); }
 };
 template <>
 struct ActionProperties<Action::GOTO_NEXT> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>Page_Down", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>Page_Down", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->getScrollHandler()->goToNextPage(); }
 };
 template <>
 struct ActionProperties<Action::GOTO_LAST> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>End", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>End", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->getScrollHandler()->goToLastPage(); }
 };
 
 template <>
 struct ActionProperties<Action::GOTO_NEXT_ANNOTATED_PAGE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>Page_Down", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>Page_Down", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         ctrl->getScrollHandler()->scrollToAnnotatedPage(true);
     }
@@ -496,6 +572,11 @@ struct ActionProperties<Action::GOTO_NEXT_ANNOTATED_PAGE> {
 
 template <>
 struct ActionProperties<Action::GOTO_PREVIOUS_ANNOTATED_PAGE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>Page_Up", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>Page_Up", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         ctrl->getScrollHandler()->scrollToAnnotatedPage(false);
     }
@@ -524,6 +605,11 @@ struct ActionProperties<Action::NEW_PAGE_BEFORE> {
 
 template <>
 struct ActionProperties<Action::NEW_PAGE_AFTER> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>D", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>D", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         ctrl->insertNewPage(ctrl->getCurrentPageNo() + 1);
     }
@@ -559,6 +645,11 @@ struct ActionProperties<Action::CONFIGURE_PAGE_TEMPLATE> {
 };
 template <>
 struct ActionProperties<Action::DELETE_PAGE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>Delete", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>Delete", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->deletePage(); }
 };
 
@@ -591,6 +682,11 @@ struct ActionProperties<Action::SELECT_TOOL> {
 
 template <>
 struct ActionProperties<Action::SELECT_DEFAULT_TOOL> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>D", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>D", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->selectDefaultTool(); }
 };
 
@@ -784,6 +880,11 @@ struct ActionProperties<Action::TOGGLE_TOUCH_DRAWING> {
 
 template <>
 struct ActionProperties<Action::SELECT_FONT> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>F", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>F", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->showFontDialog(); }
 };
 
@@ -1036,6 +1137,11 @@ struct ActionProperties<Action::LAYER_HIDE_ALL> {
 
 template <>
 struct ActionProperties<Action::LAYER_NEW_ABOVE_CURRENT> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>L", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>L", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->getLayerController()->addNewLayer(false); }
 };
 
@@ -1065,11 +1171,21 @@ struct ActionProperties<Action::LAYER_MOVE_DOWN> {
 
 template <>
 struct ActionProperties<Action::LAYER_DELETE> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta><Shift>L", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl><Shift>L", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) { ctrl->getLayerController()->deleteCurrentLayer(); }
 };
 
 template <>
 struct ActionProperties<Action::LAYER_MERGE_DOWN> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>M", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>M", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         ctrl->getLayerController()->mergeCurrentLayerDown();
     }
@@ -1077,6 +1193,11 @@ struct ActionProperties<Action::LAYER_MERGE_DOWN> {
 
 template <>
 struct ActionProperties<Action::LAYER_RENAME> {
+#ifdef __APPLE__
+    static constexpr const char* accelerators[] = {"<Meta>R", nullptr};
+#else
+    static constexpr const char* accelerators[] = {"<Ctrl>R", nullptr};
+#endif
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         xoj::popup::PopupWindowWrapper<RenameLayerDialog> dialog(
                 ctrl->getGladeSearchPath(), ctrl->getUndoRedoHandler(), ctrl->getLayerController(),
@@ -1087,6 +1208,7 @@ struct ActionProperties<Action::LAYER_RENAME> {
 
 template <>
 struct ActionProperties<Action::LAYER_GOTO_NEXT> {
+    static constexpr const char* accelerators[] = {"<Shift>Page_Up", nullptr};
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         PageRef p = ctrl->getCurrentPage();
         auto layer = p->getSelectedLayerId();
@@ -1097,6 +1219,7 @@ struct ActionProperties<Action::LAYER_GOTO_NEXT> {
 };
 template <>
 struct ActionProperties<Action::LAYER_GOTO_PREVIOUS> {
+    static constexpr const char* accelerators[] = {"<Shift>Page_Down", nullptr};
     static void callback(GSimpleAction*, GVariant*, Control* ctrl) {
         PageRef p = ctrl->getCurrentPage();
         auto layer = p->getSelectedLayerId();

@@ -15,7 +15,8 @@
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 
-#include "model/Document.h"   // for Document
+#include "model/Document.h"                  // for Document
+#include "pdf/base/InplacePdfPersistence.h"  // for InplacePdfPersistence
 #include "util/Assert.h"      // for xoj_assert
 #include "util/Util.h"        // for npos
 #include "util/i18n.h"        // for _
@@ -90,7 +91,12 @@ bool QPdfExport::overlayAndSave(const fs::path& saveDestination, std::stringstre
         overlay.processMemoryFile("overlay", overlaydata.data(), overlaydata.length());
 
         QPDF background;
-        background.processFile(char_cast(doc->getPdfFilepath().u8string().c_str()));  // TODO: UTF8 is ok?
+        const std::string& cleanData = doc->getCleanBasePdfData();
+        if (!cleanData.empty()) {
+            background.processMemoryFile("base-pdf", cleanData.data(), cleanData.size());
+        } else {
+            background.processFile(char_cast(doc->getPdfFilepath().u8string().c_str()));
+        }
 
         reorderBackgrounds(background, outputPageInfos);
 
@@ -167,8 +173,15 @@ bool QPdfExport::overlayAndSave(const fs::path& saveDestination, std::stringstre
         replaceKey("/Producer", (std::string(PROJECT_STRING) + " + QPDF " + QPDF_VERSION));
         replaceKey("/ModDate", createPDFDateStringForNow());
 
-        QPDFWriter writer(background, char_cast(saveDestination.u8string().data()));  // is UTF8 ok?
+        QPDFWriter writer(background);
+        writer.setOutputMemory();
         writer.write();
+        std::shared_ptr<Buffer> buf = writer.getBufferSharedPointer();
+        if (!buf || !InplacePdfPersistence::atomicWriteFileBytes(
+                            saveDestination, reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize(),
+                            this->lastError)) {
+            return false;
+        }
     } catch (const std::exception& e) {
         this->lastError = _("Error with overlay or final export:");
         this->lastError += std::string("\n") + e.what();

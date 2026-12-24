@@ -108,11 +108,21 @@ window.darkMode button.modern-header-btn:hover {
 
 .modern-pill-island {
     background-color: rgba(255, 255, 255, 0.96);
-    border-radius: 16px;
+    border-radius: 20px;
     border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.06);
-    padding: 3px 10px;
-    margin: 4px 14px 14px 14px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 5px rgba(15, 23, 42, 0.06);
+    padding: 6px 14px;
+    margin: 2px 2px 8px 2px;
+}
+
+.modern-pill-island.pill-size-md {
+    border-radius: 17px;
+    padding: 4px 10px;
+}
+
+.modern-pill-island.pill-size-sm {
+    border-radius: 14px;
+    padding: 3px 7px;
 }
 
 window.darkMode .modern-pill-island {
@@ -174,6 +184,57 @@ toolbar.modern-animated-toolbar button:checked {
     box-shadow: none;
 }
 
+.modern-pill-island toolbar button,
+#floatingToolbox toolbar button {
+    min-width: 38px;
+    min-height: 38px;
+    padding: 6px 7px;
+    margin: 2px 2px;
+    border-radius: 12px;
+}
+
+.modern-pill-island toolbar menubutton.combo-arrow-btn,
+#floatingToolbox toolbar menubutton.combo-arrow-btn,
+.modern-pill-island toolbar menubutton.combo-arrow-btn button,
+#floatingToolbox toolbar menubutton.combo-arrow-btn button {
+    min-width: 16px;
+    min-height: 38px;
+    padding: 4px 2px;
+    margin: 2px 0;
+}
+
+.modern-pill-island.pill-size-md toolbar button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 4px 5px;
+    margin: 1px 1px;
+    border-radius: 10px;
+}
+
+.modern-pill-island.pill-size-md toolbar menubutton.combo-arrow-btn,
+.modern-pill-island.pill-size-md toolbar menubutton.combo-arrow-btn button {
+    min-width: 14px;
+    min-height: 32px;
+    padding: 2px 1px;
+    margin: 1px 0;
+}
+
+.modern-pill-island.pill-size-sm toolbar button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px 3px;
+    margin: 1px 0;
+    border-radius: 8px;
+}
+
+.modern-pill-island.pill-size-sm toolbar menubutton.combo-arrow-btn,
+.modern-pill-island.pill-size-sm toolbar menubutton.combo-arrow-btn button {
+    min-width: 12px;
+    min-height: 28px;
+    padding: 1px 1px;
+    margin: 1px 0;
+}
+
 /* Animated color swatches */
 toolbar button.modern-color-swatch,
 toolbar button.modern-color-swatch:hover,
@@ -184,9 +245,27 @@ toolbar button.modern-color-swatch:active {
     border-color: transparent;
     box-shadow: none;
     padding: 0;
+    margin: 0 2px;
+    min-width: 38px;
+    min-height: 38px;
+}
+
+.modern-pill-island.pill-size-md toolbar button.modern-color-swatch,
+.modern-pill-island.pill-size-md toolbar button.modern-color-swatch:hover,
+.modern-pill-island.pill-size-md toolbar button.modern-color-swatch:checked,
+.modern-pill-island.pill-size-md toolbar button.modern-color-swatch:active {
+    min-width: 31px;
+    min-height: 31px;
     margin: 0 1px;
-    min-width: 28px;
-    min-height: 28px;
+}
+
+.modern-pill-island.pill-size-sm toolbar button.modern-color-swatch,
+.modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:hover,
+.modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:checked,
+.modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:active {
+    min-width: 26px;
+    min-height: 26px;
+    margin: 0;
 }
 
 toolbar button:not(:checked):not(:active):not(:hover),
@@ -389,6 +468,61 @@ separator.hud-sep {
 
 window.darkMode separator.hud-sep {
     background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Interactive Floating HUD Zoom Popover */
+popover.hud-zoom-popover {
+    padding: 12px 14px;
+    min-width: 250px;
+}
+
+.hud-popover-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: @studio_muted_light;
+    margin-bottom: 6px;
+}
+
+window.darkMode .hud-popover-title {
+    color: @studio_muted_dark;
+}
+
+button.hud-popover-chip {
+    border-radius: 9px;
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    background-color: rgba(15, 23, 42, 0.04);
+    background-image: none;
+    box-shadow: none;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: @studio_text_light;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+window.darkMode button.hud-popover-chip {
+    border-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, 0.06);
+    color: @studio_text_dark;
+}
+
+button.hud-popover-chip:hover {
+    background-color: rgba(37, 99, 235, 0.12);
+    border-color: rgba(37, 99, 235, 0.30);
+}
+
+button.hud-popover-chip:checked,
+button.hud-popover-chip.active-mode {
+    background-color: @studio_accent;
+    border-color: @studio_accent;
+    color: #FFFFFF;
+}
+
+window.darkMode button.hud-popover-chip:checked,
+window.darkMode button.hud-popover-chip.active-mode {
+    background-color: @studio_accent_dark;
+    border-color: @studio_accent_dark;
+    color: #0F172A;
 }
 
 /* =========================================================

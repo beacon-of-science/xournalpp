@@ -13,6 +13,11 @@ BaseExportJob::BaseExportJob(Control* control, const std::string& name): Blockin
 BaseExportJob::~BaseExportJob() = default;
 
 auto BaseExportJob::checkOverwriteBackgroundPDF(fs::path const& file) const -> bool {
+    // When clean base PDF bytes are held in memory, overwriting the source PDF is safe and lock-free.
+    if (!control->getDocument()->getCleanBasePdfData().empty()) {
+        return true;
+    }
+
     auto backgroundPDF = control->getDocument()->getPdfFilepath();
     try {
         if (backgroundPDF.empty() || !fs::exists(backgroundPDF)) {

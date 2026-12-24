@@ -1,13 +1,15 @@
 /*
  * Xournal++
  *
- * Auto-hiding bottom-right floating HUD capsule (page nav + zoom + mode toggle)
+ * Auto-hiding bottom-right floating HUD capsule (page nav + zoom + interactive
+ * PDF open-zoom popover + mode toggle)
  *
  * @license GNU GPLv2 or later
  */
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <functional>
 
@@ -40,6 +42,8 @@ private:
     void stopFade();
     void stopAutoHideTimer();
     void updateZoomLabel();
+    void buildZoomPopover(GtkWidget* relativeBtn);
+    void refreshZoomPopoverState();
 
     static gboolean onFadeTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
     static gboolean onAutoHideTimeout(gpointer userData);
@@ -56,6 +60,9 @@ private:
     GtkWidget* container = nullptr;
     GtkWidget* pageLabel = nullptr;
     GtkWidget* zoomLabel = nullptr;
+    GtkWidget* zoomPopover = nullptr;
+    GtkWidget* customPctLabel = nullptr;
+    std::array<GtkWidget*, 4> modeChipButtons{};
     GtkWidget* modeIconArea = nullptr;
 
     GtkAdjustment* hadj = nullptr;
@@ -64,6 +71,7 @@ private:
     gulong vadjHandlerId = 0;
 
     bool pointerInside = false;
+    bool popoverOpen = false;
     bool modeIsDock = false;
 
     double currOpacity = 0.88;

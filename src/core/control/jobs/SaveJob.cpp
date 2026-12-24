@@ -7,11 +7,12 @@
 
 #include "control/Control.h"              // for Control
 #include "control/jobs/BlockingJob.h"     // for BlockingJob
-#include "control/xojfile/SaveHandler.h"  // for SaveHandler
-#include "model/Document.h"               // for Document
-#include "model/PageRef.h"                // for PageRef
-#include "model/PageType.h"               // for PageType
-#include "model/XojPage.h"                // for XojPage
+#include "control/xojfile/SaveHandler.h"      // for SaveHandler
+#include "model/Document.h"                   // for Document
+#include "model/PageRef.h"                    // for PageRef
+#include "model/PageType.h"                   // for PageType
+#include "model/XojPage.h"                    // for XojPage
+#include "pdf/base/InplacePdfPersistence.h"   // for InplacePdfPersistence
 #include "pdf/base/XojPdfPage.h"          // for XojPdfPageSPtr, XojPdfPage
 #include "util/PathUtil.h"                // for clearExtensions, safeRename...
 #include "util/XojMsgBox.h"               // for XojMsgBox
@@ -102,11 +103,26 @@ void SaveJob::updatePreview(Control* control) {
 auto SaveJob::save() -> bool {
     updatePreview(control);
     Document* doc = this->control->getDocument();
-    SaveHandler h;
 
     doc->lock_shared();
     fs::path target = doc->getFilepath();
+    doc->unlock_shared();
 
+    // Direct in-place lossless editable PDF save when target is a .pdf file
+    if (Util::hasPdfFileExt(target)) {
+        std::string err;
+        if (!InplacePdfPersistence::saveEditablePdf(this->control, target, err)) {
+            this->lastError = FS(_F("Save file error: {1}") % err);
+            if (!control->getWindow()) {
+                g_error("%s", this->lastError.c_str());
+            }
+            return false;
+        }
+        return true;
+    }
+
+    SaveHandler h;
+    doc->lock_shared();
     h.prepareSave(doc, target);
     doc->unlock_shared();
 

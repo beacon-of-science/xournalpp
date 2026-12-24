@@ -37,11 +37,6 @@ constexpr auto const XOURNAL_ROOM_FOR_SHADOW = 3;
  */
 constexpr auto const XOURNAL_PADDING_BETWEEN = 24;
 
-/**
- * Extra breathing space at top of canvas when the GoodNotes-style top floating pill is visible
- */
-constexpr auto const XOURNAL_TOP_PILL_CLEARANCE = 54;
-
 
 Layout::Layout(XournalView* view, ScrollHandling* scrollHandling): view(view), scrollHandling(scrollHandling) {
     g_signal_connect(scrollHandling->getHorizontal(), "value-changed",
@@ -346,7 +341,7 @@ void Layout::computePrecalculated() {
     auto* settings = view->getControl()->getSettings();
     pc.paddingTop = XOURNAL_PADDING;
     if (auto* win = view->getControl()->getWindow(); win && win->isTopPillVisible()) {
-        pc.paddingTop += XOURNAL_TOP_PILL_CLEARANCE;
+        pc.paddingTop += win->getTopPillClearance();
     }
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {
