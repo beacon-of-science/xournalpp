@@ -9,6 +9,11 @@
 
 SidebarPreviewPageEntry::SidebarPreviewPageEntry(SidebarPreviewPages* sidebar, const PageRef& page, size_t index):
         SidebarPreviewBaseEntry(sidebar, page), sidebar(sidebar), index(index) {
+    SidebarPreviewPageEntry::updateSize();
+}
+
+void SidebarPreviewPageEntry::updateSize() {
+    SidebarPreviewBaseEntry::updateSize();
     if (sidebar->getControl()->getSettings()->getSidebarNumberingStyle() ==
         SidebarNumberingStyle::NUMBER_BELOW_PREVIEW) {
         gtk_widget_set_size_request(this->button.get(), imageWidth, imageHeight + PagePreviewDecoration::MARGIN_BOTTOM);

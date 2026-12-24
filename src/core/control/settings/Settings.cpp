@@ -104,7 +104,7 @@ void Settings::loadDefault() {
     this->fullscreenActive = false;
 
     this->showSidebar = true;
-    this->sidebarWidth = 220;
+    this->sidebarWidth = 250;
     this->sidebarNumberingStyle = SidebarNumberingStyle::DEFAULT;
 
     this->showToolbar = true;

@@ -90,8 +90,7 @@ constexpr auto hash(T&& data_, GridPosition const& pos) {
  */
 
 void calculate(LayoutSettings& data, size_t numRows, size_t numCols, bool useRows, uint32_t firstPageOffset) {
-    if (data.actualPages == 0) {
-        // Happens in the early startup... It should rather not happen at all
+    if (data.actualPages <= 1) {
         data.rows = 1;
         data.cols = 1;
         data.offset = 0;

@@ -119,12 +119,13 @@ endif()
 if (WIN32)
   # generate .ico from .png
   find_package(ImageMagick REQUIRED COMPONENTS magick)
-  set (ICON_SIZES 16 32 48 256)
+  set (ICON_SIZES 16 24 32 48 64 128 256)
   foreach (SIZE IN LISTS ICON_SIZES)
     set (RESIZED_ICON ${PROJECT_BINARY_DIR}/xournalpp-icon-${SIZE}.png)
     add_custom_command (
                 OUTPUT ${RESIZED_ICON}
                 COMMAND rsvg-convert ${PROJECT_SOURCE_DIR}/ui/pixmaps/com.github.xournalpp.xournalpp.svg --width=${SIZE} --height=${SIZE} -o ${RESIZED_ICON}
+                DEPENDS ${PROJECT_SOURCE_DIR}/ui/pixmaps/com.github.xournalpp.xournalpp.svg
 	)
   set (ICON_DEPS ${ICON_DEPS} ${RESIZED_ICON})
   unset (RESIZED_ICON)
@@ -156,6 +157,8 @@ if (WIN32)
   enable_language(RC)
 
   configure_file(exe/win32/xpp.rc.in ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
+  set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc PROPERTIES
+          OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/win32/xournalpp.ico)
   target_sources(xournalpp PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
   target_sources(xournalpp-wrapper PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
 endif ()

@@ -176,6 +176,25 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         statusbar(std::make_unique<StatusBar>(*this)) {
     gtk_window_set_application(GTK_WINDOW(getWindow()), parent);
 
+    {
+        auto iconFile = gladeSearchPath->findFile("pixmaps", "com.github.xournalpp.xournalpp.svg");
+        if (iconFile.empty() || !fs::exists(iconFile)) {
+            iconFile = gladeSearchPath->findFile("pixmaps", "com.github.xournalpp.xournalpp.png");
+        }
+        if (!iconFile.empty() && fs::exists(iconFile)) {
+            GError* iconErr = nullptr;
+            GdkPixbuf* iconPixbuf =
+                    gdk_pixbuf_new_from_file_at_size(char_cast(iconFile.u8string().c_str()), 128, 128, &iconErr);
+            if (iconPixbuf) {
+                gtk_window_set_default_icon(iconPixbuf);
+                gtk_window_set_icon(GTK_WINDOW(getWindow()), iconPixbuf);
+                g_object_unref(iconPixbuf);
+            } else if (iconErr) {
+                g_error_free(iconErr);
+            }
+        }
+    }
+
     panedContainerWidget.reset(get("panelMainContents"), xoj::util::ref);
     boxContainerWidget.reset(get("mainContentContainer"), xoj::util::ref);
     mainContentWidget.reset(get("boxContents"), xoj::util::ref);
@@ -332,6 +351,7 @@ void MainWindow::populate(GladeSearchpath* gladeSearchPath) {
 GMenuModel* MainWindow::getMenuModel() const { return menubar->getModel(); }
 
 MainWindow::~MainWindow() {
+    this->isDestroying = true;
     if (this->pillResizeIdleId != 0) {
         g_source_remove(this->pillResizeIdleId);
         this->pillResizeIdleId = 0;
@@ -793,7 +813,7 @@ void MainWindow::setSidebarVisible(bool visible) {
 
     const int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
     const bool sidebarRight = control->getSettings()->isSidebarOnRight();
-    const int savedW = std::max(180, control->getSettings()->getSidebarWidth());
+    const int savedW = std::max(200, control->getSettings()->getSidebarWidth());
 
     int currentW = 0;
     if (this->sidebarVisible) {
@@ -999,7 +1019,7 @@ void MainWindow::toggleMenubarVisibility() {
 
 void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride) {
 #ifdef _WIN32
-    if (!this->window || !gtk_widget_get_realized(this->window)) {
+    if (this->isDestroying || !this->window || !gtk_widget_get_realized(this->window)) {
         return;
     }
     GdkWindow* gdkWin = gtk_widget_get_window(this->window);

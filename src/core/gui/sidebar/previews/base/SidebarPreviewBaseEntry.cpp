@@ -16,7 +16,7 @@
 
 #include "SidebarPreviewBase.h"  // for SidebarPreviewBase
 
-static constexpr int MAX_MINIATURE_SIZE = 500;  ///< in pixels - avoid things going very wrong when pages are huge
+static constexpr int MAX_MINIATURE_SIZE = 720;  ///< in pixels - avoid things going very wrong when pages are huge
 
 SidebarPreviewBaseEntry::SidebarPreviewBaseEntry(SidebarPreviewBase* sidebar, const PageRef& page):
         sidebar(sidebar), page(page), button(gtk_button_new(), xoj::util::adopt) {
@@ -156,6 +156,15 @@ void SidebarPreviewBaseEntry::updateSize() {
     this->imageHeight =
             std::min(floor_cast<int>(page->getHeight() * sidebar->getZoom()) + shadowPadding, MAX_MINIATURE_SIZE);
     gtk_widget_set_size_request(this->button.get(), imageWidth, imageHeight);
+}
+
+void SidebarPreviewBaseEntry::invalidateAndResize() {
+    {
+        std::lock_guard<std::mutex> lock(this->drawingMutex);
+        this->buffer.reset();
+    }
+    updateSize();
+    gtk_widget_queue_draw(this->button.get());
 }
 
 auto SidebarPreviewBaseEntry::getWidget() const -> GtkWidget* { return this->button.get(); }

@@ -1,6 +1,8 @@
 #include "SidebarPreviewBase.h"
 
-#include <cstdlib>  // for abs, size_t
+#include <algorithm>  // for clamp, max
+#include <cmath>      // for abs
+#include <cstdlib>    // for size_t
 
 #include <glib-object.h>  // for g_object_ref, G_CALLBACK, g_sig...
 #include <glib.h>         // for g_idle_add
@@ -10,6 +12,7 @@
 #include "gui/Builder.h"       // for Builder
 #include "gui/MainWindow.h"    // for MainWindow
 #include "model/Document.h"    // for Document
+#include "model/XojPage.h"     // for XojPage
 #include "util/Util.h"         // for npos
 #include "util/glib_casts.h"   // for wrap_for_once_v
 #include "util/gtk4_helper.h"
@@ -69,10 +72,33 @@ void SidebarPreviewBase::enableSidebar() {
 
 void SidebarPreviewBase::disableSidebar() { enabled = false; }
 
+void SidebarPreviewBase::updateZoomForSidebarWidth(double width) {
+    if (width < 120.0) {
+        return;
+    }
+    double refPageW = 595.0;
+    Document* doc = this->control->getDocument();
+    if (doc) {
+        doc->lock_shared();
+        if (doc->getPageCount() > 0) {
+            refPageW = std::max(100.0, doc->getPage(0)->getWidth());
+        }
+        doc->unlock_shared();
+    }
+    const double targetZoom = std::clamp((width - 28.0) / refPageW, 0.24, 0.50);
+    if (std::abs(targetZoom - this->zoom) > 0.01) {
+        this->zoom = targetZoom;
+        for (auto& entry: this->previews) {
+            entry->invalidateAndResize();
+        }
+    }
+}
+
 void SidebarPreviewBase::newWidth(double width) {
-    static constexpr double TRIGGER = 20.;
+    static constexpr double TRIGGER = 8.;
 
     if (std::abs(lastWidth - width) > TRIGGER) {
+        updateZoomForSidebarWidth(width);
         this->layout();
         lastWidth = width;
     }
@@ -84,6 +110,7 @@ auto SidebarPreviewBase::getCache() -> PdfCache* { return this->cache.get(); }
 
 void SidebarPreviewBase::layout() {
     if (enabled) {
+        updateZoomForSidebarWidth(gtk_widget_get_width(this->scrollableBox.get()));
         SidebarLayout::layout(this);
     }
 }

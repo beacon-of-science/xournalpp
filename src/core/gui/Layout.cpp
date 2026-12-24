@@ -620,15 +620,29 @@ auto Layout::getPixelCoordinatesOfEntry(size_t n) const -> xoj::util::Point<int>
 
 static xoj::util::Point<int> getPixelCoords(const Layout::PreCalculated& pc, const GridPosition& pos, XojPageView& pv) {
     double zoom = pv.getZoom();
-    return {floor_cast<int>(((pos.col == 0 ? 0. : pc.stretchableHorizontalPixelsAfterColumn[pos.col - 1]) +
-                             .5 * (pc.widthCols[pos.col] - pv.getWidth())) *
-                            zoom) +
-                    strict_cast<int>(pos.col) * XOURNAL_PADDING_BETWEEN + pc.paddingLeft +
-                    pc.horizontalCenteringPadding,
-            floor_cast<int>(((pos.row == 0 ? 0. : pc.stretchableVerticalPixelsAfterRow[pos.row - 1]) +
+    int y = floor_cast<int>(((pos.row == 0 ? 0. : pc.stretchableVerticalPixelsAfterRow[pos.row - 1]) +
                              .5 * (pc.heightRows[pos.row] - pv.getHeight())) *
                             zoom) +
-                    strict_cast<int>(pos.row) * XOURNAL_PADDING_BETWEEN + pc.paddingTop + pc.verticalCenteringPadding};
+            strict_cast<int>(pos.row) * XOURNAL_PADDING_BETWEEN + pc.paddingTop + pc.verticalCenteringPadding;
+
+    // In paired two-column mode, horizontally center a lone page (e.g., cover page with offset=1 or odd final page)
+    if (pc.mapper.isPairedPages() && pc.widthCols.size() == 2) {
+        const size_t partnerCol = (pos.col == 0) ? 1UL : 0UL;
+        if (!pc.mapper.at({partnerCol, pos.row}).has_value()) {
+            const double totalRowSpan =
+                    pc.stretchableHorizontalPixelsAfterColumn.back() * zoom + XOURNAL_PADDING_BETWEEN;
+            const double pageDispW = pv.getWidth() * zoom;
+            const int centeredX = pc.paddingLeft + pc.horizontalCenteringPadding +
+                                  floor_cast<int>(0.5 * (totalRowSpan - pageDispW));
+            return {centeredX, y};
+        }
+    }
+
+    int x = floor_cast<int>(((pos.col == 0 ? 0. : pc.stretchableHorizontalPixelsAfterColumn[pos.col - 1]) +
+                             .5 * (pc.widthCols[pos.col] - pv.getWidth())) *
+                            zoom) +
+            strict_cast<int>(pos.col) * XOURNAL_PADDING_BETWEEN + pc.paddingLeft + pc.horizontalCenteringPadding;
+    return {x, y};
 }
 
 auto Layout::getPixelCoordinatesOfEntryUnsafe(xoj::util::Point<int> gridCoords) const -> xoj::util::Point<int> {

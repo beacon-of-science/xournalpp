@@ -78,12 +78,20 @@ done
 
 echo "copy icons"
 cp -r "$prefix"/share/icons "$setup_dir"/share/
+mkdir -p "$setup_dir"/share/icons/hicolor/scalable/apps
+mkdir -p "$setup_dir"/share/icons/hicolor/256x256/apps
+cp "$script_dir"/../ui/pixmaps/com.github.xournalpp.xournalpp.svg "$setup_dir"/share/icons/hicolor/scalable/apps/
+cp "$script_dir"/../ui/pixmaps/com.github.xournalpp.xournalpp.png "$setup_dir"/share/icons/hicolor/256x256/apps/
 
 echo "copy glib shared"
 cp -r "$prefix"/share/glib-2.0 "$setup_dir"/share/
 
 echo "copy poppler shared"
 cp -r "$prefix"/share/poppler "$setup_dir"/share/
+
+echo "copy fontconfig etc"
+mkdir -p "$setup_dir"/etc
+cp -r "$prefix"/etc/fonts "$setup_dir"/etc/
 
 echo "copy gtksourceview shared"
 cp -r "$prefix"/share/gtksourceview-4 "$setup_dir"/share

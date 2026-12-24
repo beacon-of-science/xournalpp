@@ -55,6 +55,7 @@ public:
 
     virtual void repaint();
     virtual void updateSize();
+    virtual void invalidateAndResize();
 
     /**
      * @return What should be rendered

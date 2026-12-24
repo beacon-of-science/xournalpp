@@ -1,1 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" version="1.0" enable-background="new"><defs><linearGradient y2="228.014" x2="153.584" y1="227.933" x1="156.012" gradientUnits="userSpaceOnUse" id="c" xlink:href="#a" gradientTransform="translate(18.108 -1.908)"/><linearGradient id="a"><stop style="stop-color:#e5a50a;stop-opacity:1" offset="0"/><stop style="stop-color:#f6d32d;stop-opacity:1" offset="1"/></linearGradient><filter id="b" x="-.014" width="1.027" y="-.011" height="1.021" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2"/></filter></defs><g stroke-width=".25"><path d="M111.828-178.55h200L432-58.88l.005 296.24c0 17.728-14.449 32.089-32.177 32.089h-288c-17.728 0-32-14.272-32-32v-384c0-17.728 14.272-32 32-32z" opacity=".4" filter="url(#b)" enable-background="new" transform="matrix(.25 0 0 .25 .02 52.741)"/><path d="M27.978 7.823h50l30.043 29.918.001 74.06c0 4.432-3.612 8.022-8.044 8.022h-72c-4.432 0-8-3.568-8-8v-96c0-4.432 3.568-8 8-8z" fill="#f6f5f4" enable-background="new"/><path d="M77.978 7.823v22c0 4.432 3.61 7.924 8.042 7.924l22-.006z" fill="#deddda" enable-background="new"/></g><g style="stroke-width:1.65835"><g style="font-style:italic;font-variant:normal;font-weight:400;font-stretch:normal;font-size:134.429px;line-height:90.0195px;font-family:Cormorant;-inkscape-font-specification:'Cormorant Italic';text-align:center;letter-spacing:0;word-spacing:0;text-anchor:middle;display:inline;fill:#3d3846;fill-opacity:1;stroke-width:1.65835;enable-background:new"><path d="M75.672 219.987c-3.898 0-5.646 1.479-10.889 9.68L57.39 241.36l-3.495-11.964c-2.151-7.528-5.109-9.41-8.604-9.41-3.898 0-8.603 3.361-14.653 10.217-.672.538.538 1.747 1.076 1.075 3.63-3.764 6.721-5.511 9.007-5.511 1.882 0 4.57.94 6.721 8.065l4.57 15.325-9.41 13.981c-2.15 3.092-4.167 4.033-5.914 4.033-2.689 0-2.958-2.689-6.05-2.689-2.15 0-3.63 1.345-3.898 3.227-.538 3.63 3.226 6.721 6.721 6.721 4.033 0 5.78-1.613 10.89-9.813l8.334-13.174 4.302 14.518c2.016 6.99 4.57 8.469 8.065 8.469 3.899 0 8.604-3.495 14.653-10.217.672-.672-.403-1.747-1.075-1.21-3.63 3.765-6.587 5.512-8.873 5.512-2.016 0-4.436-.538-6.318-6.856l-5.377-18.148 8.469-12.367c2.15-2.958 4.167-4.033 5.915-4.033 2.688 0 2.957 2.689 6.05 2.689 2.15 0 3.629-1.345 3.898-3.227.537-3.495-3.227-6.587-6.722-6.587z" style="fill:#3d3846;stroke-width:1.65835" transform="matrix(.603 0 0 .603 19.907 -66.986)" aria-label="x"/></g><g style="display:inline;stroke-width:1.67283;enable-background:new"><g style="stroke-width:1.67283" transform="matrix(.6436 .33034 -.21057 .44716 39.686 -66.786)"><ellipse style="fill:#77767b;fill-rule:evenodd;stroke:none;stroke-width:10.527;stroke-linecap:round;stroke-linejoin:round" cx="128.273" cy="260.314" rx="1.42" ry="3.198"/><g style="fill:#5e5c64;fill-opacity:0;stroke-width:1.3507"><path style="opacity:1;vector-effect:none;fill:url(#c);fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:1.3507;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1" d="M173.33 278.463c-.919.013-1.889-10.698-3.222-16.698l7.593.312c-1.333 6-1.874 16.564-2.72 16.498" transform="matrix(1.62478 -.03535 -.00217 .94408 -154.007 3.502)"/></g><path style="fill:#ffbe6f;fill-rule:evenodd;stroke:none;stroke-width:10.527;stroke-linecap:round;stroke-linejoin:round" d="M132.875 3.602a3.022 3.022 0 0 0-3.03 3.027v82l1.273 4h8.007l3.03-4v-82a3.022 3.022 0 0 0-3.03-3.027z" transform="translate(-8 156)"/><path d="M126.088 159.633v88.996h3.985l2.096-4h1.985v-82c0-1.677-1.027-2.923-2.127-2.923z" style="fill:#ff7800;fill-rule:evenodd;stroke:none;stroke-width:10.527;stroke-linecap:round;stroke-linejoin:round"/><path d="M129.77 241.602v7.027h3.08l1.304-4v-82c0-2.17-.562-3.027-3.079-3.027h-1.274" style="fill:#e66100;fill-rule:evenodd;stroke:none;stroke-width:10.5269;stroke-linecap:round;stroke-linejoin:round"/><path d="M124.875 159.602a3.022 3.022 0 0 0-3.03 3.027h12.31c.094-2.699-1.353-3.027-3.03-3.027z" style="fill:#3d3846;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:10.527;stroke-linecap:round;stroke-linejoin:round"/></g></g></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <!-- Deep royal indigo to crisp sky cyan diagonal backdrop -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <!-- Subtle top-left glass sheen -->
+    <linearGradient id="sheenGrad" x1="0%" y1="0%" x2="65%" y2="65%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+    <!-- Paper sheet surface -->
+    <linearGradient id="paperGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <!-- Flowing ink stroke gradient -->
+    <linearGradient id="inkGrad" x1="0%" y1="50%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="60%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <!-- Sleek modern stylus body -->
+    <linearGradient id="penBody" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="penRing" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="50%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="penTip" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <!-- Soft layered shadows -->
+    <filter id="paperShadow" x="-15%" y="-15%" width="135%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.28"/>
+    </filter>
+    <filter id="penShadow" x="-25%" y="-25%" width="155%" height="155%">
+      <feDropShadow dx="4" dy="10" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <!-- Rounded superellipse icon base (macOS / iPadOS silhouette) -->
+  <rect x="14" y="14" width="228" height="228" rx="54" ry="54" fill="url(#bgGrad)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" ry="54" fill="url(#sheenGrad)"/>
+  <rect x="15.5" y="15.5" width="225" height="225" rx="52.5" ry="52.5"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="3"/>
+
+  <!-- Tilted crisp white note card -->
+  <g transform="translate(120, 134) rotate(-4)" filter="url(#paperShadow)">
+    <rect x="-62" y="-76" width="124" height="152" rx="18" ry="18" fill="url(#paperGrad)"/>
+    <!-- Delicate ruled lines -->
+    <rect x="-42" y="-42" width="84" height="5" rx="2.5" fill="#CBD5E1" opacity="0.72"/>
+    <rect x="-42" y="-14" width="70" height="5" rx="2.5" fill="#CBD5E1" opacity="0.62"/>
+    <rect x="-42" y="14" width="54" height="5" rx="2.5" fill="#CBD5E1" opacity="0.52"/>
+    <rect x="-42" y="42" width="82" height="5" rx="2.5" fill="#CBD5E1" opacity="0.45"/>
+
+    <!-- Expressive modern handwritten ink flourish -->
+    <path d="M -38 40 C -18 2, 0 58, 22 18 C 32 0, 42 -6, 48 -8"
+          fill="none" stroke="url(#inkGrad)" stroke-width="9.5"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Minimalist white digital stylus descending toward the stroke -->
+  <g transform="translate(168, 92) rotate(36)" filter="url(#penShadow)">
+    <!-- Main seamless cylindrical body with rounded top cap -->
+    <rect x="-12" y="-76" width="24" height="122" rx="12" ry="12" fill="url(#penBody)"/>
+    <rect x="-12" y="22" width="24" height="22" fill="url(#penBody)"/>
+    <!-- Subtle brushed aluminum accent ring -->
+    <rect x="-12" y="-44" width="24" height="9" fill="url(#penRing)"/>
+    <!-- Fine grip accent line -->
+    <rect x="-12" y="34" width="24" height="5" fill="#94A3B8" opacity="0.45"/>
+    <!-- Tapered cone -->
+    <path d="M -12 44 L 12 44 L 4.5 68 L -4.5 68 Z" fill="#F1F5F9"/>
+    <!-- Luminous sky-blue precision nib -->
+    <path d="M -4.5 68 L 4.5 68 L 0 80 Z" fill="url(#penTip)"/>
+    <!-- Subtle body specular highlight -->
+    <rect x="-6.5" y="-62" width="4" height="98" rx="2" fill="#FFFFFF" opacity="0.88"/>
+  </g>
+</svg>

@@ -211,7 +211,7 @@ private:
     bool sidebarTargetVisible = true;
     int sidebarAnimFromW = 0;
     int sidebarAnimToW = 0;
-    int sidebarSavedWidth = 220;
+    int sidebarSavedWidth = 250;
     int sidebarAnimContentW = 0;
     gint64 sidebarAnimStartUs = 0;
     gint64 sidebarAnimDurationUs = 240000;
@@ -230,6 +230,7 @@ private:
     ToolbarWidgetArray toolbarWidgets;
 
     bool sidebarVisible = true;
+    bool isDestroying = false;
 
     /// The last monitor the window has been moved to -- used for setting dpi
     GdkMonitor* lastMonitor = nullptr;

@@ -1882,10 +1882,13 @@ void Control::applyPreferredOpenZoom(int targetPage) {
     const double z100 = this->zoom->getZoom100Value();
     const int mode = this->settings->getPdfOpenZoomMode();
 
+    const bool pairedTwoCols = this->settings->isShowPairedPages() && this->doc->getPageCount() > 1;
     switch (mode) {
-        case 0: {  // Comfortable width (86% of viewport width, capped at 160%)
+        case 0: {  // Comfortable width
             this->zoom->setZoomFitMode(false);
-            const double targetZoom = std::min((rect.width * 0.86) / pageW, 1.60 * z100);
+            const double targetZoom = pairedTwoCols ?
+                                              std::min((rect.width * 0.92 - 28.0) / (pageW * 2.0), 1.60 * z100) :
+                                              std::min((rect.width * 0.84) / pageW, 1.60 * z100);
             this->zoom->setZoom(targetZoom);
             break;
         }
@@ -1896,7 +1899,9 @@ void Control::applyPreferredOpenZoom(int targetPage) {
         }
         case 2: {  // Fit Entire Page
             this->zoom->setZoomFitMode(false);
-            const double zx = std::max(100.0, rect.width - 36.0) / pageW;
+            const double zx = pairedTwoCols ?
+                                      std::max(100.0, rect.width - 56.0) / (pageW * 2.0) :
+                                      std::max(100.0, rect.width - 36.0) / pageW;
             const double zy = std::max(100.0, rect.height - 96.0) / pageH;
             this->zoom->setZoom(std::min(zx, zy));
             break;
@@ -1909,7 +1914,7 @@ void Control::applyPreferredOpenZoom(int targetPage) {
         }
         default:
             this->zoom->setZoomFitMode(false);
-            this->zoom->setZoom(std::min((rect.width * 0.86) / pageW, 1.60 * z100));
+            this->zoom->setZoom(std::min((rect.width * 0.84) / pageW, 1.60 * z100));
             break;
     }
     this->zoom->updateZoomFitValue(pageIdx);

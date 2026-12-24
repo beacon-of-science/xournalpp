@@ -48,7 +48,7 @@ public:
 
     auto placeAt(int y, GtkFixed* layout) -> int {
         int height = 0;
-        int x = 0;
+        int x = std::max(6, (this->width - this->currentWidth) / 2);
 
         for (SidebarPreviewBaseEntry* p: this->list) { height = std::max(height, p->getHeight()); }
 
@@ -62,7 +62,7 @@ public:
         }
 
 
-        return height;
+        return height + 10;
     }
 
 private:
@@ -73,7 +73,7 @@ private:
 };
 
 void SidebarLayout::layout(SidebarPreviewBase* sidebar) {
-    int y = 0;
+    int y = 8;
     int width = 0;
 
     int sidebarWidth = gtk_widget_get_width(sidebar->scrollableBox.get());
