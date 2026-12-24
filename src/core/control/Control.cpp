@@ -41,6 +41,7 @@
 #include "control/xojfile/LoadHandler.h"                         // for Load...
 #include "control/zoom/ZoomControl.h"                            // for Zoom...
 #include "gui/FloatingToolbox.h"                                 // for Floa...
+#include "gui/Layout.h"                                          // for Layout
 #include "gui/MainWindow.h"                                      // for Main...
 #include "gui/PageView.h"                                        // for XojP...
 #include "gui/PdfFloatingToolbox.h"                              // for PdfF...
@@ -48,6 +49,7 @@
 #include "gui/StatusBar.h"                                       // for StatusBar
 #include "gui/XournalView.h"                                     // for Xour...
 #include "gui/XournalppCursor.h"                                 // for Xour...
+#include "gui/scroll/ScrollHandling.h"                           // for ScrollHandling
 #include "gui/dialog/AboutDialog.h"                              // for Abou...
 #include "gui/dialog/ExportDialog.h"                             // for ExportDialog
 #include "gui/dialog/FormatDialog.h"                             // for Form...
@@ -1911,6 +1913,36 @@ void Control::applyPreferredOpenZoom(int targetPage) {
             break;
     }
     this->zoom->updateZoomFitValue(pageIdx);
+
+    Layout* layout = this->win->getXournal()->getLayout();
+    if (layout) {
+        layout->cancelSmoothScroll();
+        layout->recalculate();
+
+        auto pos = layout->getPixelCoordinatesOfEntry(pageIdx);
+        const int pw = pv->getDisplayWidth();
+        const int ph = pv->getDisplayHeight();
+        auto vis = layout->getVisibleRect();
+
+        auto* sh = this->win->getXournal()->getScrollHandling();
+        GtkAdjustment* hadj = sh->getHorizontal();
+        GtkAdjustment* vadj = sh->getVertical();
+        const double maxX = std::max(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
+        const double maxY = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+
+        // Always horizontally center the opened target page in the viewport
+        const double targetX = std::clamp((pos.x + pw * 0.5) - vis.width * 0.5, 0.0, maxX);
+
+        const int topPad = this->win->isTopPillVisible() ? this->win->getTopPillClearance() : 16;
+        double targetY = 0.0;
+        if (pageIdx > 0 || (ph + topPad + 20 > vis.height) || pos.y < topPad) {
+            targetY = std::clamp(static_cast<double>(pos.y - topPad), 0.0, maxY);
+        }
+
+        layout->scrollAbs(targetX, targetY);
+        layout->updateVisibility();
+        this->firePageSelected(pageIdx);
+    }
 }
 
 void Control::fileLoaded(int scrollToPage) {
@@ -1919,32 +1951,34 @@ void Control::fileLoaded(int scrollToPage) {
     const bool hasPdf = this->doc->getPdfPageCount() > 0;
     this->doc->unlock_shared();
 
+    int targetPage = scrollToPage;
+    const bool useOpenZoom = hasPdf || filepath.empty() || settings->getForceZoomToFitOnLoad();
     if (!filepath.empty()) {
         auto md = MetadataManager::getForFile(filepath);
         if (md) {
-            if (scrollToPage >= 0) {
-                md->page = scrollToPage;
+            if (targetPage < 0) {
+                targetPage = md->page;
             }
-            loadMetadata(*md);
+            if (!useOpenZoom) {
+                md->page = targetPage;
+                loadMetadata(*md);
+            }
         }
         RecentManager::addRecentFileFilename(filepath);
-
-        if (hasPdf || settings->getForceZoomToFitOnLoad()) {
-            applyPreferredOpenZoom(scrollToPage);
-        }
-    } else {
-        applyPreferredOpenZoom(scrollToPage);
     }
 
-    // Re-apply once after GTK completes initial window size allocation on startup
-    g_idle_add(
-            [](gpointer data) -> gboolean {
-                auto* pair = static_cast<std::pair<Control*, int>*>(data);
-                pair->first->applyPreferredOpenZoom(pair->second);
-                delete pair;
-                return G_SOURCE_REMOVE;
-            },
-            new std::pair<Control*, int>(this, scrollToPage));
+    if (useOpenZoom) {
+        applyPreferredOpenZoom(targetPage);
+        // Re-apply once after GTK completes initial window size allocation on startup
+        g_idle_add(
+                [](gpointer data) -> gboolean {
+                    auto* pair = static_cast<std::pair<Control*, int>*>(data);
+                    pair->first->applyPreferredOpenZoom(pair->second);
+                    delete pair;
+                    return G_SOURCE_REMOVE;
+                },
+                new std::pair<Control*, int>(this, targetPage));
+    }
 
     updateWindowTitle();
     win->getXournal()->forceUpdatePagenumbers();

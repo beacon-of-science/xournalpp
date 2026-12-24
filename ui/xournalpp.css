@@ -406,10 +406,10 @@ window.darkMode #pdfFloatingToolGrid button:hover {
 
 .floating-hud {
     background-color: rgba(255, 255, 255, 0.96);
-    border-radius: 14px;
+    border-radius: 20px;
     border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.11), 0 1px 3px rgba(15, 23, 42, 0.06);
-    padding: 4px 8px;
+    box-shadow: 0 8px 26px rgba(15, 23, 42, 0.13), 0 2px 5px rgba(15, 23, 42, 0.06);
+    padding: 7px 14px;
 }
 
 window.darkMode .floating-hud {
@@ -419,11 +419,11 @@ window.darkMode .floating-hud {
 }
 
 .hud-page-label {
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 700;
     color: @studio_text_light;
-    padding: 0 4px;
-    min-width: 46px;
+    padding: 0 8px;
+    min-width: 64px;
 }
 
 window.darkMode .hud-page-label {
@@ -432,18 +432,23 @@ window.darkMode .hud-page-label {
 
 button.hud-btn,
 button.hud-zoom-btn {
-    min-width: 24px;
-    min-height: 24px;
-    padding: 2px 5px;
-    border-radius: 8px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 5px 7px;
+    border-radius: 11px;
     border: none;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 700;
     color: @studio_text_light;
     transition: background-color 140ms ease;
+}
+
+button.hud-zoom-btn {
+    min-width: 64px;
+    padding: 5px 10px;
 }
 
 window.darkMode button.hud-btn,
@@ -472,12 +477,12 @@ window.darkMode separator.hud-sep {
 
 /* Interactive Floating HUD Zoom Popover */
 popover.hud-zoom-popover {
-    padding: 12px 14px;
-    min-width: 250px;
+    padding: 16px 18px;
+    min-width: 310px;
 }
 
 .hud-popover-title {
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 700;
     color: @studio_muted_light;
     margin-bottom: 6px;
@@ -488,13 +493,13 @@ window.darkMode .hud-popover-title {
 }
 
 button.hud-popover-chip {
-    border-radius: 9px;
+    border-radius: 11px;
     border: 1px solid rgba(15, 23, 42, 0.10);
     background-color: rgba(15, 23, 42, 0.04);
     background-image: none;
     box-shadow: none;
-    padding: 5px 10px;
-    font-size: 12px;
+    padding: 8px 14px;
+    font-size: 14px;
     font-weight: 600;
     color: @studio_text_light;
     transition: background-color 140ms ease, border-color 140ms ease;

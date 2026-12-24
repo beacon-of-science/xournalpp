@@ -449,7 +449,8 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
     int y = p.y + round_cast<int>(rect.y1 * zoom);
     int width;
     int height;
-    if (rect.x2 == -1 || rect.y2 == -1) {
+    const bool fullPage = (rect.x2 == -1 || rect.y2 == -1);
+    if (fullPage) {
         auto& v = this->viewPages[pageNo];
         width = v->getDisplayWidth();
         height = v->getDisplayHeight();
@@ -469,7 +470,9 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
         if (auto* win = control->getWindow(); win && win->isTopPillVisible()) {
             topPad = win->getTopPillClearance();
         }
-        if (x < vis.x) {
+        if (fullPage && (x < vis.x || x + width > vis.x + vis.width)) {
+            targetX = (x + width * 0.5) - vis.width * 0.5;
+        } else if (x < vis.x) {
             targetX = x - pad;
         } else if (x + width > vis.x + vis.width) {
             targetX = width < vis.width ? (x + width - vis.width + pad) : (x - pad);

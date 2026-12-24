@@ -74,9 +74,9 @@ private:
     bool popoverOpen = false;
     bool modeIsDock = false;
 
-    double currOpacity = 0.88;
-    double fadeFrom = 0.88;
-    double fadeTarget = 0.88;
+    double currOpacity = 0.94;
+    double fadeFrom = 0.94;
+    double fadeTarget = 0.94;
     gint64 fadeStartTimeUs = 0;
     gint64 fadeDurationUs = 140000;
     guint fadeTickId = 0;

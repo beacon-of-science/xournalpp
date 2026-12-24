@@ -15,7 +15,7 @@
 namespace {
 constexpr int FADE_IN_MS = 140;
 constexpr int FADE_OUT_MS = 300;
-constexpr guint AUTO_HIDE_DELAY_MS = 2000;
+constexpr guint AUTO_HIDE_DELAY_MS = 2800;
 
 enum class HudGlyph { Prev, Next, ZoomOut, ZoomIn, ModeToggle };
 
@@ -27,7 +27,7 @@ struct HudGlyphData {
 
 GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockPtr = nullptr) {
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, 16, 16);
+    gtk_widget_set_size_request(area, 24, 24);
     auto* data = new HudGlyphData{win, glyph, modeIsDockPtr};
     g_signal_connect_data(
             area, "draw",
@@ -44,44 +44,44 @@ GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockP
                 } else {
                     cairo_set_source_rgba(cr, 0.16, 0.21, 0.29, 0.88);
                 }
-                cairo_set_line_width(cr, 1.65);
+                cairo_set_line_width(cr, 2.1);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
                 switch (d->glyph) {
                     case HudGlyph::Prev:
-                        cairo_move_to(cr, cx + 2.5, cy - 4.2);
-                        cairo_line_to(cr, cx - 2.0, cy);
-                        cairo_line_to(cr, cx + 2.5, cy + 4.2);
+                        cairo_move_to(cr, cx + 3.4, cy - 5.8);
+                        cairo_line_to(cr, cx - 2.8, cy);
+                        cairo_line_to(cr, cx + 3.4, cy + 5.8);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::Next:
-                        cairo_move_to(cr, cx - 2.5, cy - 4.2);
-                        cairo_line_to(cr, cx + 2.0, cy);
-                        cairo_line_to(cr, cx - 2.5, cy + 4.2);
+                        cairo_move_to(cr, cx - 3.4, cy - 5.8);
+                        cairo_line_to(cr, cx + 2.8, cy);
+                        cairo_line_to(cr, cx - 3.4, cy + 5.8);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ZoomOut:
-                        cairo_move_to(cr, cx - 4.2, cy);
-                        cairo_line_to(cr, cx + 4.2, cy);
+                        cairo_move_to(cr, cx - 5.8, cy);
+                        cairo_line_to(cr, cx + 5.8, cy);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ZoomIn:
-                        cairo_move_to(cr, cx - 4.2, cy);
-                        cairo_line_to(cr, cx + 4.2, cy);
-                        cairo_move_to(cr, cx, cy - 4.2);
-                        cairo_line_to(cr, cx, cy + 4.2);
+                        cairo_move_to(cr, cx - 5.8, cy);
+                        cairo_line_to(cr, cx + 5.8, cy);
+                        cairo_move_to(cr, cx, cy - 5.8);
+                        cairo_line_to(cr, cx, cy + 5.8);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ModeToggle: {
                         const bool isDock = d->modeIsDockPtr && *d->modeIsDockPtr;
-                        cairo_rectangle(cr, cx - 5.2, cy - 4.6, 10.4, 9.2);
+                        cairo_rectangle(cr, cx - 7.4, cy - 6.4, 14.8, 12.8);
                         cairo_stroke(cr);
                         if (isDock) {
-                            cairo_rectangle(cr, cx - 3.6, cy - 3.0, 7.2, 2.0);
+                            cairo_rectangle(cr, cx - 5.2, cy - 4.2, 10.4, 2.8);
                             cairo_fill(cr);
                         } else {
-                            cairo_rectangle(cr, cx - 3.6, cy - 2.8, 2.2, 5.6);
+                            cairo_rectangle(cr, cx - 5.2, cy - 4.0, 3.2, 8.0);
                             cairo_fill(cr);
                         }
                         break;
@@ -112,8 +112,8 @@ GtkWidget* makeHudButton(MainWindow* win, HudGlyph glyph, const char* tooltip, b
 GtkWidget* makeHudSeparator() {
     GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
     gtk_style_context_add_class(gtk_widget_get_style_context(sep), "hud-sep");
-    gtk_widget_set_margin_top(sep, 4);
-    gtk_widget_set_margin_bottom(sep, 4);
+    gtk_widget_set_margin_top(sep, 6);
+    gtk_widget_set_margin_bottom(sep, 6);
     return sep;
 }
 
@@ -134,7 +134,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     g_signal_connect(eventBox, "enter-notify-event", G_CALLBACK(onHoverEnter), this);
     g_signal_connect(eventBox, "leave-notify-event", G_CALLBACK(onHoverLeave), this);
 
-    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_style_context_add_class(gtk_widget_get_style_context(box), "floating-hud");
     gtk_container_add(GTK_CONTAINER(eventBox), box);
 
@@ -213,20 +213,20 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      this);
 
     gtk_box_pack_start(GTK_BOX(box), btnPrev, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), this->pageLabel, FALSE, FALSE, 2);
+    gtk_box_pack_start(GTK_BOX(box), this->pageLabel, FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(box), btnNext, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 2);
+    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomMenu, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomIn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 2);
+    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(box), btnMode, FALSE, FALSE, 0);
 
     this->container = eventBox;
     gtk_widget_set_halign(this->container, GTK_ALIGN_END);
     gtk_widget_set_valign(this->container, GTK_ALIGN_END);
-    gtk_widget_set_margin_end(this->container, 18);
-    gtk_widget_set_margin_bottom(this->container, 18);
+    gtk_widget_set_margin_end(this->container, 22);
+    gtk_widget_set_margin_bottom(this->container, 22);
     gtk_widget_set_opacity(this->container, this->currOpacity);
 
     gtk_overlay_add_overlay(this->overlay, this->container);
@@ -259,7 +259,7 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
                      }),
                      this);
 
-    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_container_add(GTK_CONTAINER(this->zoomPopover), root);
 
     // Quick zoom presets for current view
@@ -269,8 +269,8 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
     gtk_box_pack_start(GTK_BOX(root), quickTitle, FALSE, FALSE, 0);
 
     GtkWidget* quickGrid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(quickGrid), 6);
-    gtk_grid_set_column_spacing(GTK_GRID(quickGrid), 6);
+    gtk_grid_set_row_spacing(GTK_GRID(quickGrid), 8);
+    gtk_grid_set_column_spacing(GTK_GRID(quickGrid), 8);
     gtk_grid_set_column_homogeneous(GTK_GRID(quickGrid), TRUE);
 
     auto attachQuick = [&](GtkWidget* b, int col, int row) { gtk_grid_attach(GTK_GRID(quickGrid), b, col, row, 1, 1); };
@@ -360,8 +360,8 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
     gtk_box_pack_start(GTK_BOX(root), defTitle, FALSE, FALSE, 0);
 
     GtkWidget* modeGrid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(modeGrid), 6);
-    gtk_grid_set_column_spacing(GTK_GRID(modeGrid), 6);
+    gtk_grid_set_row_spacing(GTK_GRID(modeGrid), 8);
+    gtk_grid_set_column_spacing(GTK_GRID(modeGrid), 8);
     gtk_grid_set_column_homogeneous(GTK_GRID(modeGrid), TRUE);
 
     const char* modeLabels[4] = {"舒适页宽 (推荐)", "撑满页宽", "适应整页", "自定义比例"};
