@@ -195,6 +195,9 @@ struct ExtractedInkAnnot {
 };
 
 struct PageInkSnapshot {
+    bool wasInsertedNotePage = false;
+    size_t cleanPdfBgIdx = npos;
+    size_t diskPageIdx = 0;
     PdfPageTransform transform;
     std::vector<ExtractedInkAnnot> annots;
 };
@@ -292,14 +295,16 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
 
     QPDFPageDocumentHelper pageHelper(qpdf);
     auto allPages = pageHelper.getAllPages();
+    size_t cleanBgCounter = 0;
+    size_t diskIdx = 0;
     for (auto& page: allPages) {
         QPDFObjectHandle dict = page.getObjectHandle();
-        if (stripOverlaysAndInsertedPages && isBoolTrue(dict, KEY_INSERTED_PAGE_TAG)) {
-            pageHelper.removePage(page);
-            continue;
-        }
+        const bool isInserted = isBoolTrue(dict, KEY_INSERTED_PAGE_TAG);
 
         PageInkSnapshot snap;
+        snap.wasInsertedNotePage = isInserted;
+        snap.diskPageIdx = diskIdx++;
+        snap.cleanPdfBgIdx = isInserted ? npos : cleanBgCounter++;
         // Record raw crop/rotate geometry; Xournal++ page dimensions are applied during sync
         snap.transform = PdfPageTransform::fromPage(page, 1.0, 1.0);
         // Keep unscaled cropbox/rot; we recompute exact sx/sy once Document pages are known
@@ -319,7 +324,11 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                     kept.push_back(item);
                     continue;
                 }
-                const bool isXopp = isBoolTrue(item, KEY_ANNOT_TAG);
+                size_t parsedSeq = 0;
+                const bool hasValidSeq = (item.hasKey("/NM") && item.getKey("/NM").isString()) ?
+                                                 tryParseXoppSeq(item.getKey("/NM").getUTF8Value(), parsedSeq) :
+                                                 false;
+                const bool isXopp = isBoolTrue(item, KEY_ANNOT_TAG) || hasValidSeq;
                 const bool isInkSubtype = item.hasKey("/Subtype") && item.getKey("/Subtype").isName() &&
                                           item.getKey("/Subtype").getName() == "/Ink";
 
@@ -329,6 +338,8 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                 if (isXopp || hasInkList) {
                     ExtractedInkAnnot ext;
                     ext.isXoppAnnot = isXopp;
+                    ext.hasValidSeq = hasValidSeq;
+                    ext.xoppSeq = parsedSeq;
                     ext.pdfSubpaths = std::move(subpaths);
                     ext.color = parseAnnotColor(item);
                     if (item.hasKey("/CA") && item.getKey("/CA").isNumber()) {
@@ -347,9 +358,6 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                             ext.lineWidth = w;
                         }
                     }
-                    if (item.hasKey("/NM") && item.getKey("/NM").isString()) {
-                        ext.hasValidSeq = tryParseXoppSeq(item.getKey("/NM").getUTF8Value(), ext.xoppSeq);
-                    }
                     if (item.hasKey(KEY_ANNOT_PTS) && item.getKey(KEY_ANNOT_PTS).isInteger()) {
                         ext.recordedPts = static_cast<size_t>(std::max<long long>(0, item.getKey(KEY_ANNOT_PTS).getIntValue()));
                     }
@@ -361,13 +369,20 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                 }
             }
 
-            if (modified) {
+            if (!(stripOverlaysAndInsertedPages && isInserted) && modified) {
                 if (kept.empty()) {
                     dict.removeKey("/Annots");
                 } else {
                     dict.replaceKey("/Annots", QPDFObjectHandle::newArray(kept));
                 }
             }
+        }
+
+        outPageInks.push_back(std::move(snap));
+
+        if (stripOverlaysAndInsertedPages && isInserted) {
+            pageHelper.removePage(page);
+            continue;
         }
 
         if (stripOverlaysAndInsertedPages) {
@@ -408,8 +423,6 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                 }
             }
         }
-
-        outPageInks.push_back(std::move(snap));
     }
 
     outHasRemainingPages = !pageHelper.getAllPages().empty();
@@ -469,10 +482,49 @@ Layer* getOrCreateTopVisibleLayer(PageRef page) {
     return page->getSelectedLayer();
 }
 
+std::vector<const PageInkSnapshot*> mapDocumentPagesToInkSnapshots(Document* doc,
+                                                                   const std::vector<PageInkSnapshot>& pageInks) {
+    std::vector<const PageInkSnapshot*> cleanBgSnaps;
+    std::vector<const PageInkSnapshot*> insertedSnaps;
+    cleanBgSnaps.reserve(pageInks.size());
+    insertedSnaps.reserve(pageInks.size());
+
+    for (const auto& snap: pageInks) {
+        if (snap.wasInsertedNotePage) {
+            insertedSnaps.push_back(&snap);
+        } else {
+            cleanBgSnaps.push_back(&snap);
+        }
+    }
+
+    std::vector<const PageInkSnapshot*> result(doc->getPageCount(), nullptr);
+    size_t insertedOrd = 0;
+    for (size_t i = 0; i < doc->getPageCount(); i++) {
+        const size_t bgNo = doc->getPage(i)->getPdfPageNr();
+        if (bgNo != npos) {
+            if (bgNo < cleanBgSnaps.size()) {
+                result[i] = cleanBgSnaps[bgNo];
+            } else if (insertedSnaps.empty() && doc->getPageCount() == pageInks.size()) {
+                result[i] = &pageInks[i];
+            }
+        } else {
+            if (insertedOrd < insertedSnaps.size()) {
+                result[i] = insertedSnaps[insertedOrd++];
+            } else if (insertedSnaps.empty() && doc->getPageCount() == pageInks.size()) {
+                // Fallback when an external tool stripped /XournalppInsertedPage while keeping all pages
+                result[i] = &pageInks[i];
+            }
+        }
+    }
+    return result;
+}
+
 void syncNativeInkIntoDocument(Document* doc, const std::vector<PageInkSnapshot>& pageInks, bool isNativeInkDoc) {
     if (!doc) {
         return;
     }
+
+    const auto pageSnapMap = mapDocumentPagesToInkSnapshots(doc, pageInks);
 
     if (isNativeInkDoc) {
         std::unordered_map<size_t, ExtractedInkAnnot> survivingBySeq;
@@ -488,10 +540,10 @@ void syncNativeInkIntoDocument(Document* doc, const std::vector<PageInkSnapshot>
         size_t seq = 0;
         for (size_t i = 0; i < doc->getPageCount(); i++) {
             PageRef p = doc->getPage(i);
-            const size_t bgNo = p->getPdfPageNr();
-            const bool hasTf = (bgNo != npos && bgNo < pageInks.size());
+            const PageInkSnapshot* snap = pageSnapMap[i];
+            const bool hasTf = (snap != nullptr);
             const PdfPageTransform tf = hasTf ?
-                                                finalizeTransformForPage(pageInks[bgNo].transform, p->getWidth(),
+                                                finalizeTransformForPage(snap->transform, p->getWidth(),
                                                                          p->getHeight()) :
                                                 PdfPageTransform{};
 
@@ -567,15 +619,14 @@ void syncNativeInkIntoDocument(Document* doc, const std::vector<PageInkSnapshot>
     // Import newly added external /Subtype /Ink annotations (either from another reader or plain external PDF)
     for (size_t i = 0; i < doc->getPageCount(); i++) {
         PageRef p = doc->getPage(i);
-        const size_t bgNo = p->getPdfPageNr();
-        if (bgNo == npos || bgNo >= pageInks.size()) {
+        const PageInkSnapshot* snap = pageSnapMap[i];
+        if (!snap) {
             continue;
         }
-        const auto& snap = pageInks[bgNo];
-        const PdfPageTransform tf = finalizeTransformForPage(snap.transform, p->getWidth(), p->getHeight());
+        const PdfPageTransform tf = finalizeTransformForPage(snap->transform, p->getWidth(), p->getHeight());
 
         Layer* targetLayer = nullptr;
-        for (const auto& ext: snap.annots) {
+        for (const auto& ext: snap->annots) {
             if (isNativeInkDoc && ext.isXoppAnnot) {
                 continue;
             }

@@ -14,21 +14,21 @@ void addFilterSupported(GtkFileChooser* fc) {
     GtkFileFilter* filter = gtk_file_filter_new();
     gtk_file_filter_set_name(filter, _("Supported files"));
 #ifndef _WIN32
+    gtk_file_filter_add_mime_type(filter, FileTypes::PDF.mimetype);
     gtk_file_filter_add_mime_type(filter, FileTypes::XOJ.mimetype);
     gtk_file_filter_add_mime_type(filter, FileTypes::XOPP.mimetype);
     gtk_file_filter_add_mime_type(filter, FileTypes::XOPT.mimetype);
-    gtk_file_filter_add_mime_type(filter, FileTypes::PDF.mimetype);
 #else
-    gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::XOJ.extension).c_str());
-    gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::XOPP.extension).c_str());
-    gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::XOPT.extension).c_str());
     gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::PDF.extension).c_str());
+    gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::XOPP.extension).c_str());
+    gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::XOJ.extension).c_str());
+    gtk_file_filter_add_pattern(filter, (std::string("*.") + FileTypes::XOPT.extension).c_str());
 #endif
     gtk_file_filter_add_pattern(filter, "*.moj");  // MrWriter
     gtk_file_chooser_add_filter(fc, filter);
 }
 
-void addFilterForFile(GtkFileChooser* fc, const FileType& f) {
+GtkFileFilter* addFilterForFile(GtkFileChooser* fc, const FileType& f) {
     GtkFileFilter* filter = gtk_file_filter_new();
     gtk_file_filter_set_name(filter, fetch_translation(f.description));
 #ifndef _WIN32
@@ -37,6 +37,7 @@ void addFilterForFile(GtkFileChooser* fc, const FileType& f) {
     gtk_file_filter_add_pattern(filter, (std::string("*.") + f.extension).c_str());
 #endif
     gtk_file_chooser_add_filter(fc, filter);
+    return filter;
 }
 
 void addFilterImages(GtkFileChooser* fc) {

@@ -12,6 +12,9 @@
 #pragma once
 
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <gtk/gtk.h>  // for GtkWindow
 
@@ -52,12 +55,16 @@ public:
     inline GtkNativeDialog* getNativeDialog() const { return window.get(); }
     inline GtkFileChooser* getFileChooser() const { return GTK_FILE_CHOOSER(window.get()); }
 
+    GtkFileFilter* registerFilter(const FileType& ft, bool setActive = false);
+
 private:
     /// Closes the dialog and calls the callback on `path`
     void close(std::optional<fs::path> path);
 
     xoj::util::GtkNativeDialogUPtr window;
     xoj::util::move_only_function<void(std::optional<fs::path>)> callback;
+    std::string defaultExtension;
+    std::vector<std::pair<GtkFileFilter*, std::string>> filterExtensions;
     gulong signalId{};
 };
 };  // namespace xoj

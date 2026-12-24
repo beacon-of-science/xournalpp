@@ -2314,7 +2314,14 @@ void Control::saveImpl(bool saveAs, std::function<void(bool)> callback) {
         this->doc->lock_shared();
         this->doc->setCreateBackupOnSave(false);
         auto suggestedPath = this->doc->createSaveFoldername(this->settings->getLastSavePath());
-        suggestedPath /= this->doc->createSaveFilename(Document::PDF, this->settings->getDefaultSaveName());
+        if (!filepath.empty()) {
+            fs::path name = filepath.filename();
+            Util::clearExtensions(name, ".pdf");
+            suggestedPath /= name;
+        } else {
+            suggestedPath /= this->doc->createSaveFilename(Document::PDF, this->settings->getDefaultSaveName(),
+                                                           this->settings->getDefaultPdfExportName());
+        }
         this->doc->unlock_shared();
         xoj::SaveExportDialog::showSaveFileDialog(getGtkWindow(), settings, std::move(suggestedPath),
                                                   [doSave = std::move(doSave), ctrl = this](std::optional<fs::path> p) {

@@ -11,6 +11,7 @@
 #include "gui/MainWindow.h"
 #include "gui/PageView.h"
 #include "gui/XournalView.h"
+#include "util/Util.h"
 
 namespace {
 constexpr int FADE_IN_MS = 140;
@@ -502,7 +503,8 @@ void FloatingHud::updatePageInfo(size_t currentPage, size_t pageCount) {
     if (!this->pageLabel) {
         return;
     }
-    const size_t dispCurr = pageCount == 0 ? 0 : std::min(currentPage, pageCount);
+    const size_t oneBased = (currentPage == npos) ? 1 : (currentPage + 1);
+    const size_t dispCurr = pageCount == 0 ? 0 : std::clamp<size_t>(oneBased, 1, pageCount);
     std::string text = std::to_string(dispCurr) + " / " + std::to_string(pageCount);
     gtk_label_set_text(GTK_LABEL(this->pageLabel), text.c_str());
     notifyActivity();

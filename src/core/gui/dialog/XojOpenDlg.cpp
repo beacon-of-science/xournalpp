@@ -133,10 +133,10 @@ void xoj::OpenDlg::showOpenFileDialog(GtkWindow* parent, Settings* settings, std
 
     auto* fc = popup.getPopup()->getFileChooser();
     xoj::addFilterSupported(fc);
-    xoj::addFilterXoj(fc);
-    xoj::addFilterXopt(fc);
-    xoj::addFilterXopp(fc);
     xoj::addFilterPdf(fc);
+    xoj::addFilterXopp(fc);
+    xoj::addFilterXopt(fc);
+    xoj::addFilterXoj(fc);
     xoj::addFilterAllFiles(fc);
 
     addlastSavePathShortcut(fc, settings);

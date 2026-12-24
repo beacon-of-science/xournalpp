@@ -313,8 +313,10 @@ static int applib_fileDialogSave(lua_State* L) {
         }
     };
 
-    auto popup = xoj::popup::PopupWindowWrapper<xoj::SaveExportDialog>(ctrl->getSettings(), std::move(suggestedPath),
-                                                                       _("Save File"), _("Save"), std::move(callback));
+    auto popup = xoj::popup::PopupWindowWrapper<xoj::SaveExportDialog>(
+            ctrl->getSettings(), std::move(suggestedPath), _("Save File"), _("Save"), xoj::FileTypes::PDF,
+            std::move(callback));
+    popup.getPopup()->registerFilter(xoj::FileTypes::XOPP, false);
     popup.showNative(GTK_WINDOW(ctrl->getWindow()->getWindow()));
 
     return 0;

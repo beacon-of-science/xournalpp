@@ -108,6 +108,14 @@ auto SaveJob::save() -> bool {
     fs::path target = doc->getFilepath();
     doc->unlock_shared();
 
+    // Default extensionless save targets to editable PDF unless user explicitly chose .xopp/.xoj
+    if (!target.empty() && !Util::hasPdfFileExt(target) && !Util::hasXournalFileExt(target)) {
+        target += ".pdf";
+        doc->lock();
+        doc->setFilepath(target);
+        doc->unlock();
+    }
+
     // Direct in-place lossless editable PDF save when target is a .pdf file
     if (Util::hasPdfFileExt(target)) {
         std::string err;

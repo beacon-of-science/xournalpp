@@ -35,7 +35,7 @@ constexpr FileType SVG = {"svg", "image/svg+xml", N_("SVG graphics")};
 constexpr FileType PNG = {"png", "image/png", N_("PNG graphics")};
 constexpr FileType ZIP = {"zip", "application/zip", N_("ZIP archive")};
 };  // namespace FileTypes
-void addFilterForFile(GtkFileChooser* fc, const FileType& f);
+GtkFileFilter* addFilterForFile(GtkFileChooser* fc, const FileType& f);
 
 inline void addFilterPdf(GtkFileChooser* fc) { addFilterForFile(fc, FileTypes::PDF); }
 inline void addFilterXoj(GtkFileChooser* fc) { addFilterForFile(fc, FileTypes::XOJ); }
