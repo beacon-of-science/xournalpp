@@ -1,0 +1,76 @@
+/*
+ * Xournal++
+ *
+ * Auto-hiding bottom-right floating HUD capsule (page nav + zoom + mode toggle)
+ *
+ * @license GNU GPLv2 or later
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <functional>
+
+#include <gtk/gtk.h>
+
+#include "control/zoom/ZoomListener.h"
+
+class Control;
+class MainWindow;
+
+class FloatingHud: public ZoomListener {
+public:
+    FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* control, std::function<void()> onToggleMode);
+    ~FloatingHud() override;
+
+    FloatingHud(const FloatingHud&) = delete;
+    FloatingHud& operator=(const FloatingHud&) = delete;
+
+    void updatePageInfo(size_t currentPage, size_t pageCount);
+    void notifyActivity();
+    void notifyPenDown();
+    void setModeIsDock(bool isDock);
+    void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
+
+    void zoomChanged() override;
+
+private:
+    void fadeTo(double targetOpacity, int durationMs);
+    void scheduleAutoHide();
+    void stopFade();
+    void stopAutoHideTimer();
+    void updateZoomLabel();
+
+    static gboolean onFadeTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onAutoHideTimeout(gpointer userData);
+    static gboolean onHoverEnter(GtkWidget* widget, GdkEventCrossing* event, gpointer userData);
+    static gboolean onHoverLeave(GtkWidget* widget, GdkEventCrossing* event, gpointer userData);
+    static void onAdjustmentChanged(GtkAdjustment*, gpointer userData);
+
+private:
+    MainWindow* mainWindow = nullptr;
+    GtkOverlay* overlay = nullptr;
+    Control* control = nullptr;
+    std::function<void()> onToggleMode;
+
+    GtkWidget* container = nullptr;
+    GtkWidget* pageLabel = nullptr;
+    GtkWidget* zoomLabel = nullptr;
+    GtkWidget* modeIconArea = nullptr;
+
+    GtkAdjustment* hadj = nullptr;
+    GtkAdjustment* vadj = nullptr;
+    gulong hadjHandlerId = 0;
+    gulong vadjHandlerId = 0;
+
+    bool pointerInside = false;
+    bool modeIsDock = false;
+
+    double currOpacity = 0.88;
+    double fadeFrom = 0.88;
+    double fadeTarget = 0.88;
+    gint64 fadeStartTimeUs = 0;
+    gint64 fadeDurationUs = 140000;
+    guint fadeTickId = 0;
+    guint hideTimerId = 0;
+};

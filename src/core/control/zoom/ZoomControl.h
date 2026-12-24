@@ -153,6 +153,9 @@ public:
      */
     void zoomSequenceChange(double zoom, bool relative, xoj::util::Point<double> scrollVector);
 
+    void animateZoomTo(double targetZoom, xoj::util::Point<double> zoomCenter);
+    void stopZoomAnimation();
+
     /// Clear all stored data from startZoomSequence()
     void endZoomSequence();
 
@@ -191,6 +194,7 @@ private:
      */
     double withZoomStep(ZoomDirection direction, double stepSize) const;
 
+    static gboolean onZoomAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
     friend bool onWindowSizeChangedEvent(GtkWidget* widget, GdkEvent* event, ZoomControl* zoom);
     friend bool onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, ZoomControl* zoom);
     friend bool onTouchpadPinchEvent(GtkWidget* widget, GdkEventTouchpadPinch* event, ZoomControl* zoom);
@@ -241,4 +245,11 @@ private:
     size_t current_page = static_cast<size_t>(-1);
     size_t last_page = static_cast<size_t>(-1);
     bool isZoomFittingNow = false;
+
+    // 60/120fps damped zoom animation state
+    bool zoomAnimating = false;
+    double animTargetZoom = 1.0;
+    gint64 animLastFrameUs = 0;
+    guint animTickId = 0;
+    GtkWidget* animWidget = nullptr;
 };

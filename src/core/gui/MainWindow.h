@@ -16,6 +16,7 @@
 #include <cstddef>  // for size_t
 #include <memory>   // for unique_ptr
 #include <string>   // for string
+#include <vector>   // for vector
 
 #include <gdk/gdk.h>      // for GdkDragContext, GdkEvent
 #include <glib-object.h>  // for GClosure
@@ -38,6 +39,8 @@ class ToolbarModel;
 class XournalView;
 class PdfFloatingToolbox;
 class FloatingToolbox;
+class FloatingHud;
+class ModernToolbarAnimator;
 class GladeSearchpath;
 class StatusBar;
 
@@ -92,6 +95,14 @@ public:
 
     PdfFloatingToolbox* getPdfToolbox() const;
     FloatingToolbox* getFloatingToolbox() const;
+    FloatingHud* getFloatingHud() const;
+
+    void toggleStudioMode();
+    void toggleDarkTheme();
+    void toggleMenubarVisibility();
+    bool isStudioDockMode() const { return studioDockMode; }
+    bool isTopPillVisible() const;
+    void notifyToolColorChanged();
 
     void updateScrollbarSidebarPosition();
 
@@ -127,6 +138,9 @@ public:
 
 private:
     void initXournalWidget();
+    void initModernHeaderControls(GtkOverlay* overlay);
+    void stopSidebarAnimation();
+    void finalizeSidebarHide();
 
     void createToolbar();
 
@@ -153,6 +167,10 @@ private:
     static void dragDataRecived(GtkWidget* widget, GdkDragContext* dragContext, gint x, gint y, GtkSelectionData* data,
                                 guint info, guint time, MainWindow* win);
 
+    static bool getTopPillOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc,
+                                          MainWindow* win);
+    static gboolean onSidebarAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+
     /**
      * Load Overall CSS file with custom icons, other styling and potentially, user changes
      */
@@ -169,6 +187,25 @@ private:
 
     std::unique_ptr<PdfFloatingToolbox> pdfFloatingToolBox;
     std::unique_ptr<FloatingToolbox> floatingToolbox;
+    std::unique_ptr<FloatingHud> floatingHud;
+    std::vector<std::unique_ptr<ModernToolbarAnimator>> toolbarAnimators;
+
+    GtkWidget* topPillRevealer = nullptr;
+    GtkWidget* modeToggleIconArea = nullptr;
+    GtkWidget* themeToggleIconArea = nullptr;
+    GtkWidget* menuToggleIconArea = nullptr;
+    bool studioDockMode = false;
+
+    // Sidebar slide drawer animation state
+    bool sidebarAnimating = false;
+    bool sidebarTargetVisible = true;
+    int sidebarAnimFromW = 0;
+    int sidebarAnimToW = 0;
+    int sidebarSavedWidth = 220;
+    int sidebarAnimContentW = 0;
+    gint64 sidebarAnimStartUs = 0;
+    gint64 sidebarAnimDurationUs = 240000;
+    guint sidebarAnimTickId = 0;
 
     // Toolbars
     std::unique_ptr<ToolMenuHandler> toolbar;

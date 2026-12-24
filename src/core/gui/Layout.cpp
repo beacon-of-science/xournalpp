@@ -12,6 +12,7 @@
 #include "control/Control.h"            // for Control
 #include "control/settings/Settings.h"  // for Settings
 #include "gui/LayoutMapper.h"           // for LayoutMapper, GridPosition
+#include "gui/MainWindow.h"             // for MainWindow
 #include "gui/PageView.h"               // for XojPageView
 #include "gui/scroll/ScrollHandling.h"  // for ScrollHandling
 #include "model/Document.h"             // for Document
@@ -24,7 +25,7 @@
 /**
  * Padding outside the pages, including shadow
  */
-constexpr auto const XOURNAL_PADDING = 10;
+constexpr auto const XOURNAL_PADDING = 20;
 
 /**
  * Allowance for shadow between page pairs in paired page mode
@@ -34,7 +35,12 @@ constexpr auto const XOURNAL_ROOM_FOR_SHADOW = 3;
 /**
  * Padding between the pages
  */
-constexpr auto const XOURNAL_PADDING_BETWEEN = 15;
+constexpr auto const XOURNAL_PADDING_BETWEEN = 24;
+
+/**
+ * Extra breathing space at top of canvas when the GoodNotes-style top floating pill is visible
+ */
+constexpr auto const XOURNAL_TOP_PILL_CLEARANCE = 54;
 
 
 Layout::Layout(XournalView* view, ScrollHandling* scrollHandling): view(view), scrollHandling(scrollHandling) {
@@ -339,6 +345,9 @@ void Layout::computePrecalculated() {
 
     auto* settings = view->getControl()->getSettings();
     pc.paddingTop = XOURNAL_PADDING;
+    if (auto* win = view->getControl()->getWindow(); win && win->isTopPillVisible()) {
+        pc.paddingTop += XOURNAL_TOP_PILL_CLEARANCE;
+    }
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {
         pc.paddingTop += round_cast<int>(gtk_adjustment_get_page_size(scrollHandling->getVertical()));
@@ -445,6 +454,79 @@ void Layout::scrollAbs(double x, double y) {
         afterMove(this, this->view->getWidget());
     }
     this->delayUpdate = DelayStatus::NO_DELAY;
+}
+
+void Layout::cancelSmoothScroll() {
+    if (this->scrollAnimTickId != 0 && this->view && this->view->getWidget()) {
+        gtk_widget_remove_tick_callback(this->view->getWidget(), this->scrollAnimTickId);
+        this->scrollAnimTickId = 0;
+    }
+}
+
+gboolean Layout::onSmoothScrollTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<Layout*>(userData);
+    const gint64 elapsed = g_get_monotonic_time() - self->scrollAnimStartUs;
+    const double t =
+            std::clamp(static_cast<double>(elapsed) / static_cast<double>(self->scrollAnimDurationUs), 0.0, 1.0);
+    const double inv = 1.0 - t;
+    const double ease = 1.0 - inv * inv * inv;
+
+    const double nx = self->scrollAnimFromX + (self->scrollAnimToX - self->scrollAnimFromX) * ease;
+    const double ny = self->scrollAnimFromY + (self->scrollAnimToY - self->scrollAnimFromY) * ease;
+    self->scrollAbs(nx, ny);
+
+    if (t >= 1.0) {
+        self->scrollAnimTickId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+void Layout::smoothScrollAbs(double targetX, double targetY, int durationMs) {
+    if (this->view->getControl()->getSettings()->isPresentationMode()) {
+        return;
+    }
+    GtkWidget* widget = this->view->getWidget();
+    if (!widget || !gtk_widget_get_realized(widget)) {
+        scrollAbs(targetX, targetY);
+        return;
+    }
+
+    GtkAdjustment* hadj = scrollHandling->getHorizontal();
+    GtkAdjustment* vadj = scrollHandling->getVertical();
+    const double maxX = std::max(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
+    const double maxY = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+    targetX = std::clamp(targetX, 0.0, maxX);
+    targetY = std::clamp(targetY, 0.0, maxY);
+
+    double fromX = gtk_adjustment_get_value(hadj);
+    double fromY = gtk_adjustment_get_value(vadj);
+    const double pageH = std::max(200.0, gtk_adjustment_get_page_size(vadj));
+    const double distY = std::abs(targetY - fromY);
+
+    if (distY < 2.0 && std::abs(targetX - fromX) < 2.0) {
+        scrollAbs(targetX, targetY);
+        return;
+    }
+
+    cancelSmoothScroll();
+
+    // Long jump (>3 viewports): teleport close then glide in softly to avoid thrashing PDF caches
+    if (distY > pageH * 3.0) {
+        const double dir = (targetY > fromY) ? -1.0 : 1.0;
+        fromY = std::clamp(targetY + dir * pageH * 0.6, 0.0, maxY);
+        fromX = targetX;
+        scrollAbs(fromX, fromY);
+        durationMs = 180;
+    }
+
+    this->scrollAnimFromX = fromX;
+    this->scrollAnimFromY = fromY;
+    this->scrollAnimToX = targetX;
+    this->scrollAnimToY = targetY;
+    this->scrollAnimDurationUs = static_cast<gint64>(std::max(durationMs, 16)) * 1000;
+    this->scrollAnimStartUs = g_get_monotonic_time();
+    this->scrollAnimTickId = gtk_widget_add_tick_callback(widget, onSmoothScrollTick, this, nullptr);
 }
 
 void Layout::ensureRectIsVisible(int x, int y, int width, int height) {

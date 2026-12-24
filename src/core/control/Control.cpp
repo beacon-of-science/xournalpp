@@ -1357,6 +1357,9 @@ auto Control::getLineStyleToSelect() -> std::optional<string> const {
 void Control::toolColorChanged() {
     this->actionDB->setActionState(Action::TOOL_COLOR, getToolHandler()->getColorMaskAlpha());
     getCursor()->updateCursor();
+    if (this->win) {
+        this->win->notifyToolColorChanged();
+    }
 }
 
 void Control::changeColorOfSelection() {

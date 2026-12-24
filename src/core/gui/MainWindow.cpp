@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include <algorithm>
+#include <cmath>
 #include <regex>
 
 #include <gdk-pixbuf/gdk-pixbuf.h>  // for gdk_pixbuf_new_fr...
@@ -16,9 +18,12 @@
 #include "control/layer/LayerController.h"              // for LayerController
 #include "control/settings/Settings.h"                  // for Settings
 #include "control/settings/SettingsEnums.h"             // for SCROLLBAR_HIDE_HO...
+#include "control/ToolHandler.h"                        // for ToolHandler
 #include "control/zoom/ZoomControl.h"                   // for ZoomControl
+#include "gui/FloatingHud.h"                            // for FloatingHud
 #include "gui/FloatingToolbox.h"                        // for FloatingToolbox
 #include "gui/GladeGui.h"                               // for GladeGui
+#include "gui/ModernToolbarAnimator.h"                  // for ModernToolbarAnimator
 #include "gui/PdfFloatingToolbox.h"                     // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                              // for SearchBar
 #include "gui/StatusBar.h"                              // for StatusBar
@@ -59,6 +64,90 @@
 using std::string;
 
 
+namespace {
+enum class HeaderGlyph { ModeSwitch, ThemeToggle, MenuToggle };
+
+struct HeaderGlyphData {
+    MainWindow* win;
+    HeaderGlyph glyph;
+};
+
+GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
+    GtkWidget* area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(area, 18, 18);
+    auto* data = new HeaderGlyphData{win, glyph};
+    g_signal_connect_data(
+            area, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer ptr) -> gboolean {
+                auto* d = static_cast<HeaderGlyphData*>(ptr);
+                const int width = gtk_widget_get_allocated_width(w);
+                const int height = gtk_widget_get_allocated_height(w);
+                const double cx = width * 0.5;
+                const double cy = height * 0.5;
+
+                const bool dark = d->win && d->win->isDarkTheme();
+                if (dark) {
+                    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.90);
+                } else {
+                    cairo_set_source_rgba(cr, 0.17, 0.22, 0.30, 0.88);
+                }
+                cairo_set_line_width(cr, 1.55);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+                switch (d->glyph) {
+                    case HeaderGlyph::ModeSwitch: {
+                        // Clean layout frame showing active mode (top pill vs left floating dock)
+                        cairo_rectangle(cr, cx - 6.0, cy - 5.0, 12.0, 10.0);
+                        cairo_stroke(cr);
+                        if (d->win && d->win->isStudioDockMode()) {
+                            cairo_rectangle(cr, cx - 4.4, cy - 3.2, 2.8, 6.4);
+                            cairo_fill(cr);
+                        } else {
+                            cairo_rectangle(cr, cx - 4.2, cy - 3.4, 8.4, 2.2);
+                            cairo_fill(cr);
+                        }
+                        break;
+                    }
+                    case HeaderGlyph::ThemeToggle: {
+                        if (dark) {
+                            // Sun icon (click to switch to light)
+                            cairo_arc(cr, cx, cy, 3.0, 0.0, 2.0 * M_PI);
+                            cairo_stroke(cr);
+                            for (int i = 0; i < 8; i++) {
+                                double a = i * (M_PI * 0.25);
+                                cairo_move_to(cr, cx + std::cos(a) * 5.0, cy + std::sin(a) * 5.0);
+                                cairo_line_to(cr, cx + std::cos(a) * 6.5, cy + std::sin(a) * 6.5);
+                            }
+                            cairo_stroke(cr);
+                        } else {
+                            // Crescent moon icon (click to switch to dark)
+                            cairo_arc(cr, cx + 0.5, cy, 5.2, 0.45 * M_PI, 1.65 * M_PI);
+                            cairo_arc_negative(cr, cx + 3.0, cy - 1.5, 4.4, 1.45 * M_PI, 0.65 * M_PI);
+                            cairo_close_path(cr);
+                            cairo_fill(cr);
+                        }
+                        break;
+                    }
+                    case HeaderGlyph::MenuToggle: {
+                        cairo_move_to(cr, cx - 5.5, cy - 4.0);
+                        cairo_line_to(cr, cx + 5.5, cy - 4.0);
+                        cairo_move_to(cr, cx - 5.5, cy);
+                        cairo_line_to(cr, cx + 5.5, cy);
+                        cairo_move_to(cr, cx - 5.5, cy + 4.0);
+                        cairo_line_to(cr, cx + 5.5, cy + 4.0);
+                        cairo_stroke(cr);
+                        break;
+                    }
+                }
+                return FALSE;
+            }),
+            data, [](gpointer ptr, GClosure*) { delete static_cast<HeaderGlyphData*>(ptr); }, GConnectFlags(0));
+    gtk_widget_show(area);
+    return area;
+}
+}  // namespace
+
 static void themeCallback(GObject*, GParamSpec*, gpointer data) { static_cast<MainWindow*>(data)->updateColorscheme(); }
 
 MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkApplication* parent):
@@ -79,12 +168,47 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     GtkOverlay* overlay = GTK_OVERLAY(get("mainOverlay"));
     this->pdfFloatingToolBox = std::make_unique<PdfFloatingToolbox>(this, overlay);
     this->floatingToolbox = std::make_unique<FloatingToolbox>(this, overlay);
+    this->floatingToolbox->setOnUndockCallback([this]() {
+        if (this->studioDockMode) {
+            toggleStudioMode();
+        }
+    });
+
+    this->topPillRevealer = get("topPillRevealer");
+    if (this->topPillRevealer) {
+        gtk_overlay_add_overlay(overlay, this->topPillRevealer);
+        gtk_overlay_set_overlay_pass_through(overlay, this->topPillRevealer, false);
+        g_signal_connect(overlay, "get-child-position",
+                         xoj::util::wrap_for_g_callback_v<getTopPillOverlayPosition>, this);
+    }
+
+    initModernHeaderControls(overlay);
 
     for (size_t i = 0; i < TOOLBAR_DEFINITIONS_LEN; i++) {
         this->toolbarWidgets[i].reset(get(TOOLBAR_DEFINITIONS[i].guiName), xoj::util::ref);
     }
 
+    // Attach 60/120fps sliding active-pill animators to primary toolbars
+    auto getPenColor = [this]() -> Color {
+        if (this->control && this->control->getToolHandler()) {
+            return this->control->getToolHandler()->getColor();
+        }
+        return Color(0xFF2563EBU);
+    };
+    auto getDark = [this]() -> bool { return this->darkMode; };
+    for (int idx: {0, 1, 8, 9, 10, 11}) {
+        if (idx < TOOLBAR_DEFINITIONS_LEN && this->toolbarWidgets[idx]) {
+            this->toolbarAnimators.emplace_back(std::make_unique<ModernToolbarAnimator>(
+                    GTK_TOOLBAR(this->toolbarWidgets[idx].get()), getPenColor, getDark));
+        }
+    }
+
     initXournalWidget();
+
+    if (this->floatingHud && this->scrollHandling) {
+        this->floatingHud->connectScrollAdjustments(this->scrollHandling->getHorizontal(),
+                                                    this->scrollHandling->getVertical());
+    }
 
     setSidebarVisible(control->getSettings()->isSidebarVisible());
 
@@ -168,7 +292,7 @@ void MainWindow::populate(GladeSearchpath* gladeSearchPath) {
 
 GMenuModel* MainWindow::getMenuModel() const { return menubar->getModel(); }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() { stopSidebarAnimation(); }
 
 struct ThemeProperties {
     bool dark;
@@ -306,6 +430,25 @@ void MainWindow::updateColorscheme() {
     }
     g_signal_handlers_unblock_by_func(gtk_widget_get_settings(this->window), reinterpret_cast<gpointer>(themeCallback),
                                       this);
+
+    if (this->winXournal) {
+        gtk_widget_queue_draw(this->winXournal);
+    }
+    if (this->xournal && this->xournal->getWidget()) {
+        gtk_widget_queue_draw(this->xournal->getWidget());
+    }
+    if (this->modeToggleIconArea) {
+        gtk_widget_queue_draw(this->modeToggleIconArea);
+    }
+    if (this->themeToggleIconArea) {
+        gtk_widget_queue_draw(this->themeToggleIconArea);
+    }
+    if (this->menuToggleIconArea) {
+        gtk_widget_queue_draw(this->menuToggleIconArea);
+    }
+    for (auto& anim: this->toolbarAnimators) {
+        anim->queueRedraw();
+    }
 }
 
 void MainWindow::initXournalWidget() {
@@ -510,61 +653,142 @@ auto MainWindow::deleteEventCallback(GtkWidget* widget, GdkEvent* event, Control
     return true;
 }
 
+void MainWindow::stopSidebarAnimation() {
+    if (this->sidebarAnimTickId != 0 && this->boxContainerWidget) {
+        gtk_widget_remove_tick_callback(this->boxContainerWidget.get(), this->sidebarAnimTickId);
+        this->sidebarAnimTickId = 0;
+    }
+    this->sidebarAnimating = false;
+}
+
+void MainWindow::finalizeSidebarHide() {
+#if GTK_MAJOR_VERSION == 3
+    gtk_container_remove(GTK_CONTAINER(panedContainerWidget.get()), mainContentWidget.get());
+#else
+    if (control->getSettings()->isSidebarOnRight()) {
+        gtk_paned_set_start_child(GTK_PANED(panedContainerWidget.get()), nullptr);
+    } else {
+        gtk_paned_set_end_child(GTK_PANED(panedContainerWidget.get()), nullptr);
+    }
+#endif
+    gtk_box_remove(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
+    gtk_box_append(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
+    gtk_widget_set_visible(sidebarWidget.get(), false);
+    this->sidebarVisible = false;
+    this->sidebarAnimating = false;
+}
+
+gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const gint64 elapsed = g_get_monotonic_time() - self->sidebarAnimStartUs;
+    const double t =
+            std::clamp(static_cast<double>(elapsed) / static_cast<double>(self->sidebarAnimDurationUs), 0.0, 1.0);
+    const double inv = 1.0 - t;
+    const double ease = 1.0 - inv * inv * inv;
+
+    const int currSidebarW = static_cast<int>(
+            std::lround(self->sidebarAnimFromW + (self->sidebarAnimToW - self->sidebarAnimFromW) * ease));
+    const int contentW = std::max(self->sidebarAnimContentW, gtk_widget_get_width(self->boxContainerWidget.get()));
+    const bool sidebarRight = self->control->getSettings()->isSidebarOnRight();
+
+    if (sidebarRight) {
+        gtk_paned_set_position(GTK_PANED(self->panedContainerWidget.get()), std::max(0, contentW - currSidebarW));
+    } else {
+        gtk_paned_set_position(GTK_PANED(self->panedContainerWidget.get()), currSidebarW);
+    }
+
+    if (t >= 1.0) {
+        self->sidebarAnimTickId = 0;
+        if (!self->sidebarTargetVisible) {
+            self->finalizeSidebarHide();
+        } else {
+            self->sidebarAnimating = false;
+            self->control->getSettings()->setSidebarWidth(std::max(160, self->sidebarSavedWidth));
+        }
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 void MainWindow::setSidebarVisible(bool visible) {
-    if (!visible && (this->control->getSidebar() != nullptr)) {
+    // Save true sidebar width BEFORE any collapse animation touches allocation
+    if (!visible && !this->sidebarAnimating && (this->control->getSidebar() != nullptr)) {
         this->control->getSidebar()->saveSize();
     }
 
-    if (visible != this->sidebarVisible) {
-        // Due to a GTK bug, we can't just hide the sidebar widget in the GtkPaned.
-        // If we do this, we create a dead region where the pane separator was previously.
-        // In this region, we can't use the touchscreen to start horizontal strokes.
-        // As such:
-        if (!visible) {
-            // hide sidebar
-#if GTK_MAJOR_VERSION == 3
-            gtk_container_remove(GTK_CONTAINER(panedContainerWidget.get()), mainContentWidget.get());
-#else
-            if (control->getSettings()->isSidebarOnRight()) {
-                gtk_paned_set_start_child(GTK_PANED(panedContainerWidget.get()), nullptr);
+    const bool realized = this->window && gtk_widget_get_realized(this->window);
+    if (!realized) {
+        stopSidebarAnimation();
+        if (visible != this->sidebarVisible) {
+            if (!visible) {
+                finalizeSidebarHide();
             } else {
-                gtk_paned_set_end_child(GTK_PANED(panedContainerWidget.get()), nullptr);
-            }
-#endif
-            gtk_box_remove(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
-            gtk_box_append(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
-            this->sidebarVisible = false;
-        } else {
-            // show sidebar
-
-            // Allocation is reset when we switch up the contained elements. Fetch the
-            // width here in case we need it afterwards.
-            int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
-
-            gtk_box_remove(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
-
+                int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
+                gtk_box_remove(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
 #if GTK_MAJOR_VERSION == 3
-            if (control->getSettings()->isSidebarOnRight()) {
+                if (control->getSettings()->isSidebarOnRight()) {
+                    gtk_paned_pack1(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
+                } else {
+                    gtk_paned_pack2(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
+                }
+#endif
+                gtk_box_append(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
+                this->sidebarVisible = true;
+                updatePanedPosition(contentWidth);
+            }
+        }
+        gtk_widget_set_visible(sidebarWidget.get(), visible);
+        this->sidebarTargetVisible = visible;
+        return;
+    }
+
+    if (visible == this->sidebarTargetVisible && (this->sidebarAnimating || visible == this->sidebarVisible)) {
+        return;
+    }
+
+    const int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
+    const bool sidebarRight = control->getSettings()->isSidebarOnRight();
+    const int savedW = std::max(180, control->getSettings()->getSidebarWidth());
+
+    int currentW = 0;
+    if (this->sidebarVisible) {
+        const int pos = gtk_paned_get_position(GTK_PANED(panedContainerWidget.get()));
+        currentW = sidebarRight ? std::max(0, contentWidth - pos) : std::max(0, pos);
+    }
+
+    stopSidebarAnimation();
+    this->sidebarTargetVisible = visible;
+    this->sidebarSavedWidth = savedW;
+    this->sidebarAnimContentW = contentWidth;
+
+    if (visible) {
+        if (!this->sidebarVisible) {
+            gtk_box_remove(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
+#if GTK_MAJOR_VERSION == 3
+            if (sidebarRight) {
                 gtk_paned_pack1(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
             } else {
                 gtk_paned_pack2(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
             }
-#else
-            if (control->getSettings()->isSidebarOnRight()) {
-                gtk_paned_set_start_child(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get());
-            } else {
-                gtk_paned_set_end_child(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get());
-            }
 #endif
-
             gtk_box_append(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
             this->sidebarVisible = true;
-
-            updatePanedPosition(contentWidth);
+            currentW = 0;
         }
+        gtk_widget_set_visible(sidebarWidget.get(), true);
+        this->sidebarAnimFromW = currentW;
+        this->sidebarAnimToW = savedW;
+        this->sidebarAnimDurationUs = 240000;
+    } else {
+        this->sidebarAnimFromW = currentW > 0 ? currentW : savedW;
+        this->sidebarAnimToW = 0;
+        this->sidebarAnimDurationUs = 200000;
     }
 
-    gtk_widget_set_visible(sidebarWidget.get(), visible);
+    this->sidebarAnimating = true;
+    this->sidebarAnimStartUs = g_get_monotonic_time();
+    this->sidebarAnimTickId =
+            gtk_widget_add_tick_callback(this->boxContainerWidget.get(), onSidebarAnimTick, this, nullptr);
 }
 
 /**
@@ -608,11 +832,154 @@ void MainWindow::setToolbarVisible(bool visible) {
     Settings* settings = control->getSettings();
 
     settings->setToolbarVisible(visible);
-    for (auto& w: this->toolbarWidgets) {
+    for (size_t i = 0; i < TOOLBAR_DEFINITIONS_LEN; i++) {
+        auto& w = this->toolbarWidgets[i];
         if (!visible || (gtk_toolbar_get_n_items(GTK_TOOLBAR(w.get())) != 0)) {
             gtk_widget_set_visible(w.get(), visible);
         }
     }
+    if (this->topPillRevealer) {
+        const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
+                              gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+        gtk_widget_set_visible(this->topPillRevealer, true);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
+    }
+    if (this->xournal) {
+        this->xournal->layoutPages();
+    }
+}
+
+void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
+    GtkWidget* controls = get("headerRightControls");
+    if (controls) {
+        auto makeHeaderBtn = [](const char* name, const char* tooltip, GtkWidget* iconArea) {
+            GtkWidget* btn = gtk_button_new();
+            gtk_widget_set_name(btn, name);
+            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(btn, FALSE);
+            gtk_widget_set_tooltip_text(btn, tooltip);
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "modern-header-btn");
+            gtk_container_add(GTK_CONTAINER(btn), iconArea);
+            return btn;
+        };
+
+        this->modeToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::ModeSwitch);
+        GtkWidget* btnMode = makeHeaderBtn(
+                "btnToggleStudioMode", "Switch layout: Top Floating Pill (GoodNotes) / Side Dock (Drawboard)",
+                this->modeToggleIconArea);
+        g_signal_connect(btnMode, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->toggleStudioMode();
+                         }),
+                         this);
+
+        this->themeToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::ThemeToggle);
+        GtkWidget* btnTheme = makeHeaderBtn("btnToggleDarkTheme", "Toggle Light / Dark theme", this->themeToggleIconArea);
+        g_signal_connect(btnTheme, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->toggleDarkTheme();
+                         }),
+                         this);
+
+        this->menuToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::MenuToggle);
+        GtkWidget* btnMenu = makeHeaderBtn("btnToggleMenubar", "Show / hide classic menu bar", this->menuToggleIconArea);
+        g_signal_connect(btnMenu, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->toggleMenubarVisibility();
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(controls), btnMode, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), btnTheme, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), btnMenu, FALSE, FALSE, 0);
+        gtk_widget_show_all(controls);
+    }
+
+    this->floatingHud = std::make_unique<FloatingHud>(this, overlay, this->control, [this]() { toggleStudioMode(); });
+}
+
+void MainWindow::toggleStudioMode() {
+    this->studioDockMode = !this->studioDockMode;
+
+    // If entering dock mode and floating toolbars are empty, auto-switch to Modern Studio preset
+    if (this->studioDockMode) {
+        bool floatHasItems = false;
+        for (int idx = TBFloatFirst; idx <= TBFloatLast; idx++) {
+            if (gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[idx].get())) > 0) {
+                floatHasItems = true;
+                break;
+            }
+        }
+        if (!floatHasItems) {
+            toolbarSelected("Modern Studio");
+        }
+    }
+
+    if (this->topPillRevealer) {
+        const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
+                              gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+        gtk_widget_set_visible(this->topPillRevealer, true);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
+    }
+
+    if (this->floatingToolbox) {
+        this->floatingToolbox->setPinnedDockMode(this->studioDockMode);
+    }
+    if (this->floatingHud) {
+        this->floatingHud->setModeIsDock(this->studioDockMode);
+    }
+    if (this->modeToggleIconArea) {
+        gtk_widget_queue_draw(this->modeToggleIconArea);
+    }
+    if (this->xournal) {
+        this->xournal->layoutPages();
+    }
+}
+
+void MainWindow::toggleDarkTheme() {
+    Settings* settings = control->getSettings();
+    const bool nextDark = !this->darkMode;
+    settings->setThemeVariant(nextDark ? THEME_VARIANT_FORCE_DARK : THEME_VARIANT_FORCE_LIGHT);
+    updateColorscheme();
+}
+
+void MainWindow::toggleMenubarVisibility() {
+    Settings* settings = control->getSettings();
+    const bool nextVis = !settings->isMenubarVisible();
+    settings->setMenubarVisible(nextVis);
+    control->setShowMenubar(nextVis);
+}
+
+bool MainWindow::isTopPillVisible() const {
+    return this->topPillRevealer && !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
+           gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+}
+
+void MainWindow::notifyToolColorChanged() {
+    for (auto& anim: this->toolbarAnimators) {
+        anim->queueRedraw();
+    }
+}
+
+bool MainWindow::getTopPillOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc,
+                                           MainWindow* win) {
+    if (!win || widget != win->topPillRevealer || !win->winXournal) {
+        return false;
+    }
+
+    GtkRequisition natural{};
+    gtk_widget_get_preferred_size(widget, nullptr, &natural);
+    alloc->width = natural.width;
+    alloc->height = natural.height;
+
+    const int vpWidth = gtk_widget_get_allocated_width(win->winXournal);
+    int relX = std::max(12, (vpWidth - alloc->width) / 2);
+    int relY = 12;
+
+    gtk_widget_translate_coordinates(win->winXournal, GTK_WIDGET(overlay), relX, relY, &alloc->x, &alloc->y);
+    return true;
 }
 
 void MainWindow::setMenubarVisible(bool visible) {
@@ -677,6 +1044,13 @@ void MainWindow::loadToolbar(ToolbarData* d) {
     }
 
     this->floatingToolbox->flagRecalculateSizeRequired();
+    if (this->topPillRevealer) {
+        const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
+                              gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+        gtk_widget_set_visible(this->topPillRevealer, true);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
+    }
 }
 
 void MainWindow::reloadToolbars() {
@@ -706,13 +1080,22 @@ void MainWindow::updateToolbarMenu() {
 }
 
 void MainWindow::createToolbar() {
-    toolbarSelected(control->getSettings()->getSelectedToolbar());
+    auto id = control->getSettings()->getSelectedToolbar();
+    const auto& toolbars = toolbar->getModel()->getToolbars();
+    auto exists = std::any_of(toolbars.begin(), toolbars.end(), [&](const auto& d) { return d->getId() == id; });
+    if (!exists) {
+        id = "Modern Studio";
+    }
+    toolbarSelected(id);
 
     this->control->getScheduler()->unblockRerenderZoom();
 }
 
 void MainWindow::updatePageNumbers(size_t page, size_t pagecount, size_t pdfpage) {
     toolbar->setPageInfo(page, pagecount, pdfpage);
+    if (this->floatingHud) {
+        this->floatingHud->updatePageInfo(page, pagecount);
+    }
 }
 
 auto MainWindow::getMenubar() const -> Menubar* { return menubar.get(); }
@@ -738,6 +1121,8 @@ void MainWindow::loadMainCSS(GladeSearchpath* gladeSearchPath, const gchar* cssF
 PdfFloatingToolbox* MainWindow::getPdfToolbox() const { return this->pdfFloatingToolBox.get(); }
 
 FloatingToolbox* MainWindow::getFloatingToolbox() const { return this->floatingToolbox.get(); }
+
+FloatingHud* MainWindow::getFloatingHud() const { return this->floatingHud.get(); }
 
 void MainWindow::setDPI() const {
     if (auto dpi = this->getControl()->getSettings()->getDisplayDpi(); dpi == -1) {

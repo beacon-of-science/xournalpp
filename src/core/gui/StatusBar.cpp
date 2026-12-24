@@ -1,5 +1,7 @@
 #include "StatusBar.h"
 
+#include <algorithm>
+
 #include "gui/MainWindow.h"
 #include "util/Util.h"
 
@@ -11,15 +13,19 @@ StatusBar::StatusBar(MainWindow& parent):
         statusbar(parent.get(STATUS_BAR_ID), xoj::util::ref),
         statusLabel(GTK_LABEL(parent.get(STATUS_LABEL_ID)), xoj::util::ref),
         progressbar(GTK_PROGRESS_BAR(parent.get(PROGRESS_BAR_ID)), xoj::util::ref),
-        maxState(100) {}
+        maxState(100) {
+    gtk_widget_set_visible(this->statusbar.get(), false);
+}
 StatusBar::~StatusBar() {}
 
 void StatusBar::setMaximumState(size_t max) { this->maxState = max; }
 
 void StatusBar::setCurrentState(size_t state) {
     Util::execInUiThread([state, this]() {
-        gtk_progress_bar_set_fraction(this->progressbar.get(),
-                                      static_cast<gdouble>(state) / static_cast<gdouble>(this->maxState));
+        const double maxVal = static_cast<double>(std::max<size_t>(1, this->maxState));
+        gtk_progress_bar_set_fraction(this->progressbar.get(), static_cast<gdouble>(state) / maxVal);
+        const bool inProgress = state > 0 && state < this->maxState;
+        gtk_widget_set_visible(this->statusbar.get(), inProgress);
     });
 }
 

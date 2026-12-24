@@ -13,6 +13,7 @@
 #include "control/tools/EditSelection.h"    // for EditSelection
 #include "gui/Layout.h"                     // for Layout
 #include "gui/LegacyRedrawable.h"           // for Redrawable
+#include "gui/MainWindow.h"                 // for MainWindow
 #include "gui/PageView.h"                   // for XojPageView
 #include "gui/Shadow.h"                     // for Shadow
 #include "gui/XournalView.h"                // for XournalView
@@ -301,9 +302,14 @@ static auto gtk_xournal_draw(GtkWidget* widget, cairo_t* cr) -> gboolean {
     Range clip;
     cairo_clip_extents(cr, &clip.minX, &clip.minY, &clip.maxX, &clip.maxY);
 
-    // Draw background
+    // Draw background (adapt default light canvas cleanly to soft graphite in dark mode)
     Settings* settings = xournal->view->getControl()->getSettings();
-    Util::cairo_set_source_rgbi(cr, settings->getBackgroundColor());
+    Color bg = settings->getBackgroundColor();
+    auto* win = xournal->view->getControl()->getWindow();
+    if (win && win->isDarkTheme() && (bg == Color(0xFFEEF1F6U) || bg == Colors::xopp_gainsboro02)) {
+        bg = Color(0xFF16181DU);
+    }
+    Util::cairo_set_source_rgbi(cr, bg);
     cairo_paint(cr);
 
     // Add a padding for the shadow of the pages
@@ -368,6 +374,9 @@ static void gtk_xournal_dispose(GObject* object) {
     delete xournal->selection;
     xournal->selection = nullptr;
 
+    if (xournal->layout) {
+        xournal->layout->cancelSmoothScroll();
+    }
     delete xournal->layout;
     xournal->layout = nullptr;
 

@@ -56,6 +56,16 @@ public:
      */
     void scrollAbs(double x, double y);
 
+    /**
+     * Smoothly scroll to the target position using GdkFrameClock cubic ease-out.
+     */
+    void smoothScrollAbs(double targetX, double targetY, int durationMs = 220);
+
+    /**
+     * Cancel any in-flight smooth scroll animation (e.g. when user scrolls manually).
+     */
+    void cancelSmoothScroll();
+
     // Todo(Fabian): move to XournalView
     /**
      * Changes the adjustments in such a way as to make sure that
@@ -162,6 +172,7 @@ protected:
     // Todo(Fabian): move to ScrollHandling also it must not depend on Layout
     static void horizontalScrollChanged(GtkAdjustment* adjustment, Layout* layout);
     static void verticalScrollChanged(GtkAdjustment* adjustment, Layout* layout);
+    static gboolean onSmoothScrollTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
 
 private:
     void computePrecalculated();
@@ -200,4 +211,13 @@ private:
 
     /// Used to have only one call when zooming in/out
     enum class DelayStatus { NO_DELAY, DELAY, MUST_RUN_AFTER } delayUpdate = DelayStatus::NO_DELAY;
+
+    // Smooth scroll animation state
+    guint scrollAnimTickId = 0;
+    gint64 scrollAnimStartUs = 0;
+    gint64 scrollAnimDurationUs = 220000;
+    double scrollAnimFromX = 0.0;
+    double scrollAnimFromY = 0.0;
+    double scrollAnimToX = 0.0;
+    double scrollAnimToY = 0.0;
 };

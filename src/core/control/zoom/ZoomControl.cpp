@@ -8,7 +8,8 @@
 
 #include "control/Control.h"  // for Control
 #include "control/actions/ActionDatabase.h"
-#include "control/settings/Settings.h"  // for Settings
+#include "control/jobs/XournalScheduler.h"  // for XournalScheduler
+#include "control/settings/Settings.h"      // for Settings
 #include "control/zoom/ZoomListener.h"  // for ZoomListener
 #include "gui/Layout.h"                 // for Layout
 #include "gui/MainWindow.h"
@@ -42,6 +43,11 @@ auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, Z
         return true;
     }
 
+    // Abort any automatic page-jump scroll glide when user scrolls manually
+    if (zoom->view && zoom->view->getLayout()) {
+        zoom->view->getLayout()->cancelSmoothScroll();
+    }
+
     // TODO(unknown): Disabling scroll here is maybe a bit hacky find a better way
     return zoom->isZoomPresentationMode();
 }
@@ -50,6 +56,7 @@ auto onTouchpadPinchEvent(GtkWidget* widget, GdkEventTouchpadPinch* event, ZoomC
     if (event->type == GDK_TOUCHPAD_PINCH && event->n_fingers == 2) {
         switch (event->phase) {
             case GDK_TOUCHPAD_GESTURE_PHASE_BEGIN: {
+                zoom->stopZoomAnimation();
                 if (zoom->isZoomFitMode()) {
                     zoom->setZoomFitMode(false);
                 }
@@ -86,24 +93,97 @@ auto ZoomControl::withZoomStep(ZoomDirection direction, double zoomStep) const -
     return newZoom;
 }
 
+void ZoomControl::stopZoomAnimation() {
+    if (this->animTickId != 0 && this->animWidget) {
+        gtk_widget_remove_tick_callback(this->animWidget, this->animTickId);
+        this->animTickId = 0;
+    }
+    if (this->zoomAnimating) {
+        this->zoomAnimating = false;
+        if (isZoomSequenceActive()) {
+            endZoomSequence();
+        }
+    }
+}
+
+void ZoomControl::animateZoomTo(double targetZoom, xoj::util::Point<double> zoomCenter) {
+    targetZoom = std::clamp(targetZoom, this->zoomMin, this->zoomMax);
+    if (!this->view || !this->view->getWidget()) {
+        startZoomSequence(zoomCenter);
+        zoomSequenceChange(targetZoom, false);
+        endZoomSequence();
+        return;
+    }
+
+    if (std::abs(targetZoom - this->zoom) < 0.001) {
+        return;
+    }
+
+    this->animWidget = this->view->getWidget();
+    this->animTargetZoom = targetZoom;
+
+    if (!this->zoomAnimating) {
+        startZoomSequence(zoomCenter);
+        this->zoomAnimating = true;
+    } else {
+        // Re-anchor smoothly to the latest pointer center without losing accumulated target zoom
+        this->zoomWidgetPos = zoomCenter;
+        auto rect = getVisibleRect();
+        auto view_pos = xoj::util::Point{rect.x, rect.y};
+        auto fixedPadding = view->getLayout()->getFixedPaddingBeforePoint(view_pos + this->zoomWidgetPos);
+        this->unscaledPixels = {static_cast<double>(fixedPadding.x), static_cast<double>(fixedPadding.y)};
+        auto centeringPadding = view->getLayout()->getCenteringPadding();
+        this->scrollPosition = (view_pos + this->zoomWidgetPos - this->unscaledPixels -
+                                xoj::util::Point<double>(centeringPadding.x, centeringPadding.y)) /
+                               this->zoom;
+    }
+
+    if (this->animTickId == 0) {
+        this->animLastFrameUs = g_get_monotonic_time();
+        this->animTickId = gtk_widget_add_tick_callback(this->animWidget, onZoomAnimTick, this, nullptr);
+    }
+}
+
+gboolean ZoomControl::onZoomAnimTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<ZoomControl*>(userData);
+    const gint64 now = g_get_monotonic_time();
+    double dt = static_cast<double>(now - self->animLastFrameUs) / 1000000.0;
+    self->animLastFrameUs = now;
+    dt = std::clamp(dt, 0.001, 0.05);
+
+    const double diff = self->animTargetZoom - self->zoom;
+    if (std::abs(diff) < 0.0015) {
+        self->zoomSequenceChange(self->animTargetZoom, false);
+        self->zoomAnimating = false;
+        self->animTickId = 0;
+        self->endZoomSequence();
+        if (self->control && self->control->getScheduler()) {
+            self->control->getScheduler()->unblockRerenderZoom();
+        }
+        return G_SOURCE_REMOVE;
+    }
+
+    const double nextZoom = self->zoom + diff * (1.0 - std::exp(-dt * 18.0));
+    self->zoomSequenceChange(nextZoom, false);
+    return G_SOURCE_CONTINUE;
+}
+
 void ZoomControl::zoomOneStep(ZoomDirection direction, xoj::util::Point<double> zoomCenter) {
     if (this->zoomPresentationMode) {
         return;
     }
     this->setZoomFitMode(false);
 
-    double newZoom = this->withZoomStep(direction, this->control->getSettings()->getZoomStep() / 100.);
-
-    startZoomSequence(zoomCenter);
-    this->zoomSequenceChange(newZoom, false);
-    endZoomSequence();
+    const double baseZoom = this->zoomAnimating ? this->animTargetZoom : this->zoom;
+    const double mult = 1.0 + (this->control->getSettings()->getZoomStep() / 100.0);
+    const double newZoom = (direction == ZOOM_IN) ? (baseZoom * mult) : (baseZoom / mult);
+    animateZoomTo(newZoom, zoomCenter);
 }
 
 void ZoomControl::zoomOneStep(ZoomDirection direction) {
     Rectangle rect = getVisibleRect();
     zoomOneStep(direction, {rect.width / 2.0, rect.height / 2.0});
 }
-
 
 void ZoomControl::zoomScroll(ZoomDirection direction, xoj::util::Point<double> zoomCenter) {
     if (this->zoomPresentationMode) {
@@ -114,10 +194,11 @@ void ZoomControl::zoomScroll(ZoomDirection direction, xoj::util::Point<double> z
         this->setZoomFitMode(false);
     }
 
-    double newZoom = this->withZoomStep(direction, this->control->getSettings()->getZoomStepScroll() / 100.);
-    startZoomSequence(zoomCenter);
-    this->zoomSequenceChange(newZoom, false);
-    endZoomSequence();
+    const double baseZoom = this->zoomAnimating ? this->animTargetZoom : this->zoom;
+    const double stepFactor = std::max(this->control->getSettings()->getZoomStepScroll() / 100.0, 0.08);
+    const double mult = 1.0 + stepFactor;
+    const double newZoom = (direction == ZOOM_IN) ? (baseZoom * mult) : (baseZoom / mult);
+    animateZoomTo(newZoom, zoomCenter);
 }
 
 void ZoomControl::startZoomSequence() {
@@ -331,9 +412,8 @@ void ZoomControl::zoom100() {
         this->setZoomFitMode(false);
     }
 
-    startZoomSequence();
-    this->zoomSequenceChange(this->zoom100Value, false);
-    endZoomSequence();
+    Rectangle rect = getVisibleRect();
+    animateZoomTo(this->zoom100Value, {rect.width / 2.0, rect.height / 2.0});
 }
 
 void ZoomControl::zoomFit() {
@@ -344,9 +424,8 @@ void ZoomControl::zoomFit() {
 
     this->isZoomFittingNow = true;
     if (this->isZoomFitMode() && !this->zoomPresentationMode && this->zoom != this->zoomFitValue) {
-        startZoomSequence();
-        this->zoomSequenceChange(this->zoomFitValue, false);
-        endZoomSequence();
+        Rectangle rect = getVisibleRect();
+        animateZoomTo(this->zoomFitValue, {rect.width / 2.0, rect.height / 2.0});
     }
     this->isZoomFittingNow = false;
 }

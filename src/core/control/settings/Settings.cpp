@@ -37,7 +37,7 @@ using std::string;
 
 constexpr auto const* DEFAULT_FONT = "Sans";
 constexpr auto DEFAULT_FONT_SIZE = 12;
-constexpr auto DEFAULT_TOOLBAR = "Portrait";
+constexpr auto DEFAULT_TOOLBAR = "Modern Studio";
 
 /// Zoomstep value for Ctrl - and Zoom In and Out Button. Effect depends on dpi (REAL_PERCENTAGE_VALUE * zoom100Value)
 constexpr auto DEFAULT_ZOOM_STEP{10.};
@@ -98,13 +98,13 @@ void Settings::loadDefault() {
     this->font.setName(DEFAULT_FONT);
     this->font.setSize(DEFAULT_FONT_SIZE);
 
-    this->mainWndWidth = 800;
-    this->mainWndHeight = 600;
+    this->mainWndWidth = 1320;
+    this->mainWndHeight = 860;
 
     this->fullscreenActive = false;
 
     this->showSidebar = true;
-    this->sidebarWidth = 150;
+    this->sidebarWidth = 220;
     this->sidebarNumberingStyle = SidebarNumberingStyle::DEFAULT;
 
     this->showToolbar = true;
@@ -114,14 +114,14 @@ void Settings::loadDefault() {
 
     this->scrollbarOnLeft = false;
 
-    this->menubarVisible = true;
+    this->menubarVisible = false;
 
     this->autoloadMostRecent = false;
     this->autoloadPdfXoj = true;
 
     this->stylusCursorType = STYLUS_CURSOR_DOT;
     this->eraserVisibility = ERASER_VISIBILITY_ALWAYS;
-    this->iconTheme = ICON_THEME_COLOR;
+    this->iconTheme = ICON_THEME_LUCIDE;
     this->themeVariant = THEME_VARIANT_USE_SYSTEM;
     this->highlightPosition = false;
     this->cursorHighlightColor = 0x80FFFF00;  // Yellow with 50% opacity
@@ -209,13 +209,13 @@ void Settings::loadDefault() {
     this->preloadPagesAfter = 5U;
     this->eagerPageCleanup = true;
 
-    this->selectionBorderColor = Colors::red;
+    this->selectionBorderColor = Color(0xFF3B82F6U);
     this->selectionMarkerColor = Colors::xopp_cornflowerblue;
     this->activeSelectionColor = Colors::lawngreen;
 
     this->recolorParameters = {false, false, Recolor(ColorU8{198, 208, 245}, ColorU8{48, 52, 70})};
 
-    this->backgroundColor = Colors::xopp_gainsboro02;
+    this->backgroundColor = Color(0xFFEEF1F6U);
 
     // clang-format off
 	this->pageTemplateSettings.parse("xoj/template\ncopyLastPageSettings=true\nsize=595.275591x841.889764\nbackgroundType=lined\nbackgroundColor=#ffffff\n");
@@ -893,6 +893,26 @@ auto Settings::load() -> bool {
 
     loadButtonConfig();
     loadDeviceClasses();
+
+    // One-time smooth migration for existing user settings.xml created by stock Xournal++
+    SElement& ms = getCustomElement("modernStudio");
+    bool migrated = false;
+    if (!ms.getBool("migrated", migrated) || !migrated) {
+        if (this->selectedToolbar == "Portrait") {
+            this->selectedToolbar = DEFAULT_TOOLBAR;
+        }
+        if (this->iconTheme == ICON_THEME_COLOR) {
+            this->iconTheme = ICON_THEME_LUCIDE;
+        }
+        this->menubarVisible = false;
+        if (this->backgroundColor == Colors::xopp_gainsboro02) {
+            this->backgroundColor = Color(0xFFEEF1F6U);
+        }
+        if (this->selectionBorderColor == Colors::red) {
+            this->selectionBorderColor = Color(0xFF3B82F6U);
+        }
+        ms.setBool("migrated", true);
+    }
 
     // This must be done before the color palette to ensure the color names are translated properly
 #ifdef _WIN32

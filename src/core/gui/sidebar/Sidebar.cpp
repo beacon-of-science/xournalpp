@@ -146,7 +146,9 @@ void Sidebar::saveSize() {
     GtkAllocation alloc;
     gtk_widget_get_allocation(this->sidebarContents, &alloc);
 
-    this->control->getSettings()->setSidebarWidth(alloc.width);
+    if (alloc.width >= 160) {
+        this->control->getSettings()->setSidebarWidth(alloc.width);
+    }
 }
 
 size_t Sidebar::getNumberOfTabs() const { return this->tabs.size(); }

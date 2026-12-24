@@ -213,11 +213,13 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
         int windowHeight = alloc.height - scrollKeySize;
 
         if (!state) {
-            layout->scrollRelative(0, windowHeight);
+            auto r = layout->getVisibleRect();
+            layout->smoothScrollAbs(r.x, r.y + windowHeight, 210);
             return true;
         }
         if (state == GDK_SHIFT_MASK) {
-            layout->scrollRelative(0, -windowHeight);
+            auto r = layout->getVisibleRect();
+            layout->smoothScrollAbs(r.x, r.y - windowHeight, 210);
             return true;
         }
     }
@@ -444,7 +446,25 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
         height = round_cast<int>((rect.y2 - rect.y1) * zoom);
     }
 
-    layout->ensureRectIsVisible(x, y, width, height);
+    if (control->getSettings()->isPresentationMode()) {
+        layout->ensureRectIsVisible(x, y, width, height);
+    } else {
+        auto vis = layout->getVisibleRect();
+        double targetX = vis.x;
+        double targetY = vis.y;
+        const int pad = 12;
+        if (x < vis.x) {
+            targetX = x - pad;
+        } else if (x + width > vis.x + vis.width) {
+            targetX = width < vis.width ? (x + width - vis.width + pad) : (x - pad);
+        }
+        if (y < vis.y) {
+            targetY = y - pad;
+        } else if (y + height > vis.y + vis.height) {
+            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - pad);
+        }
+        layout->smoothScrollAbs(targetX, targetY, 220);
+    }
 
     // Select the page
     control->firePageSelected(pageNo);
@@ -543,7 +563,25 @@ auto XournalView::getWidget() const -> GtkWidget* { return widget.get(); }
 
 void XournalView::ensureRectIsVisible(int x, int y, int width, int height) {
     Layout* layout = this->getLayout();
-    layout->ensureRectIsVisible(x, y, width, height);
+    if (control->getSettings()->isPresentationMode()) {
+        layout->ensureRectIsVisible(x, y, width, height);
+    } else {
+        auto vis = layout->getVisibleRect();
+        double targetX = vis.x;
+        double targetY = vis.y;
+        const int pad = 12;
+        if (x < vis.x) {
+            targetX = x - pad;
+        } else if (x + width > vis.x + vis.width) {
+            targetX = width < vis.width ? (x + width - vis.width + pad) : (x - pad);
+        }
+        if (y < vis.y) {
+            targetY = y - pad;
+        } else if (y + height > vis.y + vis.height) {
+            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - pad);
+        }
+        layout->smoothScrollAbs(targetX, targetY, 220);
+    }
 }
 
 void XournalView::zoomChanged() {

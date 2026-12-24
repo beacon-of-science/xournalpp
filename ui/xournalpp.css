@@ -1,195 +1,580 @@
 /*
- * Backup before modifying
- *
- *
- *  Try running Xournal++ like this:    GTK_DEBUG=interactive  xournalpp
- *
- *  See: https://wiki.gnome.org/action/show/Projects/GTK/Inspector
+ * Xournal++ Modern Studio UI (GoodNotes 5 / Notability / Drawboard PDF inspired)
+ * Strict GTK3 CSS syntax: @define-color, rgba(), box-shadow, border-radius, transition.
  */
 
-#pdfFloatingToolGrid {
-    padding: 7px;
+@define-color studio_accent #2563EB;
+@define-color studio_accent_dark #60A5FA;
+@define-color studio_canvas_light #EEF1F6;
+@define-color studio_canvas_dark #16181D;
+@define-color studio_surface_light #FFFFFF;
+@define-color studio_surface_dark #20232C;
+@define-color studio_text_light #1E293B;
+@define-color studio_text_dark #E2E8F0;
+@define-color studio_muted_light #64748B;
+@define-color studio_muted_dark #94A3B8;
+
+/* =========================================================
+ * Base Window & Canvas Background
+ * ========================================================= */
+
+window#mainWindow {
+    background-color: @studio_canvas_light;
+    color: @studio_text_light;
 }
 
-/*Style the Floating Toolbox!*/
-#floatingToolbox > box,
-#pdfFloatingToolGrid {
-	background-color: white;
-	border-radius: 12px;
-
-	box-shadow: 0px 0px 3px rgba(0, 0, 0, 0.4);
-
-	/* Add a margin. If we don't have this, Gtk clips the shadow!  */
-	margin: 7px;
+window#mainWindow.darkMode {
+    background-color: @studio_canvas_dark;
+    color: @studio_text_dark;
 }
 
-#floatingToolbox box toolbar {
-	background-color: rgba(255, 255, 255, 0);
+window#mainWindow menubar {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+    padding: 2px 6px;
 }
 
-#floatingToolbox button {
-	background-color: rgba(255, 255, 255, 0.8);
-	border-radius: 12px;
-}
-
-#pdfFloatingToolGrid button {
-	background: rgba(255, 255, 255, 0.8);
-	border: 12px;
-}
-
-#pdfFloatingToolGrid button:hover {
-	border-radius: 12px;
-	background: rgba(245, 245, 245, 0.8);
-	box-shadow: inset 0px 0px 2px gray;
-}
-
-/*
-	Use :checked for a selected ToggleButton.
-	See https://stackoverflow.com/questions/39824345/use-css-to-style-gtktogglebutton-depending-on-the-state
-*/
-#floatingToolbox button:checked {
-	/*background-color: lightblue;*/
-	border-color: lightblue;
-	box-shadow: inset 0px 0px 3px lightblue;
-
-	transition: background-color 0.5s ease, border-color 0.5s ease, margin 0.3s ease;
-}
-
-#floatingToolbox toolbar,
-#pdfFloatingToolGrid button {
-    /*
-      The Adaptia GTK theme adds box-shadows to toolbars.
-      Remove them to avoid horizontal lines that extend outside
-      the edge of the floating toolbox.
-     */
-
-    box-shadow: none;
-}
-
-window.darkMode #floatingToolbox button,
-window.darkMode #pdfFloatingToolGrid button {
-	background: rgba(55, 53, 53, 0.5);
-	border: none;
-}
-
-window.darkMode #floatingToolbox button:checked {
-	background: rgba(85, 85, 95, 0.1);
-	border-color: lightblue;
-	box-shadow: 0px 0px 3px lightblue;
-}
-
-window.darkMode #floatingToolbox > box,
-window.darkMode #pdfFloatingToolGrid  {
-	background-color: black;
-
-	/*
-	  Lighter gray shadow for better contrast on dark
-	  backgrounds.
-	*/
-	box-shadow: 0px 0px 5px rgba(90, 90, 90, 0.7);
-}
-
-/* Add additional padding and a border to make editing toolbars easier. */
-toolbar.editing {
-	padding-top: 4px;
-	padding-bottom: 4px;
-
-	border: 4px dashed orange;
-	border-radius: 3px;
-
-	box-shadow: inset -2px -2px 8px orange;
-}
-
-/*Fix ugly Background drop down button
- *
- * We need to select the button beside two labels or we will affect
- * the pen tool when in FloatingToolbox (and can't see activation highlight).
- *
- * Ideally we will give name properties to all of the widgets created in
- * code as well as specifying names in glade files.
- *
- * Note: in glade files, property with name="name". i.e. <property name="name">floatingToolbox</property>
- */
-
-
-toolitem > box > label+label+button
-{
-	border-width:0;
-	box-shadow:none;
-	background-image:none;
-}
-
-toolbar button,
-popover.toolbar button {
-  padding:3px;
-}
-
-.orientationFormatBox > button > widget > box > image {
-	margin-left: 3px;
-	margin-right: 3px;
-}
-
-toolbar button:not(:checked):not(:active):not(:hover),
-popover.toolbar button:not(:checked):not(:active):not(:hover){
-  border-color:transparent;
-  box-shadow:none;
-  background-color:transparent;
-  background-image:none;
-}
-
-radiobutton.invisible radio {
-  color:transparent;
-  background-color:transparent;
-  background-image:none;
-  outline-style:none;
-  border-style:none;
-  box-shadow:none;
-}
-
-/* A spacer is a transparent separator with expand == true */
-separator.spacer {
-  color:transparent;
-  background-color:transparent;
-  background-image:none;
-  outline-style:none;
-  border-style:none;
-  box-shadow:none;
-}
-
-/*  If you want to change the size of toolbar buttons try these:
-*   All toolbars:
-*/
-
-/*
-toolbar button
-{
-	padding: 2
-}
-*/
-
-
-
-/* Or for individual toolbars: tbLeft1 tbLeft2 tbTop1 tbTop2 tbBottom1 tbFloat4 etc:
- */
-
-/*
-#tbLeft2 button
-{
-	padding: 2
-}
-*/
-
-
-/*
-Labels for subsections of the Settings dialog
-*/
-notebook frame>label {
-    color: #666;
-    font-weight: bold;
+window#mainWindow.darkMode menubar {
+    background-color: rgba(28, 31, 39, 0.98);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    color: @studio_text_dark;
 }
 
 menubar, toolbar {
-    -GtkWidget-window-dragging: false
+    -GtkWidget-window-dragging: false;
+}
+
+/* =========================================================
+ * Unified Modern Header Bar
+ * ========================================================= */
+
+.modern-header-bar {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+    padding: 3px 10px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+window.darkMode .modern-header-bar {
+    background-color: rgba(32, 35, 44, 0.96);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.30);
+}
+
+.modern-header-bar toolbar {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 1px 2px;
+}
+
+.header-right-controls {
+    padding: 2px 4px;
+    margin-left: 8px;
+    border-radius: 10px;
+    background-color: rgba(15, 23, 42, 0.04);
+}
+
+window.darkMode .header-right-controls {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+button.modern-header-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.modern-header-btn:hover {
+    background-color: rgba(37, 99, 235, 0.10);
+    border-color: rgba(37, 99, 235, 0.18);
+}
+
+window.darkMode button.modern-header-btn:hover {
+    background-color: rgba(96, 165, 250, 0.18);
+    border-color: rgba(96, 165, 250, 0.25);
+}
+
+/* =========================================================
+ * GoodNotes 5 / Notability Top Floating Pill Island
+ * ========================================================= */
+
+.modern-pill-island {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-radius: 16px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.06);
+    padding: 3px 10px;
+    margin: 4px 14px 14px 14px;
+}
+
+window.darkMode .modern-pill-island {
+    background-color: rgba(32, 35, 44, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+
+.modern-pill-island toolbar {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+}
+
+/* =========================================================
+ * Toolbar Buttons (Transparent base so sliding Cairo pill shines)
+ * ========================================================= */
+
+toolbar button,
+popover.toolbar button {
+    padding: 4px 5px;
+    margin: 1px 1px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+toolbar button:hover,
+popover.toolbar button:hover {
+    background-color: rgba(15, 23, 42, 0.06);
+}
+
+window.darkMode toolbar button:hover,
+window.darkMode popover.toolbar button:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+}
+
+toolbar button:checked,
+popover.toolbar button:checked {
+    background-color: rgba(37, 99, 235, 0.12);
+    border-color: rgba(37, 99, 235, 0.24);
+}
+
+window.darkMode toolbar button:checked,
+window.darkMode popover.toolbar button:checked {
+    background-color: rgba(96, 165, 250, 0.20);
+    border-color: rgba(96, 165, 250, 0.34);
+}
+
+/* Primary tool buttons inside animated toolbars let the Cairo sliding pill render behind them */
+toolbar.modern-animated-toolbar button:checked {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+}
+
+/* Animated color swatches */
+toolbar button.modern-color-swatch,
+toolbar button.modern-color-swatch:hover,
+toolbar button.modern-color-swatch:checked,
+toolbar button.modern-color-swatch:active {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    box-shadow: none;
+    padding: 0;
+    margin: 0 1px;
+    min-width: 28px;
+    min-height: 28px;
+}
+
+toolbar button:not(:checked):not(:active):not(:hover),
+popover.toolbar button:not(:checked):not(:active):not(:hover) {
+    border-color: transparent;
+    box-shadow: none;
+    background-color: transparent;
+    background-image: none;
+}
+
+toolbar separator {
+    background-color: rgba(15, 23, 42, 0.10);
+    min-width: 1px;
+    min-height: 18px;
+    margin: 4px 5px;
+}
+
+window.darkMode toolbar separator {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+toolitem > box > label + label + button {
+    border-width: 0;
+    box-shadow: none;
+    background-image: none;
+}
+
+.orientationFormatBox > button > widget > box > image {
+    margin-left: 3px;
+    margin-right: 3px;
+}
+
+radiobutton.invisible radio {
+    color: transparent;
+    background-color: transparent;
+    background-image: none;
+    outline-style: none;
+    border-style: none;
+    box-shadow: none;
+}
+
+separator.spacer {
+    color: transparent;
+    background-color: transparent;
+    background-image: none;
+    outline-style: none;
+    border-style: none;
+    box-shadow: none;
+}
+
+/* =========================================================
+ * Drawboard PDF Floating Dock & Collapsed Mini Puck
+ * ========================================================= */
+
+#floatingToolbox > box,
+#pdfFloatingToolGrid {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-radius: 16px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+    padding: 6px 8px;
+    margin: 10px;
+}
+
+window.darkMode #floatingToolbox > box,
+window.darkMode #pdfFloatingToolGrid {
+    background-color: rgba(32, 35, 44, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+}
+
+#floatingToolbox.puck-collapsed > box {
+    border-radius: 26px;
+    padding: 2px;
+    margin: 10px;
+}
+
+.floating-dock-header {
+    padding: 0 2px 4px 2px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+window.darkMode .floating-dock-header {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+button.dock-header-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 2px;
+    border-radius: 6px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+button.dock-header-btn:hover {
+    background-color: rgba(15, 23, 42, 0.08);
+}
+
+window.darkMode button.dock-header-btn:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+#floatingToolbox toolbar {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    padding: 1px 0;
+}
+
+#pdfFloatingToolGrid {
+    padding: 6px;
+}
+
+#pdfFloatingToolGrid button {
+    background-color: transparent;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    padding: 5px;
+    transition: background-color 140ms ease;
+}
+
+#pdfFloatingToolGrid button:hover {
+    background-color: rgba(37, 99, 235, 0.10);
+}
+
+window.darkMode #pdfFloatingToolGrid button:hover {
+    background-color: rgba(96, 165, 250, 0.18);
+}
+
+/* =========================================================
+ * Auto-hiding Floating Bottom-Right HUD Capsule
+ * ========================================================= */
+
+.floating-hud {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-radius: 14px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.11), 0 1px 3px rgba(15, 23, 42, 0.06);
+    padding: 4px 8px;
+}
+
+window.darkMode .floating-hud {
+    background-color: rgba(32, 35, 44, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.hud-page-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: @studio_text_light;
+    padding: 0 4px;
+    min-width: 46px;
+}
+
+window.darkMode .hud-page-label {
+    color: @studio_text_dark;
+}
+
+button.hud-btn,
+button.hud-zoom-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 5px;
+    border-radius: 8px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    font-size: 12px;
+    font-weight: 600;
+    color: @studio_text_light;
+    transition: background-color 140ms ease;
+}
+
+window.darkMode button.hud-btn,
+window.darkMode button.hud-zoom-btn {
+    color: @studio_text_dark;
+}
+
+button.hud-btn:hover,
+button.hud-zoom-btn:hover {
+    background-color: rgba(37, 99, 235, 0.12);
+}
+
+window.darkMode button.hud-btn:hover,
+window.darkMode button.hud-zoom-btn:hover {
+    background-color: rgba(96, 165, 250, 0.20);
+}
+
+separator.hud-sep {
+    background-color: rgba(15, 23, 42, 0.10);
+    min-width: 1px;
+}
+
+window.darkMode separator.hud-sep {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* =========================================================
+ * Sidebar Drawer & Segmented Pill Tab Switcher
+ * ========================================================= */
+
+#sidebar {
+    background-color: rgba(248, 250, 252, 0.98);
+    border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+window.darkMode #sidebar {
+    background-color: rgba(24, 27, 34, 0.98);
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+#sidebar .inline-toolbar {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+    padding: 6px 8px;
+}
+
+window.darkMode #sidebar .inline-toolbar {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+#bxSidebarTopActions {
+    background-color: rgba(15, 23, 42, 0.05);
+    border-radius: 10px;
+    padding: 2px;
+}
+
+window.darkMode #bxSidebarTopActions {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+
+#bxSidebarTopActions button {
+    border-radius: 8px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    padding: 4px 8px;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+#bxSidebarTopActions button:checked {
+    background-color: #FFFFFF;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+}
+
+window.darkMode #bxSidebarTopActions button:checked {
+    background-color: rgba(52, 58, 72, 1.0);
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.36);
+}
+
+#buttonCloseSidebar {
+    border-radius: 8px;
+    padding: 3px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+#buttonCloseSidebar:hover {
+    background-color: rgba(15, 23, 42, 0.08);
+}
+
+window.darkMode #buttonCloseSidebar:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+#panelMainContents > separator {
+    background-color: rgba(15, 23, 42, 0.08);
+    min-width: 1px;
+}
+
+window.darkMode #panelMainContents > separator {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* =========================================================
+ * Popovers, Search Bar, Status Bar & Slim Scrollbars
+ * ========================================================= */
+
+popover {
+    background-color: rgba(255, 255, 255, 0.98);
+    border-radius: 14px;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+    padding: 6px;
+}
+
+window.darkMode popover {
+    background-color: rgba(34, 38, 48, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
+}
+
+#searchBar {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+window.darkMode #searchBar {
+    background-color: rgba(32, 35, 44, 0.96);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#searchToolbar {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    padding: 4px 10px;
+}
+
+#searchTextField {
+    border-radius: 9px;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    padding: 3px 8px;
+}
+
+window.darkMode #searchTextField {
+    background-color: rgba(20, 22, 28, 0.9);
+    border-color: rgba(255, 255, 255, 0.12);
+    color: @studio_text_dark;
+}
+
+#statusbar {
+    background-color: rgba(255, 255, 255, 0.94);
+    border-top: 1px solid rgba(15, 23, 42, 0.08);
+    padding: 2px 10px;
+}
+
+window.darkMode #statusbar {
+    background-color: rgba(32, 35, 44, 0.94);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+scrollbar {
+    background-color: transparent;
+    border: none;
+}
+
+scrollbar slider {
+    min-width: 6px;
+    min-height: 6px;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+    background-color: rgba(15, 23, 42, 0.22);
+    transition: background-color 150ms ease, min-width 150ms ease, min-height 150ms ease;
+}
+
+scrollbar slider:hover {
+    background-color: rgba(37, 99, 235, 0.45);
+}
+
+window.darkMode scrollbar slider {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+window.darkMode scrollbar slider:hover {
+    background-color: rgba(96, 165, 250, 0.55);
+}
+
+/* Toolbar edit mode highlight */
+toolbar.editing {
+    padding-top: 4px;
+    padding-bottom: 4px;
+    border: 3px dashed #F59E0B;
+    border-radius: 10px;
+    box-shadow: inset 0 0 8px rgba(245, 158, 11, 0.35);
+}
+
+/* Settings & device diagnostic indicators */
+notebook frame > label {
+    color: @studio_muted_light;
+    font-weight: bold;
+}
+
+window.darkMode notebook frame > label {
+    color: @studio_muted_dark;
 }
 
 label.setting-button-indicator {
@@ -205,23 +590,25 @@ label.setting-button-indicator.pressed {
 
 label.setting-touch-indicator {
     border: none;
-    background: radial-gradient(circle at center, alpha(gray,.7) 0%, alpha(gray,.7) 20%, alpha(gray, .1) 60%, alpha(gray, 0.) 100%);
+    background: radial-gradient(circle at center, alpha(gray, 0.7) 0%, alpha(gray, 0.7) 20%, alpha(gray, 0.1) 60%, alpha(gray, 0.0) 100%);
     border-radius: 50%;
     margin: 1px;
     padding: 10px;
 }
+
 label.setting-touch-indicator.pressed {
-    background: radial-gradient(circle at center, red 0%, red 20%, alpha(red, .1) 60%, alpha(red, 0.) 100%);
+    background: radial-gradient(circle at center, red 0%, red 20%, alpha(red, 0.1) 60%, alpha(red, 0.0) 100%);
 }
 
 image.flying-icon {
-    padding: 0px;
-    margin: 1px;  /* Avoids graphical artifacts when moving those icons around... */
+    padding: 0;
+    margin: 1px;
 }
 
 image.flying-icon.TL {
-    border-radius: 50% 50% 0% 50%;
+    border-radius: 50% 50% 0 50%;
 }
+
 image.flying-icon.TR {
-    border-radius: 50% 50% 50% 0%;
+    border-radius: 50% 50% 50% 0;
 }

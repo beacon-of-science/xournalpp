@@ -98,15 +98,19 @@ echo "copy gtk3-demo"
 cp "$prefix"/bin/gtk3-demo.exe "$setup_dir"/bin
 
 echo "copy lua-gobject and dependencies"
-cp "$prefix"/bin/libgirepository-2.0-0.dll "$setup_dir"/bin
-mkdir -p "$setup_dir"/lib/lua/5.5/LuaGObject
-cp "$prefix"/lib/lua/5.5/LuaGObject/lua_gobject_core.dll "$setup_dir"/lib/lua/5.5/LuaGObject
-cp "$prefix"/lib/libgirepository-2.0.dll.a "$setup_dir"/lib
-mkdir "$setup_dir"/lib/girepository-1.0
-cp "$prefix"/lib/girepository-1.0/*.typelib "$setup_dir"/lib/girepository-1.0
-mkdir -p "$setup_dir"/share/lua/5.5
-cp "$prefix"/share/lua/5.5/LuaGObject.lua "$setup_dir"/share/lua/5.5
-cp -r "$prefix"/share/lua/5.5/LuaGObject/ "$setup_dir"/share/lua/5.5
+if [ -d "$prefix/lib/lua/5.5/LuaGObject" ]; then
+    cp "$prefix"/bin/libgirepository-2.0-0.dll "$setup_dir"/bin
+    mkdir -p "$setup_dir"/lib/lua/5.5/LuaGObject
+    cp "$prefix"/lib/lua/5.5/LuaGObject/lua_gobject_core.dll "$setup_dir"/lib/lua/5.5/LuaGObject
+    cp "$prefix"/lib/libgirepository-2.0.dll.a "$setup_dir"/lib
+    mkdir -p "$setup_dir"/lib/girepository-1.0
+    cp "$prefix"/lib/girepository-1.0/*.typelib "$setup_dir"/lib/girepository-1.0
+    mkdir -p "$setup_dir"/share/lua/5.5
+    cp "$prefix"/share/lua/5.5/LuaGObject.lua "$setup_dir"/share/lua/5.5
+    cp -r "$prefix"/share/lua/5.5/LuaGObject/ "$setup_dir"/share/lua/5.5
+else
+    echo "Skipping LuaGObject (not installed)"
+fi
 
 echo "copy qpdf"
 cp "$prefix"/bin/libqpdf*.dll "$setup_dir"/bin
@@ -114,12 +118,23 @@ cp "$prefix"/lib/libqpdf* "$setup_dir"/lib
 
 echo "create installer"
 version=$(cat "$build_dir/VERSION" | sed '1!d')
-"/c/Program Files (x86)/NSIS/Bin/makensis.exe" -NOCD       \
-    -DXOURNALPP_VERSION="$version"                         \
-    -DSETUP_DIR="$setup_dir"                               \
-    -DOUTPUT_INSTALLER_FILE="$build_dir/$installer_name"   \
-    -DSCRIPT_DIR="$script_dir"                             \
-    "$script_dir/xournalpp.nsi"
+if command -v makensis >/dev/null 2>&1; then
+    makensis -NOCD                                         \
+        -DXOURNALPP_VERSION="$version"                     \
+        -DSETUP_DIR="$setup_dir"                           \
+        -DOUTPUT_INSTALLER_FILE="$build_dir/$installer_name" \
+        -DSCRIPT_DIR="$script_dir"                         \
+        "$script_dir/xournalpp.nsi"
+elif [ -x "/c/Program Files (x86)/NSIS/Bin/makensis.exe" ]; then
+    "/c/Program Files (x86)/NSIS/Bin/makensis.exe" -NOCD   \
+        -DXOURNALPP_VERSION="$version"                     \
+        -DSETUP_DIR="$setup_dir"                           \
+        -DOUTPUT_INSTALLER_FILE="$build_dir/$installer_name" \
+        -DSCRIPT_DIR="$script_dir"                         \
+        "$script_dir/xournalpp.nsi"
+else
+    echo "Skipping NSIS installer (makensis not found); portable build is ready in $setup_dir"
+fi
 
 echo "finished"
 

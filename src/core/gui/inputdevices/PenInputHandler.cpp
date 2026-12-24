@@ -19,7 +19,9 @@
 #include "control/tools/CursorSelectionType.h"  // for CursorSelectionType
 #include "control/tools/EditSelection.h"        // for EditSelection
 #include "control/zoom/ZoomControl.h"           // for ZoomControl
+#include "gui/FloatingHud.h"                      // for FloatingHud
 #include "gui/Layout.h"                         // for Layout
+#include "gui/MainWindow.h"                     // for MainWindow
 #include "gui/PageView.h"                       // for XojPageView
 #include "gui/XournalView.h"                    // for XournalView
 #include "gui/XournalppCursor.h"                // for XournalppCursor
@@ -169,6 +171,12 @@ auto PenInputHandler::actionStart(InputEvent const& event) -> bool {
 
     XournalppCursor* cursor = xournal->view->getCursor();
     cursor->setMouseDown(true);
+
+    if (auto* win = xournal->view->getControl()->getWindow()) {
+        if (auto* hud = win->getFloatingHud()) {
+            hud->notifyPenDown();
+        }
+    }
 
     // Forward event to page
     if (currentPage) {

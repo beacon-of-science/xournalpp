@@ -17,12 +17,105 @@
     <property name="visible">True</property>
     <property name="can-focus">False</property>
     <property name="transition-type">crossfade</property>
+    <property name="transition-duration">200</property>
     <property name="reveal-child">True</property>
     <child>
       <object class="GtkBox" id="floatingvbox">
         <property name="name">floatingvbox</property>
         <property name="can-focus">False</property>
         <property name="orientation">vertical</property>
+        <child>
+          <object class="GtkBox" id="floatingDockHeader">
+            <property name="name">floatingDockHeader</property>
+            <property name="visible">False</property>
+            <property name="can-focus">False</property>
+            <property name="orientation">horizontal</property>
+            <property name="spacing">4</property>
+            <child>
+              <object class="GtkEventBox" id="floatingDockHandle">
+                <property name="name">floatingDockHandle</property>
+                <property name="visible">True</property>
+                <property name="can-focus">False</property>
+                <property name="tooltip-text" translatable="yes">Drag dock (auto-snaps to canvas edge)</property>
+                <child>
+                  <object class="GtkDrawingArea" id="floatingDockGrip">
+                    <property name="name">floatingDockGrip</property>
+                    <property name="visible">True</property>
+                    <property name="can-focus">False</property>
+                    <property name="width-request">48</property>
+                    <property name="height-request">22</property>
+                  </object>
+                </child>
+              </object>
+              <packing>
+                <property name="expand">True</property>
+                <property name="fill">True</property>
+                <property name="position">0</property>
+              </packing>
+            </child>
+            <child>
+              <object class="GtkButton" id="btnDockCollapse">
+                <property name="name">btnDockCollapse</property>
+                <property name="visible">True</property>
+                <property name="can-focus">False</property>
+                <property name="relief">none</property>
+                <property name="tooltip-text" translatable="yes">Collapse to mini puck</property>
+              </object>
+              <packing>
+                <property name="expand">False</property>
+                <property name="fill">False</property>
+                <property name="position">1</property>
+              </packing>
+            </child>
+            <child>
+              <object class="GtkButton" id="btnDockUndock">
+                <property name="name">btnDockUndock</property>
+                <property name="visible">True</property>
+                <property name="can-focus">False</property>
+                <property name="relief">none</property>
+                <property name="tooltip-text" translatable="yes">Switch back to top floating pill</property>
+              </object>
+              <packing>
+                <property name="expand">False</property>
+                <property name="fill">False</property>
+                <property name="position">2</property>
+              </packing>
+            </child>
+            <style>
+              <class name="floating-dock-header"/>
+            </style>
+          </object>
+          <packing>
+            <property name="expand">False</property>
+            <property name="fill">True</property>
+            <property name="position">0</property>
+          </packing>
+        </child>
+        <child>
+          <object class="GtkEventBox" id="floatingDockPuck">
+            <property name="name">floatingDockPuck</property>
+            <property name="visible">False</property>
+            <property name="can-focus">False</property>
+            <property name="tooltip-text" translatable="yes">Click to expand dock, drag to reposition</property>
+            <child>
+              <object class="GtkDrawingArea" id="floatingDockPuckArea">
+                <property name="name">floatingDockPuckArea</property>
+                <property name="visible">True</property>
+                <property name="can-focus">False</property>
+                <property name="width-request">44</property>
+                <property name="height-request">44</property>
+              </object>
+            </child>
+            <style>
+              <class name="floating-dock-puck"/>
+            </style>
+          </object>
+          <packing>
+            <property name="expand">False</property>
+            <property name="fill">False</property>
+            <property name="position">1</property>
+          </packing>
+        </child>
         <child>
           <object class="GtkLabel" id="labelFloatingToolbox">
             <property name="name">labelFloatingToolbox</property>
@@ -38,7 +131,7 @@
           <packing>
             <property name="expand">False</property>
             <property name="fill">True</property>
-            <property name="position">0</property>
+            <property name="position">2</property>
           </packing>
         </child>
         <child>
@@ -53,7 +146,7 @@
           <packing>
             <property name="expand">True</property>
             <property name="fill">True</property>
-            <property name="position">1</property>
+            <property name="position">3</property>
           </packing>
         </child>
         <child>
@@ -68,7 +161,7 @@
           <packing>
             <property name="expand">True</property>
             <property name="fill">True</property>
-            <property name="position">2</property>
+            <property name="position">4</property>
           </packing>
         </child>
         <child>
@@ -83,7 +176,7 @@
           <packing>
             <property name="expand">True</property>
             <property name="fill">True</property>
-            <property name="position">3</property>
+            <property name="position">5</property>
           </packing>
         </child>
         <child>
@@ -98,7 +191,7 @@
           <packing>
             <property name="expand">True</property>
             <property name="fill">True</property>
-            <property name="position">4</property>
+            <property name="position">6</property>
           </packing>
         </child>
         <child>
@@ -115,11 +208,46 @@
           <packing>
             <property name="expand">False</property>
             <property name="fill">True</property>
-            <property name="position">5</property>
+            <property name="position">7</property>
           </packing>
         </child>
         <style>
           <class name="tbCss"/>
+        </style>
+      </object>
+    </child>
+  </object>
+  <object class="GtkRevealer" id="topPillRevealer">
+    <property name="name">topPillRevealer</property>
+    <property name="visible">True</property>
+    <property name="can-focus">False</property>
+    <property name="halign">center</property>
+    <property name="valign">start</property>
+    <property name="transition-type">slide-down</property>
+    <property name="transition-duration">240</property>
+    <property name="reveal-child">True</property>
+    <child>
+      <object class="GtkBox" id="topPillContainer">
+        <property name="name">topPillContainer</property>
+        <property name="visible">True</property>
+        <property name="can-focus">False</property>
+        <property name="orientation">horizontal</property>
+        <child>
+          <object class="GtkToolbar" id="tbTop2">
+            <property name="name">tbTop2</property>
+            <property name="visible">True</property>
+            <property name="can-focus">False</property>
+            <property name="toolbar-style">icons</property>
+            <property name="show-arrow">False</property>
+          </object>
+          <packing>
+            <property name="expand">False</property>
+            <property name="fill">False</property>
+            <property name="position">0</property>
+          </packing>
+        </child>
+        <style>
+          <class name="modern-pill-island"/>
         </style>
       </object>
     </child>
@@ -140,28 +268,50 @@
             <property name="can-focus">False</property>
             <property name="orientation">vertical</property>
             <child>
-              <object class="GtkToolbar" id="tbTop1">
-                <property name="name">tbTop1</property>
+              <object class="GtkBox" id="modernHeaderBar">
+                <property name="name">modernHeaderBar</property>
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>
-                <property name="toolbar-style">icons</property>
+                <property name="orientation">horizontal</property>
+                <child>
+                  <object class="GtkToolbar" id="tbTop1">
+                    <property name="name">tbTop1</property>
+                    <property name="visible">True</property>
+                    <property name="can-focus">False</property>
+                    <property name="toolbar-style">icons</property>
+                  </object>
+                  <packing>
+                    <property name="expand">True</property>
+                    <property name="fill">True</property>
+                    <property name="position">0</property>
+                  </packing>
+                </child>
+                <child>
+                  <object class="GtkBox" id="headerRightControls">
+                    <property name="name">headerRightControls</property>
+                    <property name="visible">True</property>
+                    <property name="can-focus">False</property>
+                    <property name="orientation">horizontal</property>
+                    <property name="spacing">4</property>
+                    <property name="valign">center</property>
+                    <style>
+                      <class name="header-right-controls"/>
+                    </style>
+                  </object>
+                  <packing>
+                    <property name="expand">False</property>
+                    <property name="fill">False</property>
+                    <property name="position">1</property>
+                  </packing>
+                </child>
+                <style>
+                  <class name="modern-header-bar"/>
+                </style>
               </object>
               <packing>
                 <property name="expand">False</property>
                 <property name="fill">True</property>
                 <property name="position">1</property>
-              </packing>
-            </child>
-            <child>
-              <object class="GtkToolbar" id="tbTop2">
-                <property name="name">tbTop2</property>
-                <property name="visible">True</property>
-                <property name="can-focus">False</property>
-              </object>
-              <packing>
-                <property name="expand">False</property>
-                <property name="fill">True</property>
-                <property name="position">2</property>
               </packing>
             </child>
             <child>

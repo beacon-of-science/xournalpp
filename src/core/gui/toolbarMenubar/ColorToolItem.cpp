@@ -1,11 +1,173 @@
 #include "ColorToolItem.h"
 
-#include <utility>  // for move
+#include <algorithm>
+#include <cmath>
+#include <utility>
 
-#include "enums/Action.enum.h"                  // for Action
-#include "gui/toolbarMenubar/icon/ColorIcon.h"  // for ColorIcon
-#include "util/GtkUtil.h"                       // for setToggleButtonUnreleasable
-#include "util/gtk4_helper.h"                   // for gtk_button_set_child
+#include "enums/Action.enum.h"
+#include "gui/toolbarMenubar/icon/ColorIcon.h"
+#include "util/GtkUtil.h"
+#include "util/gtk4_helper.h"
+
+namespace {
+constexpr double SWATCH_SIZE = 28.0;
+constexpr double SWATCH_STIFFNESS = 20.0;
+
+struct SwatchAnimState {
+    GtkWidget* area = nullptr;
+    GtkToggleButton* btn = nullptr;
+    Color color{};
+    std::optional<Color> secondaryColor;
+    double activeProgress = 0.0;
+    double hoverProgress = 0.0;
+    gint64 lastTimeUs = 0;
+    guint tickId = 0;
+    bool hovered = false;
+};
+
+void startSwatchTick(SwatchAnimState* st);
+
+gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+    auto* st = static_cast<SwatchAnimState*>(userData);
+    const gint64 now = g_get_monotonic_time();
+    double dt = static_cast<double>(now - st->lastTimeUs) / 1000000.0;
+    st->lastTimeUs = now;
+    dt = std::clamp(dt, 0.001, 0.05);
+
+    const double factor = 1.0 - std::exp(-dt * SWATCH_STIFFNESS);
+    const double targetActive = (st->btn && gtk_toggle_button_get_active(st->btn)) ? 1.0 : 0.0;
+    const double targetHover = st->hovered ? 1.0 : 0.0;
+
+    st->activeProgress += (targetActive - st->activeProgress) * factor;
+    st->hoverProgress += (targetHover - st->hoverProgress) * factor;
+
+    gtk_widget_queue_draw(widget);
+
+    if (std::abs(targetActive - st->activeProgress) < 0.01 && std::abs(targetHover - st->hoverProgress) < 0.01) {
+        st->activeProgress = targetActive;
+        st->hoverProgress = targetHover;
+        st->tickId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+void startSwatchTick(SwatchAnimState* st) {
+    if (st->tickId == 0 && st->area) {
+        st->lastTimeUs = g_get_monotonic_time();
+        st->tickId = gtk_widget_add_tick_callback(st->area, onSwatchTick, st, nullptr);
+    }
+}
+
+gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* st = static_cast<SwatchAnimState*>(userData);
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+
+    const double cx = w * 0.5;
+    const double lift = -2.0 * std::max(st->activeProgress, st->hoverProgress * 0.65);
+    const double cy = h * 0.5 + lift;
+
+    const double r = st->color.red / 255.0;
+    const double g = st->color.green / 255.0;
+    const double b = st->color.blue / 255.0;
+
+    const double dotRadius = 7.4 + 0.6 * st->hoverProgress - 0.3 * st->activeProgress;
+
+    // Expanding double-layer active ring (GoodNotes 5 / Notability style)
+    if (st->activeProgress > 0.02) {
+        const double ringRadius = dotRadius + 2.6 + 1.1 * st->activeProgress;
+        cairo_arc(cr, cx, cy, ringRadius, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, r, g, b, 0.20 * st->activeProgress);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, r, g, b, 0.90 * st->activeProgress);
+        cairo_set_line_width(cr, 1.8 * st->activeProgress);
+        cairo_stroke(cr);
+    }
+
+    // Subtle soft shadow under active/hovered dot
+    const double liftShadow = std::max(st->activeProgress, st->hoverProgress * 0.6);
+    if (liftShadow > 0.05) {
+        cairo_arc(cr, cx, cy + 1.6, dotRadius, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14 * liftShadow);
+        cairo_fill(cr);
+    }
+
+    // Main solid color dot
+    cairo_arc(cr, cx, cy, dotRadius, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_fill_preserve(cr);
+
+    // Light swatch subtle rim so white/yellow never disappears into light backgrounds
+    const double lum = st->color.getRelativeLuminance();
+    if (lum > 0.72) {
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.20);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+    } else {
+        cairo_new_path(cr);
+    }
+
+    // Recolor secondary indicator dot if active
+    if (st->secondaryColor) {
+        const auto& sc = *st->secondaryColor;
+        cairo_arc(cr, cx + dotRadius * 0.58, cy + dotRadius * 0.58, 3.2, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgb(cr, sc.red / 255.0, sc.green / 255.0, sc.blue / 255.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85);
+        cairo_set_line_width(cr, 0.9);
+        cairo_stroke(cr);
+    }
+
+    return FALSE;
+}
+
+GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, std::optional<Color> secondaryColor) {
+    GtkWidget* area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(area, static_cast<int>(SWATCH_SIZE), static_cast<int>(SWATCH_SIZE));
+
+    auto* st = new SwatchAnimState();
+    st->area = area;
+    st->btn = btn;
+    st->color = color;
+    st->secondaryColor = secondaryColor;
+    st->activeProgress = gtk_toggle_button_get_active(btn) ? 1.0 : 0.0;
+
+    gtk_widget_add_events(GTK_WIDGET(btn), GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+
+    g_signal_connect(area, "draw", G_CALLBACK(onSwatchDraw), st);
+    g_signal_connect(btn, "toggled",
+                     G_CALLBACK(+[](GtkToggleButton*, gpointer data) { startSwatchTick(static_cast<SwatchAnimState*>(data)); }),
+                     st);
+    g_signal_connect(btn, "enter-notify-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer data) -> gboolean {
+                         auto* s = static_cast<SwatchAnimState*>(data);
+                         s->hovered = true;
+                         startSwatchTick(s);
+                         return FALSE;
+                     }),
+                     st);
+    g_signal_connect(btn, "leave-notify-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer data) -> gboolean {
+                         auto* s = static_cast<SwatchAnimState*>(data);
+                         s->hovered = false;
+                         startSwatchTick(s);
+                         return FALSE;
+                     }),
+                     st);
+    g_object_set_data_full(G_OBJECT(area), "swatch-anim-state", st, [](gpointer data) {
+        auto* s = static_cast<SwatchAnimState*>(data);
+        if (s->tickId != 0 && s->area) {
+            gtk_widget_remove_tick_callback(s->area, s->tickId);
+            s->tickId = 0;
+        }
+        delete s;
+    });
+
+    gtk_widget_show(area);
+    return area;
+}
+}  // namespace
 
 ColorToolItem::ColorToolItem(NamedColor namedColor, const std::optional<Recolor>& recolor):
         AbstractToolItem(std::string("COLOR(") + std::to_string(namedColor.getIndex()) + ")", Category::COLORS),
@@ -24,21 +186,20 @@ auto ColorToolItem::getColor() const -> Color { return this->namedColor.getColor
 
 auto ColorToolItem::createItem(bool) -> xoj::util::WidgetSPtr {
     auto* btn = gtk_toggle_button_new();
-    gtk_widget_set_can_focus(btn, false);  // todo(gtk4) not necessary anymore
+    gtk_widget_set_can_focus(btn, false);
+    gtk_style_context_add_class(gtk_widget_get_style_context(btn), "modern-color-swatch");
     auto actionName = std::string("win.") + Action_toString(Action::TOOL_COLOR);
     gtk_actionable_set_action_name(GTK_ACTIONABLE(btn), actionName.data());
     gtk_actionable_set_action_target_value(GTK_ACTIONABLE(btn), target.get());
     xoj::util::gtk::setToggleButtonUnreleasable(GTK_TOGGLE_BUTTON(btn));
 
     gtk_widget_set_tooltip_text(btn, this->namedColor.getName().c_str());
-    gtk_button_set_child(GTK_BUTTON(btn), getNewToolIcon());
+    gtk_button_set_child(GTK_BUTTON(btn),
+                         createAnimatedSwatchWidget(GTK_TOGGLE_BUTTON(btn), this->namedColor.getColor(),
+                                                    this->secondaryColor));
 
-
-    // For the sake of deprecated GtkToolbar, wrap the button in a GtkToolItem
-    // Todo(gtk4): remove
     GtkToolItem* it = gtk_tool_item_new();
     gtk_container_add(GTK_CONTAINER(it), btn);
-    /// Makes a proxy item for the toolbar's overflow menu
     auto createProxy = [this]() {
         GtkWidget* proxy = gtk_check_menu_item_new();
         gtk_check_menu_item_set_draw_as_radio(GTK_CHECK_MENU_ITEM(proxy), true);
