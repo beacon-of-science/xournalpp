@@ -76,7 +76,7 @@ public:
     XojPageView* getViewFor(size_t pageNr) const;
 
     bool searchTextOnPage(const std::string& text, size_t pageNumber, size_t index, size_t* occurrences,
-                          XojPdfRectangle* matchRect);
+                          XojPdfRectangle* matchRect, bool caseSensitive = false);
 
     bool cut();
     bool copy();

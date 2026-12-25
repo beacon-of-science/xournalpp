@@ -275,12 +275,12 @@ window.darkMode .studio-pill-shelf {
 
 .modern-pill-island.pill-size-md {
     border-radius: 16px;
-    padding: 5px 10px;
+    padding: 4px 8px;
 }
 
 .modern-pill-island.pill-size-sm {
     border-radius: 14px;
-    padding: 4px 8px;
+    padding: 3px 6px;
 }
 
 window.darkMode .modern-pill-island {
@@ -415,24 +415,24 @@ window.darkMode toolbar button.modern-thickness-btn:checked {
 }
 
 .modern-pill-island.pill-size-md toolbar button {
-    min-width: 32px;
-    min-height: 38px;
-    padding: 4px 2px;
-    margin: 1px 1px;
+    min-width: 28px;
+    min-height: 36px;
+    padding: 3px 1px;
+    margin: 1px 0;
     border-radius: 10px;
 }
 
 .modern-pill-island.pill-size-md toolbar menubutton.combo-arrow-btn,
 .modern-pill-island.pill-size-md toolbar menubutton.combo-arrow-btn button {
-    min-width: 14px;
-    min-height: 38px;
+    min-width: 12px;
+    min-height: 36px;
     padding: 2px 0;
     margin: 1px 0;
 }
 
 .modern-pill-island.pill-size-md toolbar separator {
     min-height: 22px;
-    margin: 6px 5px;
+    margin: 6px 3px;
 }
 
 .modern-pill-island.pill-size-sm toolbar button {
@@ -475,8 +475,8 @@ toolbar button.modern-color-swatch:active {
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:hover,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:checked,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:active {
-    min-width: 30px;
-    min-height: 38px;
+    min-width: 26px;
+    min-height: 36px;
     margin: 0;
 }
 
@@ -484,7 +484,7 @@ toolbar button.modern-color-swatch:active {
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:hover,
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:checked,
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:active {
-    min-width: 30px;
+    min-width: 26px;
     min-height: 34px;
     margin: 0;
 }
@@ -2907,9 +2907,9 @@ window.darkMode button.smart-eraser-mode-btn.active {
 }
 
 button.fav-pen-slot {
-    min-width: 38px;
-    min-height: 38px;
-    padding: 2px;
+    min-width: 32px;
+    min-height: 34px;
+    padding: 1px;
     border-radius: 10px;
     background-image: none;
     background-color: transparent;
@@ -2988,4 +2988,127 @@ checkbutton.translate-privacy-chk {
 
 window.darkMode checkbutton.translate-privacy-chk {
     color: #E2E8F0;
+}
+
+/* =========================================================
+ * QA5 Refinements: HUD Jump-Back / Fit-Width / Undo Banner / Secondary Translate
+ * ========================================================= */
+
+button.hud-jump-back-btn {
+    padding: 4px 10px;
+    min-height: 30px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #295FCF;
+    background-image: none;
+    background-color: #E7EFFF;
+    border: 1px solid rgba(41, 95, 207, 0.25);
+    box-shadow: none;
+}
+
+button.hud-jump-back-btn:hover {
+    background-color: #D7E7FF;
+}
+
+window.darkMode button.hud-jump-back-btn {
+    color: #A8C7FF;
+    background-color: rgba(41, 95, 207, 0.28);
+    border-color: rgba(130, 173, 255, 0.35);
+}
+
+togglebutton.hud-fit-btn {
+    padding: 3px 9px;
+    min-height: 30px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #475569;
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+}
+
+togglebutton.hud-fit-btn:hover {
+    background-color: rgba(36, 52, 74, 0.08);
+}
+
+togglebutton.hud-fit-btn:checked {
+    color: #295FCF;
+    background-color: #E7EFFF;
+    border-color: rgba(41, 95, 207, 0.35);
+}
+
+window.darkMode togglebutton.hud-fit-btn {
+    color: #CBD5E1;
+}
+
+window.darkMode togglebutton.hud-fit-btn:checked {
+    color: #A8C7FF;
+    background-color: rgba(41, 95, 207, 0.30);
+    border-color: rgba(130, 173, 255, 0.42);
+}
+
+button.pdf-sel-translate-btn.pdf-sel-translate-secondary {
+    background-image: none;
+    background-color: #EEF3FA;
+    color: #24344A;
+    border: 1px solid #D5DEEB;
+}
+
+button.pdf-sel-translate-btn.pdf-sel-translate-secondary:hover {
+    background-color: #E2ECFB;
+    color: #295FCF;
+}
+
+window.darkMode button.pdf-sel-translate-btn.pdf-sel-translate-secondary {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #E2E8F0;
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+button.sidebar-annot-menu-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0 6px;
+    border-radius: 8px;
+    font-size: 17px;
+    font-weight: 700;
+    color: #475569;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+button.sidebar-annot-menu-btn:hover {
+    background-color: rgba(36, 52, 74, 0.08);
+}
+
+window.darkMode button.sidebar-annot-menu-btn {
+    color: #CBD5E1;
+}
+
+.sidebar-annot-undo-bar {
+    background-color: #F4F7FC;
+    border: 1px solid rgba(41, 95, 207, 0.25);
+    border-radius: 9px;
+    padding: 5px 10px;
+    font-size: 13px;
+    color: #24344A;
+}
+
+window.darkMode .sidebar-annot-undo-bar {
+    background-color: rgba(41, 95, 207, 0.18);
+    border-color: rgba(130, 173, 255, 0.30);
+    color: #E2E8F0;
+}
+
+button.floating-search-hit.active {
+    background-color: #E7EFFF;
+}
+
+window.darkMode button.floating-search-hit.active {
+    background-color: rgba(41, 95, 207, 0.28);
 }

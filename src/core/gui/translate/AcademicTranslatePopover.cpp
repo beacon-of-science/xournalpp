@@ -14,6 +14,7 @@
 #include "model/XojPage.h"
 #include "pdf/base/XojPdfDocument.h"
 #include "translate/DocumentContextExtractor.h"
+#include "translate/LocalAcademicStore.h"
 #include "translate/Win32DpapiSecret.h"
 #include "undo/StickyNoteUndoAction.h"
 #include "undo/UndoRedoHandler.h"
@@ -167,6 +168,73 @@ void AcademicTranslatePopover::buildUi() {
     gtk_box_pack_start(GTK_BOX(privacyRow), this->privacyBadgeLabel, TRUE, TRUE, 0);
     gtk_box_pack_end(GTK_BOX(privacyRow), this->chkIncludeContext, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->card), privacyRow, FALSE, FALSE, 0);
+
+    // Compact controls row: domain glossary selector + quick auto-translate toggle + force-retranslate
+    GtkWidget* toolRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    this->domainCombo = gtk_combo_box_text_new();
+    gtk_widget_set_can_focus(this->domainCombo, FALSE);
+    gtk_widget_set_tooltip_text(this->domainCombo, "选择学科专业术语库（EEG/脑机接口、AI、高数物理）");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->domainCombo), "translate-provider-combo");
+    for (const auto& d: AcademicTranslate::getDomainGlossaryPresets()) {
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(this->domainCombo), d.id, d.displayName);
+    }
+    g_signal_connect(this->domainCombo, "changed",
+                     G_CALLBACK(+[](GtkComboBox*, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->syncingCombo || !self->control || !self->control->getSettings()) {
+                             return;
+                         }
+                         const char* id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(self->domainCombo));
+                         if (!id) return;
+                         auto cfg = self->control->getSettings()->getTranslateConfig();
+                         cfg.domainGlossary = id;
+                         self->control->getSettings()->setTranslateConfig(cfg);
+                         if (!self->lastWasSettingsOnly &&
+                             (!self->currentCleanedText.empty() || !self->currentVisionBase64.empty())) {
+                             self->executeCurrentTranslation();
+                         }
+                     }),
+                     this);
+
+    this->chkQuickAutoTranslate = gtk_check_button_new_with_label("划词即翻");
+    gtk_widget_set_can_focus(this->chkQuickAutoTranslate, FALSE);
+    gtk_widget_set_tooltip_text(this->chkQuickAutoTranslate, "阅读模式下松开鼠标选区后直接弹出译文");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->chkQuickAutoTranslate), "translate-privacy-chk");
+    g_signal_connect(this->chkQuickAutoTranslate, "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* tb, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->syncingCombo || !self->control || !self->control->getSettings()) {
+                             return;
+                         }
+                         const bool on = gtk_toggle_button_get_active(tb) != FALSE;
+                         auto cfg = self->control->getSettings()->getTranslateConfig();
+                         cfg.autoTranslateOnSelect = on;
+                         self->control->getSettings()->setTranslateConfig(cfg);
+                         if (self->chkAutoTranslate) {
+                             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->chkAutoTranslate), on);
+                         }
+                     }),
+                     this);
+
+    this->btnRetranslate = gtk_button_new_with_label("重译");
+    gtk_button_set_relief(GTK_BUTTON(this->btnRetranslate), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->btnRetranslate, FALSE);
+    gtk_widget_set_tooltip_text(this->btnRetranslate, "跳过本地缓存重新请求翻译");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->btnRetranslate), "translate-mini-btn");
+    g_signal_connect(this->btnRetranslate, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (!self->lastWasSettingsOnly &&
+                             (!self->currentCleanedText.empty() || !self->currentVisionBase64.empty())) {
+                             self->executeCurrentTranslation(/*bypassCache=*/true);
+                         }
+                     }),
+                     this);
+
+    gtk_box_pack_start(GTK_BOX(toolRow), this->domainCombo, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(toolRow), this->chkQuickAutoTranslate, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolRow), this->btnRetranslate, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->card), toolRow, FALSE, FALSE, 0);
 
     // Status pill row wrapped in an invisible event box so dragging it repositions the floating card
     GtkWidget* dragHandle = gtk_event_box_new();
@@ -322,7 +390,13 @@ void AcademicTranslatePopover::buildUi() {
                                  AcademicTranslate::DocumentContextExtractor::computeDocKey(self->control->getDocument());
                          AcademicTranslate::DocumentContextExtractor::instance().pinTerm(
                                  docKey, self->currentCleanedText, shortZh);
-                         self->setStatusBadge("已固定至本篇术语表：" + self->currentCleanedText, false, true);
+                         if (self->control && self->control->getSettings()) {
+                             const std::string dom =
+                                     self->control->getSettings()->getTranslateConfig().domainGlossary;
+                             AcademicTranslate::LocalAcademicStore::instance().pinPersistentTerm(
+                                     dom, self->currentCleanedText, shortZh);
+                         }
+                         self->setStatusBadge("已永久固定术语：" + self->currentCleanedText, false, true);
                      }),
                      this);
 
@@ -643,6 +717,13 @@ void AcademicTranslatePopover::refreshConfigFieldsFromSettings() {
     const auto& cfg = this->control->getSettings()->getTranslateConfig();
     this->syncingCombo = true;
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(this->providerCombo), cfg.provider.c_str());
+    if (this->domainCombo) {
+        gtk_combo_box_set_active_id(GTK_COMBO_BOX(this->domainCombo),
+                                    cfg.domainGlossary.empty() ? "eeg_bci" : cfg.domainGlossary.c_str());
+    }
+    if (this->chkQuickAutoTranslate) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->chkQuickAutoTranslate), cfg.autoTranslateOnSelect);
+    }
     if (this->chkIncludeContext) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->chkIncludeContext), cfg.includePaperContext);
     }
@@ -679,7 +760,8 @@ void AcademicTranslatePopover::refreshConfigFieldsFromSettings() {
 
 void AcademicTranslatePopover::updateProviderFieldVisibility() {
     const char* id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(this->providerCombo));
-    const std::string provider = id ? id : "deepseek";
+    const std::string provider = id ? id : "smart_free";
+    const bool isFree = (provider == "smart_free" || provider == "edge_free" || provider == "offline_local");
     const bool isBaidu = (provider == "baidu");
     const bool isYoudao = (provider == "youdao");
     const bool isTrad = isBaidu || isYoudao;
@@ -697,14 +779,17 @@ void AcademicTranslatePopover::updateProviderFieldVisibility() {
         gtk_entry_set_visibility(GTK_ENTRY(this->entryKeyA), FALSE);
     }
 
+    gtk_widget_set_visible(gtk_widget_get_parent(this->lblKeyA), !isFree);
     gtk_widget_set_visible(gtk_widget_get_parent(this->lblKeyB), isTrad);
-    gtk_widget_set_visible(this->lblModelRow, !isTrad);
-    gtk_widget_set_visible(gtk_widget_get_parent(this->entryVisionModel), !isTrad);
+    gtk_widget_set_visible(this->lblModelRow, !isTrad && !isFree);
+    gtk_widget_set_visible(gtk_widget_get_parent(this->entryVisionModel), !isTrad && !isFree);
     gtk_widget_set_visible(gtk_widget_get_parent(this->entryBaseUrl),
                            provider == "custom_openai" || provider == "ollama" || isBaidu || isYoudao);
-    gtk_label_set_text(GTK_LABEL(this->lblConfigHint),
-                       isTrad ? "百度/有道为传统句级机翻（已去断词），复杂学术长难句推荐切换 DeepSeek / 通义千问。"
-                              : "密钥经 Windows DPAPI 本机加密保存；支持自动注入首页摘要与上下文语境。");
+    gtk_label_set_text(
+            GTK_LABEL(this->lblConfigHint),
+            isFree ? "无需 API Key，开箱划词即翻！联网优先走 Edge 免 Key 通道，断网自动回落本地学术词典与术语库。"
+                   : (isTrad ? "百度/有道为传统句级机翻（已去断词），复杂学术长难句推荐切换 DeepSeek / 通义千问。"
+                             : "密钥经 Windows DPAPI 本机加密保存；支持自动注入首页摘要与上下文语境。"));
     updatePrivacyBar();
 }
 
@@ -714,18 +799,29 @@ void AcademicTranslatePopover::updatePrivacyBar() {
     }
     const auto& cfg = this->control->getSettings()->getTranslateConfig();
     const auto& preset = AcademicTranslate::findProviderPreset(cfg.provider);
-    const bool isLocal = (cfg.provider == "ollama");
+    const bool isOfflineDict = (cfg.provider == "offline_local");
+    const bool isFreeOnline = (cfg.provider == "smart_free" || cfg.provider == "edge_free");
+    const bool isLocal = (cfg.provider == "ollama") || isOfflineDict;
     const bool isTrad = preset.isTraditionalMt;
 
+    const bool isVision = (this->currentGranularity == AcademicTranslate::SelectionGranularity::VisionFormula) &&
+                          !this->currentVisionBase64.empty();
     gtk_widget_set_sensitive(this->chkIncludeContext, !isTrad);
     const bool sendCtx = !isTrad && cfg.includePaperContext;
-    const std::string scope = sendCtx ? "含摘要与邻段" : "仅发送选区";
+    const std::string scope = isVision ? (isLocal ? "仅本机解析截图" : "将发送选区截图图像")
+                                       : (sendCtx ? "含摘要与邻段" : "仅发送选区");
 
     std::string text;
-    if (isLocal) {
+    if (isOfflineDict) {
+        text = "纯本机离线 · 零网络传输（词典与术语库）";
+    } else if (isLocal) {
         text = "本机离线 · Ollama（" + scope + "）";
+    } else if (isFreeOnline) {
+        text = "免 Key 直连 · 仅发送选区（断网自动切本地词典）";
     } else if (isTrad) {
         text = std::string("联网机翻 · ") + preset.displayName + "（仅发送选区）";
+    } else if (isVision) {
+        text = std::string("联网视觉 · ") + preset.displayName + "（" + scope + "）";
     } else {
         text = std::string("联网服务 · ") + preset.displayName + "（" + scope + "）";
     }
@@ -767,7 +863,13 @@ void AcademicTranslatePopover::saveConfigFieldsToSettings() {
     cfg.textModel = gtk_entry_get_text(GTK_ENTRY(this->entryTextModel));
     cfg.visionModel = gtk_entry_get_text(GTK_ENTRY(this->entryVisionModel));
     cfg.customApiBase = gtk_entry_get_text(GTK_ENTRY(this->entryBaseUrl));
+    if (const char* dom = gtk_combo_box_get_active_id(GTK_COMBO_BOX(this->domainCombo))) {
+        cfg.domainGlossary = dom;
+    }
     cfg.autoTranslateOnSelect = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(this->chkAutoTranslate)) != FALSE;
+    if (this->chkQuickAutoTranslate) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->chkQuickAutoTranslate), cfg.autoTranslateOnSelect);
+    }
     s->setTranslateConfig(cfg);
 }
 
@@ -795,7 +897,7 @@ void AcademicTranslatePopover::appendResultDelta(const std::string& delta) {
     gtk_text_buffer_insert(this->resultBuffer, &endIter, delta.c_str(), static_cast<gint>(delta.size()));
 }
 
-void AcademicTranslatePopover::executeCurrentTranslation() {
+void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache) {
     if (!this->control) {
         return;
     }
@@ -808,6 +910,7 @@ void AcademicTranslatePopover::executeCurrentTranslation() {
     req.rawText = this->currentRawText;
     req.granularity = this->currentGranularity;
     req.visionPngBase64 = this->currentVisionBase64;
+    req.bypassCache = bypassCache;
     if (!preset.isTraditionalMt && cfg.includePaperContext && this->control->getDocument()) {
         req.context = AcademicTranslate::DocumentContextExtractor::instance().buildSnapshot(
                 this->control->getDocument(), this->currentPdfPageNr, this->currentCleanedText);
@@ -819,13 +922,19 @@ void AcademicTranslatePopover::executeCurrentTranslation() {
                            this->currentGranularity == AcademicTranslate::SelectionGranularity::WordOrTerm &&
                                    !this->currentCleanedText.empty());
 
+    auto sourceTagHolder = std::make_shared<std::string>(preset.displayName);
     AcademicTranslate::TranslationCallbackBundle cbs;
+    cbs.onSourceInfo = [sourceTagHolder](const std::string& badge) {
+        if (!badge.empty()) {
+            *sourceTagHolder = badge;
+        }
+    };
     cbs.onDelta = [this](const std::string& delta) { appendResultDelta(delta); };
-    cbs.onDone = [this, presetName = std::string(preset.displayName)](const std::string& full, bool usedCtx) {
+    cbs.onDone = [this, sourceTagHolder](const std::string& full, bool usedCtx) {
         if (this->currentResultText != full) {
             setResultText(full);
         }
-        setStatusBadge(usedCtx ? ("已注入论文语境 · " + presetName) : ("翻译完成 · " + presetName), false, true);
+        setStatusBadge(usedCtx ? ("已注入论文语境 · " + *sourceTagHolder) : *sourceTagHolder, false, true);
         updateOverlayPlacement();
     };
     cbs.onError = [this](const std::string& err, bool needsCfg) {

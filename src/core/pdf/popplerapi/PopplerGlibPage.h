@@ -37,6 +37,7 @@ public:
     void renderForPrinting(cairo_t* cr) const override;
 
     std::vector<XojPdfRectangle> findText(const std::string& text) override;
+    std::vector<XojPdfRectangle> findTextCase(const std::string& text, bool caseSensitive) override;
 
     std::string selectText(const XojPdfRectangle& rect, XojPdfPageSelectionStyle style) override;
 

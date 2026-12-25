@@ -104,6 +104,15 @@ struct SnapInkSummary {
     size_t hlCount = 0;
     size_t inkCount = 0;
 };
+struct UnifiedItem {
+    bool isNote = false;
+    size_t pageIdx = 0;
+    double topY = 0.0;
+    std::string modDate;
+    std::string author;
+    PdfTextMarkup markup;
+    PdfStickyNote note;
+};
 }  // namespace
 
 SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSidebarPage(control) {
@@ -113,10 +122,11 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_widget_set_margin_top(this->rootBox, 8);
     gtk_widget_set_margin_bottom(this->rootBox, 8);
 
-    // Row 1: Search + count + Export MD
+    // Row 1: Short placeholder search + count + "⋯" menu (sort, author filter, export MD)
     GtkWidget* topRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     this->searchEntry = gtk_search_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(this->searchEntry), "搜原文 / 备注 / 作者 / 页码…");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(this->searchEntry), "搜索批注");
+    gtk_widget_set_tooltip_text(this->searchEntry, "搜索批注原文、备注、作者或页码");
     gtk_widget_set_hexpand(this->searchEntry, TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->searchEntry), "modern-toc-search");
     g_signal_connect(this->searchEntry, "search-changed",
@@ -125,26 +135,26 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
                      }),
                      this);
 
-    this->countLabel = gtk_label_new("0");
+    this->countLabel = gtk_label_new("0 条");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->countLabel), "sidebar-annot-count");
 
-    this->exportBtn = gtk_button_new_with_label("导出 MD");
-    gtk_button_set_relief(GTK_BUTTON(this->exportBtn), GTK_RELIEF_NONE);
-    gtk_widget_set_can_focus(this->exportBtn, FALSE);
-    gtk_widget_set_tooltip_text(this->exportBtn, "导出批注摘要为 Markdown 文件并复制至剪贴板");
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->exportBtn), "sidebar-annot-export");
-    g_signal_connect(this->exportBtn, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         static_cast<SidebarAnnotationsPage*>(selfPtr)->exportMarkdownSummary();
+    this->moreBtn = gtk_button_new_with_label("⋯");
+    gtk_button_set_relief(GTK_BUTTON(this->moreBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->moreBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->moreBtn, "排序方式、作者筛选与导出 Markdown");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->moreBtn), "sidebar-annot-menu-btn");
+    g_signal_connect(this->moreBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton* btn, gpointer selfPtr) {
+                         static_cast<SidebarAnnotationsPage*>(selfPtr)->openMoreMenu(GTK_WIDGET(btn));
                      }),
                      this);
 
     gtk_box_pack_start(GTK_BOX(topRow), this->searchEntry, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(topRow), this->countLabel, FALSE, FALSE, 2);
-    gtk_box_pack_start(GTK_BOX(topRow), this->exportBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(topRow), this->moreBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->rootBox), topRow, FALSE, FALSE, 0);
 
-    // Row 2: Type filter chips (wrapped flow box so it stays clean on narrow sidebars)
+    // Row 2: Type filter chips
     this->typeRow = gtk_flow_box_new();
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(this->typeRow), GTK_SELECTION_NONE);
     gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(this->typeRow), 4);
@@ -183,6 +193,35 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_widget_set_margin_bottom(this->colorRow, 2);
     gtk_box_pack_start(GTK_BOX(this->rootBox), this->colorRow, FALSE, FALSE, 0);
 
+    // Inline undo banner shown after deleting an annotation card
+    this->undoRevealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(this->undoRevealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(this->undoRevealer), 150);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(this->undoRevealer), FALSE);
+
+    GtkWidget* undoBar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_style_context_add_class(gtk_widget_get_style_context(undoBar), "sidebar-annot-undo-bar");
+    this->undoLabel = gtk_label_new("已删除 1 条批注");
+    gtk_label_set_xalign(GTK_LABEL(this->undoLabel), 0.0f);
+    GtkWidget* undoBtn = gtk_button_new_with_label("撤销");
+    gtk_button_set_relief(GTK_BUTTON(undoBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(undoBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(undoBtn), "sidebar-annot-export");
+    g_signal_connect(undoBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<SidebarAnnotationsPage*>(selfPtr);
+                         self->hideUndoBanner();
+                         if (self->control && self->control->getUndoRedoHandler()) {
+                             self->control->getUndoRedoHandler()->undo();
+                         }
+                         self->rebuildList();
+                     }),
+                     this);
+    gtk_box_pack_start(GTK_BOX(undoBar), this->undoLabel, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(undoBar), undoBtn, FALSE, FALSE, 0);
+    gtk_container_add(GTK_CONTAINER(this->undoRevealer), undoBar);
+    gtk_box_pack_start(GTK_BOX(this->rootBox), this->undoRevealer, FALSE, FALSE, 0);
+
     // Scrollable annotation cards
     this->scrollWin = gtk_scrolled_window_new(nullptr, nullptr);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(this->scrollWin), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -194,7 +233,116 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_widget_show_all(this->rootBox);
 }
 
-SidebarAnnotationsPage::~SidebarAnnotationsPage() = default;
+SidebarAnnotationsPage::~SidebarAnnotationsPage() {
+    if (this->undoHideTimerId != 0) {
+        g_source_remove(this->undoHideTimerId);
+        this->undoHideTimerId = 0;
+    }
+}
+
+void SidebarAnnotationsPage::showUndoBanner(const std::string& msg) {
+    if (this->undoLabel) {
+        gtk_label_set_text(GTK_LABEL(this->undoLabel), msg.c_str());
+    }
+    if (this->undoRevealer) {
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->undoRevealer), TRUE);
+    }
+    if (this->undoHideTimerId != 0) {
+        g_source_remove(this->undoHideTimerId);
+    }
+    this->undoHideTimerId = g_timeout_add(
+            6000,
+            +[](gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<SidebarAnnotationsPage*>(selfPtr);
+                self->undoHideTimerId = 0;
+                self->hideUndoBanner();
+                return G_SOURCE_REMOVE;
+            },
+            this);
+}
+
+void SidebarAnnotationsPage::hideUndoBanner() {
+    if (this->undoHideTimerId != 0) {
+        g_source_remove(this->undoHideTimerId);
+        this->undoHideTimerId = 0;
+    }
+    if (this->undoRevealer) {
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->undoRevealer), FALSE);
+    }
+}
+
+void SidebarAnnotationsPage::openMoreMenu(GtkWidget* anchorWidget) {
+    GtkWidget* menu = gtk_menu_new();
+
+    // Sort section
+    GtkWidget* sortPos = gtk_check_menu_item_new_with_label("按页面位置排序");
+    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(sortPos), this->sortMode == SortMode::Position);
+    g_signal_connect(sortPos, "activate",
+                     G_CALLBACK(+[](GtkMenuItem*, gpointer p) {
+                         auto* self = static_cast<SidebarAnnotationsPage*>(p);
+                         self->sortMode = SortMode::Position;
+                         self->rebuildList();
+                     }),
+                     this);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sortPos);
+
+    GtkWidget* sortTime = gtk_check_menu_item_new_with_label("按修改时间排序");
+    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(sortTime), this->sortMode == SortMode::ModDateDesc);
+    g_signal_connect(sortTime, "activate",
+                     G_CALLBACK(+[](GtkMenuItem*, gpointer p) {
+                         auto* self = static_cast<SidebarAnnotationsPage*>(p);
+                         self->sortMode = SortMode::ModDateDesc;
+                         self->rebuildList();
+                     }),
+                     this);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sortTime);
+
+    // Author filter section
+    if (!this->cachedAuthors.empty()) {
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+        GtkWidget* allAuthor = gtk_check_menu_item_new_with_label("全部作者");
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(allAuthor), this->authorFilter.empty());
+        g_signal_connect(allAuthor, "activate",
+                         G_CALLBACK(+[](GtkMenuItem*, gpointer p) {
+                             auto* self = static_cast<SidebarAnnotationsPage*>(p);
+                             self->authorFilter.clear();
+                             self->rebuildList();
+                         }),
+                         this);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), allAuthor);
+
+        struct AuthorCtx {
+            SidebarAnnotationsPage* self;
+            std::string name;
+        };
+        for (const auto& a: this->cachedAuthors) {
+            GtkWidget* mi = gtk_check_menu_item_new_with_label(("作者：" + a).c_str());
+            gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(mi), this->authorFilter == a);
+            auto onAuth = +[](GtkMenuItem*, gpointer cp) {
+                auto* c = static_cast<AuthorCtx*>(cp);
+                c->self->authorFilter = c->name;
+                c->self->rebuildList();
+            };
+            g_signal_connect_data(
+                    mi, "activate", G_CALLBACK(onAuth), new AuthorCtx{this, a},
+                    [](gpointer cp, GClosure*) { delete static_cast<AuthorCtx*>(cp); }, GConnectFlags(0));
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi);
+        }
+    }
+
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    GtkWidget* miExport = gtk_menu_item_new_with_label("导出 Markdown 摘要");
+    g_signal_connect(miExport, "activate",
+                     G_CALLBACK(+[](GtkMenuItem*, gpointer p) {
+                         static_cast<SidebarAnnotationsPage*>(p)->exportMarkdownSummary();
+                     }),
+                     this);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), miExport);
+
+    gtk_widget_show_all(menu);
+    g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
+    gtk_menu_popup_at_widget(GTK_MENU(menu), anchorWidget, GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST, nullptr);
+}
 
 void SidebarAnnotationsPage::enableSidebar() {
     this->enabled = true;
@@ -376,7 +524,8 @@ void SidebarAnnotationsPage::exportMarkdownSummary() {
         }
         for (const auto& n: notes) {
             if (n.pageIdx != i) continue;
-            md << "- **[" << (n.data.isTranslationNote ? "译注" : "便签") << "]**";
+            md << "- **[" << (n.data.isTranslationNote ? "译注" : "便签") << "]** (" << colorHex(rgbOf(n.data.color))
+               << ")";
             if (!n.data.author.empty()) md << " · " << n.data.author;
             md << "\n";
             if (!n.data.quoteText.empty()) md << "  > " << n.data.quoteText << "\n";
@@ -398,9 +547,12 @@ void SidebarAnnotationsPage::exportMarkdownSummary() {
 
     std::filesystem::path outPath;
     if (!srcPath.empty() && srcPath.has_parent_path()) {
-        outPath = srcPath.parent_path() / std::filesystem::u8path(pathToUtf8(srcPath.stem()) + "-批注摘要.md");
+        const std::string fn = pathToUtf8(srcPath.stem()) + "-批注摘要.md";
+        outPath = srcPath.parent_path() / std::filesystem::path(reinterpret_cast<const char8_t*>(fn.c_str()));
     } else if (const char* home = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP)) {
-        outPath = std::filesystem::u8path(home) / std::filesystem::u8path("批注摘要.md");
+        const std::string fn = "批注摘要.md";
+        outPath = std::filesystem::path(reinterpret_cast<const char8_t*>(home)) /
+                  std::filesystem::path(reinterpret_cast<const char8_t*>(fn.c_str()));
     }
 
     bool wrote = false;
@@ -423,15 +575,19 @@ void SidebarAnnotationsPage::rebuildList() {
         return;
     }
 
-    // 1. Snapshot document data under shared lock so GTK widget ops run cleanly unlocked.
-    std::vector<SnapMarkup> markups;
-    std::vector<SnapNote> notes;
+    std::vector<UnifiedItem> items;
     std::vector<SnapInkSummary> inks;
     std::vector<uint32_t> uniqueColors;
+    std::vector<std::string> authors;
     auto pushColor = [&](Color c) {
         const uint32_t rgb = rgbOf(c);
         if (std::find(uniqueColors.begin(), uniqueColors.end(), rgb) == uniqueColors.end()) {
             uniqueColors.push_back(rgb);
+        }
+    };
+    auto pushAuthor = [&](const std::string& a) {
+        if (!a.empty() && std::find(authors.begin(), authors.end(), a) == authors.end()) {
+            authors.push_back(a);
         }
     };
 
@@ -442,11 +598,34 @@ void SidebarAnnotationsPage::rebuildList() {
         PageRef page = doc->getPage(i);
         for (const auto& m: page->getTextMarkups()) {
             pushColor(m.color);
-            markups.push_back({i, m});
+            pushAuthor(m.author);
+            double topY = 0.0;
+            if (!m.quads.empty()) {
+                topY = m.quads.front().y1;
+                for (const auto& q: m.quads) {
+                    topY = std::min(topY, std::min(q.y1, q.y2));
+                }
+            }
+            UnifiedItem u;
+            u.isNote = false;
+            u.pageIdx = i;
+            u.topY = topY;
+            u.modDate = m.modDate;
+            u.author = m.author;
+            u.markup = m;
+            items.push_back(std::move(u));
         }
         for (const auto& n: page->getStickyNotes()) {
             pushColor(n.color);
-            notes.push_back({i, n});
+            pushAuthor(n.author);
+            UnifiedItem u;
+            u.isNote = true;
+            u.pageIdx = i;
+            u.topY = n.y;
+            u.modDate = n.modDate;
+            u.author = n.author;
+            u.note = n;
+            items.push_back(std::move(u));
         }
         size_t hlCount = 0;
         size_t inkCount = 0;
@@ -468,6 +647,26 @@ void SidebarAnnotationsPage::rebuildList() {
     }
     doc->unlock_shared();
 
+    this->cachedAuthors = std::move(authors);
+    if (!this->authorFilter.empty() &&
+        std::find(this->cachedAuthors.begin(), this->cachedAuthors.end(), this->authorFilter) ==
+                this->cachedAuthors.end()) {
+        this->authorFilter.clear();
+    }
+
+    if (this->sortMode == SortMode::ModDateDesc) {
+        std::stable_sort(items.begin(), items.end(), [](const UnifiedItem& a, const UnifiedItem& b) {
+            if (a.modDate != b.modDate) return a.modDate > b.modDate;
+            if (a.pageIdx != b.pageIdx) return a.pageIdx < b.pageIdx;
+            return a.topY < b.topY;
+        });
+    } else {
+        std::stable_sort(items.begin(), items.end(), [](const UnifiedItem& a, const UnifiedItem& b) {
+            if (a.pageIdx != b.pageIdx) return a.pageIdx < b.pageIdx;
+            return a.topY < b.topY;
+        });
+    }
+
     rebuildColorFilterRow(uniqueColors);
 
     GList* children = gtk_container_get_children(GTK_CONTAINER(this->listBox));
@@ -478,25 +677,22 @@ void SidebarAnnotationsPage::rebuildList() {
 
     const std::string filter = lowerAscii(gtk_entry_get_text(GTK_ENTRY(this->searchEntry)));
     size_t shownItems = 0;
-    const size_t totalAllItems = markups.size() + notes.size() + inks.size();
+    const size_t totalAllItems = items.size() + inks.size();
 
     struct JumpCtx {
         SidebarAnnotationsPage* self;
         size_t pageIdx;
         double targetX;
         double targetY;
+        XojPdfRectangle pulseRect;
         bool openMarkup;
         bool openNote;
     };
-    struct DeleteNoteCtx {
+    struct DeleteCtx {
         SidebarAnnotationsPage* self;
         size_t pageIdx;
         std::string id;
-    };
-    struct DeleteMarkupCtx {
-        SidebarAnnotationsPage* self;
-        size_t pageIdx;
-        std::string id;
+        bool isNote;
     };
 
     auto connectJump = [](GtkWidget* btn, JumpCtx* ctx) {
@@ -506,8 +702,12 @@ void SidebarAnnotationsPage::rebuildList() {
                 nav->recordNavPoint();
             }
             c->self->control->getScrollHandler()->scrollToPage(
-                    c->pageIdx,
-                    XojPdfRectangle{0.0, std::max(0.0, c->targetY - 36.0), -1.0, c->targetY + 18.0});
+                    c->pageIdx, XojPdfRectangle{0.0, std::max(0.0, c->targetY - 36.0), -1.0, c->targetY + 24.0});
+            if (MainWindow* win = c->self->control->getWindow()) {
+                if (c->pulseRect.x2 > c->pulseRect.x1 && c->pulseRect.y2 > c->pulseRect.y1) {
+                    win->flashTargetRect(c->pageIdx, c->pulseRect);
+                }
+            }
             if ((c->openMarkup || c->openNote) && c->self->control->getWindow() &&
                 c->self->control->getWindow()->getXournal()) {
                 struct OpenPopCtx {
@@ -517,8 +717,8 @@ void SidebarAnnotationsPage::rebuildList() {
                     double y;
                     bool openMarkup;
                 };
-                auto* oc = new OpenPopCtx{c->self->control->getWindow()->getXournal(), c->pageIdx,
-                                          c->targetX, c->targetY, c->openMarkup};
+                auto* oc = new OpenPopCtx{c->self->control->getWindow()->getXournal(), c->pageIdx, c->targetX,
+                                          c->targetY, c->openMarkup};
                 auto openIdle = +[](gpointer data) -> gboolean {
                     auto* o = static_cast<OpenPopCtx*>(data);
                     if (XojPageView* pv = o->xoj->getViewFor(o->pageIdx)) {
@@ -535,44 +735,101 @@ void SidebarAnnotationsPage::rebuildList() {
             }
         };
         g_signal_connect_data(
-                btn, "clicked", G_CALLBACK(onJump),
-                ctx, [](gpointer p, GClosure*) { delete static_cast<JumpCtx*>(p); }, GConnectFlags(0));
+                btn, "clicked", G_CALLBACK(onJump), ctx, [](gpointer p, GClosure*) { delete static_cast<JumpCtx*>(p); },
+                GConnectFlags(0));
     };
 
-    for (size_t i = 0; i < nPages; ++i) {
-        // 1. Native PDF Text Markups (/Highlight, /Underline, /StrikeOut)
-        for (const auto& sm: markups) {
-            if (sm.pageIdx != i) continue;
-            const auto& m = sm.data;
+    auto onDelete = +[](GtkButton*, gpointer ptr) {
+        auto* ctx = static_cast<DeleteCtx*>(ptr);
+        Document* d = ctx->self->control->getDocument();
+        PageRef targetPage;
+        if (ctx->isNote) {
+            std::optional<PdfStickyNote> prev;
+            d->lock();
+            if (ctx->pageIdx < d->getPageCount()) {
+                targetPage = d->getPage(ctx->pageIdx);
+                if (const auto* existing = targetPage->findStickyNoteById(ctx->id)) {
+                    prev = *existing;
+                }
+                targetPage->removeStickyNote(ctx->id);
+            }
+            d->unlock();
+            if (targetPage && prev) {
+                ctx->self->control->getUndoRedoHandler()->addUndoAction(
+                        std::make_unique<StickyNoteUndoAction>(targetPage, prev, std::nullopt, "删除页内便签"));
+                targetPage->firePageChanged();
+                ctx->self->showUndoBanner("已删除 1 条便签");
+            }
+        } else {
+            std::optional<PdfTextMarkup> prev;
+            d->lock();
+            if (ctx->pageIdx < d->getPageCount()) {
+                targetPage = d->getPage(ctx->pageIdx);
+                if (const auto* existing = targetPage->findTextMarkupById(ctx->id)) {
+                    prev = *existing;
+                }
+                targetPage->removeTextMarkup(ctx->id);
+            }
+            d->unlock();
+            if (targetPage && prev) {
+                ctx->self->control->getUndoRedoHandler()->addUndoAction(
+                        std::make_unique<TextMarkupUndoAction>(targetPage, prev, std::nullopt, "删除文本标记"));
+                targetPage->firePageChanged();
+                ctx->self->showUndoBanner("已删除 1 条文本标记");
+            }
+        }
+        if (ctx->self->control->getWindow() && ctx->self->control->getWindow()->getXournal()) {
+            gtk_widget_queue_draw(ctx->self->control->getWindow()->getXournal()->getWidget());
+        }
+        ctx->self->rebuildList();
+    };
+
+    for (const auto& u: items) {
+        if (!this->authorFilter.empty() && u.author != this->authorFilter) {
+            continue;
+        }
+        const uint32_t colRgb = u.isNote ? rgbOf(u.note.color) : rgbOf(u.markup.color);
+        if (this->activeColorRgb.has_value() && colRgb != *this->activeColorRgb) {
+            continue;
+        }
+
+        if (!u.isNote) {
+            const auto& m = u.markup;
             if (this->activeFilter == FilterKind::Highlight && m.kind != PdfMarkupKind::Highlight) continue;
-            if (this->activeFilter == FilterKind::Underline &&
-                m.kind != PdfMarkupKind::Underline && m.kind != PdfMarkupKind::StrikeOut) continue;
+            if (this->activeFilter == FilterKind::Underline && m.kind != PdfMarkupKind::Underline &&
+                m.kind != PdfMarkupKind::StrikeOut) continue;
             if (this->activeFilter == FilterKind::Note || this->activeFilter == FilterKind::TransNote ||
                 this->activeFilter == FilterKind::Ink) continue;
-            if (this->activeColorRgb.has_value() && rgbOf(m.color) != *this->activeColorRgb) continue;
 
             const char* kLbl = markupKindLabel(m.kind);
-            const std::string hay =
-                    lowerAscii(std::string(kLbl) + " " + m.author + " " + m.quoteText + " " + m.noteText + " " +
-                               std::to_string(i + 1));
+            const std::string hay = lowerAscii(std::string(kLbl) + " " + m.author + " " + m.quoteText + " " +
+                                               m.noteText + " " + std::to_string(u.pageIdx + 1));
             if (!filter.empty() && hay.find(filter) == std::string::npos) continue;
             ++shownItems;
 
             double ax = 24.0, ay = 24.0;
+            XojPdfRectangle pr{0, 0, 0, 0};
             if (!m.quads.empty()) {
+                pr = {m.quads.front().x1, m.quads.front().y1, m.quads.front().x2, m.quads.front().y2};
+                for (const auto& q: m.quads) {
+                    pr.x1 = std::min(pr.x1, std::min(q.x1, q.x2));
+                    pr.y1 = std::min(pr.y1, std::min(q.y1, q.y2));
+                    pr.x2 = std::max(pr.x2, std::max(q.x1, q.x2));
+                    pr.y2 = std::max(pr.y2, std::max(q.y1, q.y2));
+                }
                 ax = (m.quads.front().x1 + m.quads.front().x2) * 0.5;
                 ay = (m.quads.front().y1 + m.quads.front().y2) * 0.5;
             }
 
-            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
             gtk_style_context_add_class(gtk_widget_get_style_context(outerRow), "sidebar-annot-card");
 
             GtkWidget* cardBody = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
             gtk_widget_set_hexpand(cardBody, TRUE);
 
             GtkWidget* hdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-            gtk_box_pack_start(GTK_BOX(hdrRow), makeColorDot(rgbOf(m.color), 12), FALSE, FALSE, 0);
-            std::string badgeTxt = "第 " + std::to_string(i + 1) + " 页 · " + kLbl;
+            gtk_box_pack_start(GTK_BOX(hdrRow), makeColorDot(colRgb, 12), FALSE, FALSE, 0);
+            std::string badgeTxt = "第 " + std::to_string(u.pageIdx + 1) + " 页 · " + kLbl;
             if (!m.author.empty()) {
                 badgeTxt += " · " + m.author;
             }
@@ -608,15 +865,15 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_widget_set_hexpand(jumpBtn, TRUE);
             gtk_style_context_add_class(gtk_widget_get_style_context(jumpBtn), "sidebar-annot-jump");
             gtk_container_add(GTK_CONTAINER(jumpBtn), cardBody);
-            connectJump(jumpBtn, new JumpCtx{this, i, ax, ay, false, false});
+            connectJump(jumpBtn, new JumpCtx{this, u.pageIdx, ax, ay, pr, false, false});
 
-            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
             GtkWidget* btnEdit = gtk_button_new_with_label("✎");
             gtk_button_set_relief(GTK_BUTTON(btnEdit), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btnEdit, FALSE);
             gtk_widget_set_tooltip_text(btnEdit, "定位并编辑标记");
             gtk_style_context_add_class(gtk_widget_get_style_context(btnEdit), "sidebar-annot-del");
-            connectJump(btnEdit, new JumpCtx{this, i, ax, ay, true, false});
+            connectJump(btnEdit, new JumpCtx{this, u.pageIdx, ax, ay, pr, true, false});
 
             GtkWidget* btnDel = gtk_button_new_with_label("×");
             gtk_button_set_relief(GTK_BUTTON(btnDel), GTK_RELIEF_NONE);
@@ -624,64 +881,37 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_widget_set_tooltip_text(btnDel, "删除标记");
             gtk_style_context_add_class(gtk_widget_get_style_context(btnDel), "sidebar-annot-del");
             g_signal_connect_data(
-                    btnDel, "clicked",
-                    G_CALLBACK(+[](GtkButton*, gpointer ptr) {
-                        auto* ctx = static_cast<DeleteMarkupCtx*>(ptr);
-                        Document* d = ctx->self->control->getDocument();
-                        PageRef targetPage;
-                        std::optional<PdfTextMarkup> prev;
-                        d->lock();
-                        if (ctx->pageIdx < d->getPageCount()) {
-                            targetPage = d->getPage(ctx->pageIdx);
-                            if (const auto* existing = targetPage->findTextMarkupById(ctx->id)) {
-                                prev = *existing;
-                            }
-                            targetPage->removeTextMarkup(ctx->id);
-                        }
-                        d->unlock();
-                        if (targetPage && prev) {
-                            ctx->self->control->getUndoRedoHandler()->addUndoAction(
-                                    std::make_unique<TextMarkupUndoAction>(targetPage, prev, std::nullopt, "删除文本标记"));
-                            targetPage->firePageChanged();
-                        }
-                        ctx->self->rebuildList();
-                    }),
-                    new DeleteMarkupCtx{this, i, m.id},
-                    [](gpointer p, GClosure*) { delete static_cast<DeleteMarkupCtx*>(p); }, GConnectFlags(0));
+                    btnDel, "clicked", G_CALLBACK(onDelete), new DeleteCtx{this, u.pageIdx, m.id, false},
+                    [](gpointer p, GClosure*) { delete static_cast<DeleteCtx*>(p); }, GConnectFlags(0));
 
             gtk_box_pack_start(GTK_BOX(actCol), btnEdit, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(actCol), btnDel, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(outerRow), jumpBtn, TRUE, TRUE, 0);
             gtk_box_pack_start(GTK_BOX(outerRow), actCol, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(this->listBox), outerRow, FALSE, FALSE, 0);
-        }
-
-        // 2. Sticky notes & Translation notes
-        for (const auto& sn: notes) {
-            if (sn.pageIdx != i) continue;
-            const auto& note = sn.data;
+        } else {
+            const auto& note = u.note;
             if (this->activeFilter == FilterKind::Highlight || this->activeFilter == FilterKind::Underline ||
                 this->activeFilter == FilterKind::Ink) continue;
             if (this->activeFilter == FilterKind::Note && note.isTranslationNote) continue;
             if (this->activeFilter == FilterKind::TransNote && !note.isTranslationNote) continue;
-            if (this->activeColorRgb.has_value() && rgbOf(note.color) != *this->activeColorRgb) continue;
 
             const char* roleLbl = note.isTranslationNote ? "译注" : "便签";
-            const std::string hay =
-                    lowerAscii(std::string(roleLbl) + " " + note.author + " " + note.quoteText + " " + note.noteText +
-                               " " + std::to_string(i + 1));
+            const std::string hay = lowerAscii(std::string(roleLbl) + " " + note.author + " " + note.quoteText + " " +
+                                               note.noteText + " " + std::to_string(u.pageIdx + 1));
             if (!filter.empty() && hay.find(filter) == std::string::npos) continue;
             ++shownItems;
 
-            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+            const XojPdfRectangle pr{note.x, note.y, note.x + 22.0, note.y + 22.0};
+            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
             gtk_style_context_add_class(gtk_widget_get_style_context(outerRow), "sidebar-annot-card");
 
             GtkWidget* cardBody = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
             gtk_widget_set_hexpand(cardBody, TRUE);
 
             GtkWidget* hdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-            gtk_box_pack_start(GTK_BOX(hdrRow), makeColorDot(rgbOf(note.color), 12), FALSE, FALSE, 0);
-            std::string badgeTxt = "第 " + std::to_string(i + 1) + " 页 · " + roleLbl;
+            gtk_box_pack_start(GTK_BOX(hdrRow), makeColorDot(colRgb, 12), FALSE, FALSE, 0);
+            std::string badgeTxt = "第 " + std::to_string(u.pageIdx + 1) + " 页 · " + roleLbl;
             if (!note.author.empty()) {
                 badgeTxt += " · " + note.author;
             }
@@ -717,15 +947,15 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_widget_set_hexpand(jumpBtn, TRUE);
             gtk_style_context_add_class(gtk_widget_get_style_context(jumpBtn), "sidebar-annot-jump");
             gtk_container_add(GTK_CONTAINER(jumpBtn), cardBody);
-            connectJump(jumpBtn, new JumpCtx{this, i, note.x + 8.0, note.y + 8.0, false, false});
+            connectJump(jumpBtn, new JumpCtx{this, u.pageIdx, note.x + 8.0, note.y + 8.0, pr, false, false});
 
-            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
             GtkWidget* btnEdit = gtk_button_new_with_label("✎");
             gtk_button_set_relief(GTK_BUTTON(btnEdit), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btnEdit, FALSE);
             gtk_widget_set_tooltip_text(btnEdit, "定位并编辑便签");
             gtk_style_context_add_class(gtk_widget_get_style_context(btnEdit), "sidebar-annot-del");
-            connectJump(btnEdit, new JumpCtx{this, i, note.x + 8.0, note.y + 8.0, false, true});
+            connectJump(btnEdit, new JumpCtx{this, u.pageIdx, note.x + 8.0, note.y + 8.0, pr, false, true});
 
             GtkWidget* btnDel = gtk_button_new_with_label("×");
             gtk_button_set_relief(GTK_BUTTON(btnDel), GTK_RELIEF_NONE);
@@ -733,32 +963,8 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_widget_set_tooltip_text(btnDel, "删除便签");
             gtk_style_context_add_class(gtk_widget_get_style_context(btnDel), "sidebar-annot-del");
             g_signal_connect_data(
-                    btnDel, "clicked",
-                    G_CALLBACK(+[](GtkButton*, gpointer ptr) {
-                        auto* ctx = static_cast<DeleteNoteCtx*>(ptr);
-                        Document* d = ctx->self->control->getDocument();
-                        PageRef targetPage;
-                        std::optional<PdfStickyNote> prevNote;
-                        d->lock();
-                        if (ctx->pageIdx < d->getPageCount()) {
-                            targetPage = d->getPage(ctx->pageIdx);
-                            if (const auto* existing = targetPage->findStickyNoteById(ctx->id)) {
-                                prevNote = *existing;
-                            }
-                            targetPage->removeStickyNote(ctx->id);
-                        }
-                        d->unlock();
-                        if (targetPage && prevNote) {
-                            ctx->self->control->getUndoRedoHandler()->addUndoAction(
-                                    std::make_unique<StickyNoteUndoAction>(targetPage, prevNote, std::nullopt, "删除页内便签"));
-                        }
-                        if (ctx->self->control->getWindow() && ctx->self->control->getWindow()->getXournal()) {
-                            gtk_widget_queue_draw(ctx->self->control->getWindow()->getXournal()->getWidget());
-                        }
-                        ctx->self->rebuildList();
-                    }),
-                    new DeleteNoteCtx{this, i, note.id},
-                    [](gpointer p, GClosure*) { delete static_cast<DeleteNoteCtx*>(p); }, GConnectFlags(0));
+                    btnDel, "clicked", G_CALLBACK(onDelete), new DeleteCtx{this, u.pageIdx, note.id, true},
+                    [](gpointer p, GClosure*) { delete static_cast<DeleteCtx*>(p); }, GConnectFlags(0));
 
             gtk_box_pack_start(GTK_BOX(actCol), btnEdit, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(actCol), btnDel, FALSE, FALSE, 0);
@@ -766,30 +972,30 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_box_pack_start(GTK_BOX(outerRow), actCol, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(this->listBox), outerRow, FALSE, FALSE, 0);
         }
+    }
 
-        // 3. Summary row for pages with freehand strokes / highlighter ink
-        for (const auto& ik: inks) {
-            if (ik.pageIdx != i) continue;
-            if (this->activeFilter != FilterKind::All && this->activeFilter != FilterKind::Ink) continue;
-            if (this->activeColorRgb.has_value()) continue;
+    // Freehand ink summary rows
+    for (const auto& ik: inks) {
+        if (!this->authorFilter.empty()) continue;
+        if (this->activeFilter != FilterKind::All && this->activeFilter != FilterKind::Ink) continue;
+        if (this->activeColorRgb.has_value()) continue;
 
-            std::string summary = "第 " + std::to_string(i + 1) + " 页 · ";
-            if (ik.hlCount > 0) summary += std::to_string(ik.hlCount) + " 处手绘荧光 ";
-            if (ik.inkCount > 0) summary += std::to_string(ik.inkCount) + " 笔手写";
-            if (!filter.empty() && lowerAscii(summary).find(filter) == std::string::npos) continue;
-            ++shownItems;
+        std::string summary = "第 " + std::to_string(ik.pageIdx + 1) + " 页 · ";
+        if (ik.hlCount > 0) summary += std::to_string(ik.hlCount) + " 处手绘荧光 ";
+        if (ik.inkCount > 0) summary += std::to_string(ik.inkCount) + " 笔手写";
+        if (!filter.empty() && lowerAscii(summary).find(filter) == std::string::npos) continue;
+        ++shownItems;
 
-            GtkWidget* btn = gtk_button_new_with_label(summary.c_str());
-            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
-            gtk_widget_set_can_focus(btn, FALSE);
-            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "sidebar-annot-summary");
-            GtkWidget* child = gtk_bin_get_child(GTK_BIN(btn));
-            if (GTK_IS_LABEL(child)) {
-                gtk_label_set_xalign(GTK_LABEL(child), 0.0f);
-            }
-            connectJump(btn, new JumpCtx{this, i, 0.0, 0.0, false, false});
-            gtk_box_pack_start(GTK_BOX(this->listBox), btn, FALSE, FALSE, 0);
+        GtkWidget* btn = gtk_button_new_with_label(summary.c_str());
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "sidebar-annot-summary");
+        GtkWidget* child = gtk_bin_get_child(GTK_BIN(btn));
+        if (GTK_IS_LABEL(child)) {
+            gtk_label_set_xalign(GTK_LABEL(child), 0.0f);
         }
+        connectJump(btn, new JumpCtx{this, ik.pageIdx, 0.0, 0.0, {0, 0, 0, 0}, false, false});
+        gtk_box_pack_start(GTK_BOX(this->listBox), btn, FALSE, FALSE, 0);
     }
 
     if (shownItems == 0) {

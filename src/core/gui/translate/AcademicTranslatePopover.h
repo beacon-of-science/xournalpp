@@ -50,7 +50,7 @@ private:
     void updateProviderFieldVisibility();
     void updatePrivacyBar();
     void saveConfigFieldsToSettings();
-    void executeCurrentTranslation();
+    void executeCurrentTranslation(bool bypassCache = false);
     void setResultText(const std::string& text);
     void appendResultDelta(const std::string& delta);
     void setStatusBadge(const std::string& text, bool isError = false, bool isOk = false);
@@ -70,6 +70,9 @@ private:
 
     GtkWidget* card = nullptr;
     GtkWidget* providerCombo = nullptr;
+    GtkWidget* domainCombo = nullptr;
+    GtkWidget* chkQuickAutoTranslate = nullptr;
+    GtkWidget* btnRetranslate = nullptr;
     GtkWidget* privacyBadgeLabel = nullptr;
     GtkWidget* chkIncludeContext = nullptr;
     GtkWidget* statusLabel = nullptr;

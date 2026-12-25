@@ -166,27 +166,6 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
                 next = TOOL_ERASER;
             }
             control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
-            if (MainWindow* win = control->getWindow()) {
-                ToolHandler* th = control->getToolHandler();
-                if (next == TOOL_ERASER) {
-                    const EraserType et = th->getEraserType();
-                    const char* lbl = (et == ERASER_TYPE_DELETE_STROKE) ? "橡皮 · 删除整笔" :
-                                      (et == ERASER_TYPE_WHITEOUT)      ? "橡皮 · 留白遮盖" :
-                                                                          "橡皮 · 局部擦除";
-                    win->showQuickToolToast(lbl, Color(0xFF94A3B8U), true);
-                } else if (next == TOOL_HIGHLIGHTER) {
-                    win->showQuickToolToast("荧光笔", th->getColor(), false);
-                } else {
-                    const auto& dashes = th->getLineStyle().getDashes();
-                    const char* lbl = "钢笔 · 实线";
-                    if (dashes.size() == 2) {
-                        lbl = (dashes[0] <= 1.2) ? "钢笔 · 点线" : "钢笔 · 横虚线";
-                    } else if (dashes.size() >= 4) {
-                        lbl = "钢笔 · 点划线";
-                    }
-                    win->showQuickToolToast(lbl, th->getColor(), false);
-                }
-            }
             return true;
         }
     }
@@ -395,13 +374,13 @@ void XournalView::onSettingsChanged() {
 void XournalView::requestFocus() { gtk_widget_grab_focus(this->widget.get()); }
 
 auto XournalView::searchTextOnPage(const std::string& text, size_t pageNumber, size_t index, size_t* occurrences,
-                                   XojPdfRectangle* matchRect) -> bool {
+                                   XojPdfRectangle* matchRect, bool caseSensitive) -> bool {
     if (pageNumber == npos || pageNumber >= this->viewPages.size()) {
         return false;
     }
     auto& v = this->viewPages[pageNumber];
 
-    return v->searchTextOnPage(text, index, occurrences, matchRect);
+    return v->searchTextOnPage(text, index, occurrences, matchRect, caseSensitive);
 }
 
 void XournalView::forceUpdatePagenumbers() {

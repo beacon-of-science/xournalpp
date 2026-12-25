@@ -41,6 +41,7 @@ class ToolMenuHandler;
 class ToolbarData;
 class ToolbarModel;
 class XournalView;
+class XojPdfRectangle;
 class PdfFloatingToolbox;
 class FloatingToolbox;
 class FloatingHud;
@@ -107,6 +108,7 @@ public:
     void toggleReaderMode();
     bool isReaderMode() const { return readerMode; }
     void showJumpBackChip(size_t fromPageIdx);
+    void flashTargetRect(size_t pageIdx, const XojPdfRectangle& pdfRect);
     void refreshAnnotationsSidebar();
     bool isSpacePanHeld() const { return spacePanHeld; }
 
@@ -413,7 +415,21 @@ private:
     void initFavoritePenCluster();
     void applyFavoritePenSlot(size_t idx);
     void saveCurrentToFavoritePenSlot(size_t idx);
+    void swapFavoritePenSlots(size_t a, size_t b);
+    void openFavoritePenEditor(size_t idx, GtkWidget* anchorWidget);
     void syncFavoritePenSelection();
+    void initTargetPulseOverlay(GtkOverlay* overlay);
+    guint favLongPressTimerId = 0;
+    size_t favLongPressSlot = 0;
+    bool favLongPressTriggered = false;
+    GtkWidget* targetPulseArea = nullptr;
+    size_t targetPulsePageIdx = 0;
+    double targetPulseX1 = 0.0;
+    double targetPulseY1 = 0.0;
+    double targetPulseX2 = 0.0;
+    double targetPulseY2 = 0.0;
+    gint64 targetPulseStartUs = 0;
+    guint targetPulseTickId = 0;
     GtkWidget* btnModeWrite = nullptr;
     GtkWidget* btnModeRead = nullptr;
     GtkWidget* btnHeaderTranslate = nullptr;

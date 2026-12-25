@@ -5,6 +5,7 @@
 #include <string>
 
 #include "control/Control.h"
+#include "control/NavigationHistory.h"
 #include "control/ScrollHandler.h"
 #include "control/settings/Settings.h"
 #include "control/zoom/ZoomControl.h"
@@ -280,6 +281,51 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
+    // Inline "← 返回第 X 页" merged directly inside the navigation HUD
+    this->jumpBackBtn = gtk_button_new_with_label("← 返回");
+    gtk_button_set_relief(GTK_BUTTON(this->jumpBackBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->jumpBackBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->jumpBackBtn, "返回跳转前的位置 (Alt+←)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->jumpBackBtn), "hud-jump-back-btn");
+    g_signal_connect(this->jumpBackBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         const size_t fallbackPage = self->jumpBackTargetPage;
+                         self->hideJumpBack();
+                         if (self->control && self->control->getNavigationHistory() &&
+                             self->control->getNavigationHistory()->canNavigate(-1)) {
+                             self->control->getNavigationHistory()->navigate(-1);
+                         } else if (self->control && self->control->getScrollHandler()) {
+                             self->control->getScrollHandler()->scrollToPage(fallbackPage);
+                         }
+                         self->notifyActivity();
+                     }),
+                     this);
+    this->jumpBackSep = makeHudSeparator();
+    gtk_widget_set_no_show_all(this->jumpBackBtn, TRUE);
+    gtk_widget_set_no_show_all(this->jumpBackSep, TRUE);
+    gtk_widget_hide(this->jumpBackBtn);
+    gtk_widget_hide(this->jumpBackSep);
+
+    // Compact "适宽" toggle beside zoom controls
+    this->fitWidthBtn = gtk_toggle_button_new_with_label("适宽");
+    gtk_button_set_relief(GTK_BUTTON(this->fitWidthBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->fitWidthBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->fitWidthBtn, "自动适合页面宽度（关闭时保持手动缩放比例）");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->fitWidthBtn), "hud-fit-btn");
+    g_signal_connect(this->fitWidthBtn, "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* tb, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         if (self->syncingFitWidth || !self->control || !self->control->getZoomControl()) {
+                             return;
+                         }
+                         self->control->getZoomControl()->setZoomFitMode(gtk_toggle_button_get_active(tb) != FALSE);
+                         self->notifyActivity();
+                     }),
+                     this);
+
+    gtk_box_pack_start(GTK_BOX(box), this->jumpBackBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), this->jumpBackSep, FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), btnPrev, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), this->pageStack, FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), btnNext, FALSE, FALSE, 0);
@@ -287,6 +333,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomMenu, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomIn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), this->fitWidthBtn, FALSE, FALSE, 2);
 
     this->container = eventBox;
     gtk_widget_set_halign(this->container, GTK_ALIGN_END);
@@ -578,6 +625,10 @@ void FloatingHud::refreshZoomPopoverState() {
 FloatingHud::~FloatingHud() {
     stopFade();
     stopAutoHideTimer();
+    if (this->jumpBackTimerId != 0) {
+        g_source_remove(this->jumpBackTimerId);
+        this->jumpBackTimerId = 0;
+    }
     if (this->zoomPopover) {
         gtk_widget_destroy(this->zoomPopover);
         this->zoomPopover = nullptr;
@@ -672,13 +723,57 @@ void FloatingHud::setModeIsDock(bool isDock) {
     }
 }
 
+void FloatingHud::showJumpBack(size_t fromPageIdx) {
+    this->jumpBackTargetPage = fromPageIdx;
+    if (this->jumpBackBtn) {
+        std::string lbl = "← 返回第 " + std::to_string(fromPageIdx + 1) + " 页";
+        gtk_button_set_label(GTK_BUTTON(this->jumpBackBtn), lbl.c_str());
+        gtk_widget_show(this->jumpBackBtn);
+    }
+    if (this->jumpBackSep) {
+        gtk_widget_show(this->jumpBackSep);
+    }
+    if (this->jumpBackTimerId != 0) {
+        g_source_remove(this->jumpBackTimerId);
+    }
+    this->jumpBackTimerId = g_timeout_add(
+            8000,
+            +[](gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<FloatingHud*>(selfPtr);
+                self->jumpBackTimerId = 0;
+                self->hideJumpBack();
+                return G_SOURCE_REMOVE;
+            },
+            this);
+    notifyActivity();
+}
+
+void FloatingHud::hideJumpBack() {
+    if (this->jumpBackTimerId != 0) {
+        g_source_remove(this->jumpBackTimerId);
+        this->jumpBackTimerId = 0;
+    }
+    if (this->jumpBackBtn) {
+        gtk_widget_hide(this->jumpBackBtn);
+    }
+    if (this->jumpBackSep) {
+        gtk_widget_hide(this->jumpBackSep);
+    }
+}
+
 void FloatingHud::updateZoomLabel() {
     if (!this->zoomLabel || !this->control || !this->control->getZoomControl()) {
         return;
     }
-    const int percent = static_cast<int>(std::lround(this->control->getZoomControl()->getZoomReal() * 100.0));
+    ZoomControl* zc = this->control->getZoomControl();
+    const int percent = static_cast<int>(std::lround(zc->getZoomReal() * 100.0));
     std::string txt = std::to_string(percent) + "%";
     gtk_label_set_text(GTK_LABEL(this->zoomLabel), txt.c_str());
+    if (this->fitWidthBtn) {
+        this->syncingFitWidth = true;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->fitWidthBtn), zc->isZoomFitMode());
+        this->syncingFitWidth = false;
+    }
 }
 
 void FloatingHud::zoomChanged() {
@@ -696,6 +791,10 @@ void FloatingHud::setSuppressed(bool sup) {
     }
     if (this->suppressed) {
         stopAutoHideTimer();
+    if (this->jumpBackTimerId != 0) {
+        g_source_remove(this->jumpBackTimerId);
+        this->jumpBackTimerId = 0;
+    }
         stopFade();
         if (this->zoomPopover) {
             gtk_popover_popdown(GTK_POPOVER(this->zoomPopover));
@@ -725,6 +824,10 @@ void FloatingHud::notifyPenDown() {
         return;
     }
     stopAutoHideTimer();
+    if (this->jumpBackTimerId != 0) {
+        g_source_remove(this->jumpBackTimerId);
+        this->jumpBackTimerId = 0;
+    }
     gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
     fadeTo(0.0, isReduceMotionEnabled() ? 0 : PEN_DOWN_FADE_OUT_MS);
 }
@@ -745,6 +848,10 @@ void FloatingHud::stopAutoHideTimer() {
 
 void FloatingHud::scheduleAutoHide() {
     stopAutoHideTimer();
+    if (this->jumpBackTimerId != 0) {
+        g_source_remove(this->jumpBackTimerId);
+        this->jumpBackTimerId = 0;
+    }
     if (this->pointerInside || this->popoverOpen) {
         return;
     }

@@ -31,7 +31,8 @@ public:
     SearchControl(const PageRef& page, XojPdfPageSPtr pdf);
     virtual ~SearchControl();
 
-    bool search(const std::string& text, size_t index, size_t* occurrences, XojPdfRectangle* UpperMostMatch);
+    bool search(const std::string& text, size_t index, size_t* occurrences, XojPdfRectangle* UpperMostMatch,
+                bool caseSensitive = false);
 
     const std::vector<XojPdfRectangle>& getResults() const { return results; }
 
@@ -45,6 +46,7 @@ private:
     PageRef page;
     XojPdfPageSPtr pdf;
     std::string currentText;
+    bool currentCaseSensitive = false;
     XojPdfRectangle* highlightRect = nullptr;
 
     std::vector<XojPdfRectangle> results;

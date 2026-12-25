@@ -180,7 +180,7 @@ void Text::readSerialized(ObjectInputStream& in) {
     in.endObject();
 }
 
-auto Text::findText(const std::string& search) const -> std::vector<XojPdfRectangle> {
+auto Text::findText(const std::string& search, bool caseSensitive) const -> std::vector<XojPdfRectangle> {
     size_t patternLength = search.length();
     if (patternLength == 0) {
         return {};
@@ -189,9 +189,8 @@ auto Text::findText(const std::string& search) const -> std::vector<XojPdfRectan
     auto layout = this->createPangoLayout();
     pango_layout_set_text(layout.get(), this->text.c_str(), static_cast<int>(this->text.length()));
 
-
-    std::string text = StringUtils::toLowerCase(this->text);
-    std::string pattern = StringUtils::toLowerCase(search);
+    std::string text = caseSensitive ? this->text : StringUtils::toLowerCase(this->text);
+    std::string pattern = caseSensitive ? search : StringUtils::toLowerCase(search);
 
     const auto& origin = this->getOrigin();
 

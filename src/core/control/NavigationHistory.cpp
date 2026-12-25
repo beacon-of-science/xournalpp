@@ -10,6 +10,7 @@
 #include "control/zoom/ZoomControl.h"
 #include "enums/Action.enum.h"
 #include "gui/MainWindow.h"
+#include "gui/FloatingHud.h"
 #include "gui/XournalView.h"
 #include "model/Document.h"
 #include "util/Rectangle.h"
@@ -213,6 +214,11 @@ void NavigationHistory::navigate(int dir) {
 
     if (!scrollToState(history[historyIdx])) {
         prune();
+    }
+    if (MainWindow* win = control->getWindow()) {
+        if (FloatingHud* hud = win->getFloatingHud()) {
+            hud->hideJumpBack();
+        }
     }
 
     updateActions();

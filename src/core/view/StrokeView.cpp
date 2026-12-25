@@ -48,7 +48,12 @@ void StrokeView::draw(const Context& ctx) const {
     const bool highlighter = s->getToolType() == StrokeTool::HIGHLIGHTER;
     const bool filledHighlighter = highlighter && s->getFill() != -1;
     const bool drawTranslucent = ctx.fadeOutNonAudio && s->getAudioFilename().empty();
-    const bool useMask = (!ctx.noColor && filledHighlighter) || drawTranslucent;
+    cairo_matrix_t curMat;
+    cairo_get_matrix(ctx.cr, &curMat);
+    const bool axisAligned = (std::abs(curMat.xy) < 1e-6 && std::abs(curMat.yx) < 1e-6);
+    const bool useMask =
+            (!ctx.noColor && axisAligned && ((highlighter && s->getErasable() == nullptr) || filledHighlighter)) ||
+            drawTranslucent;
 
     if (ctx.showCurrentEdition && filledHighlighter && s->getErasable() != nullptr) {
         // Currently being erased filled highlighter strokes need a special treatment

@@ -167,6 +167,9 @@ void Settings::loadDefault() {
     this->eraserHighlighterOnly = false;
     this->eraserAutoSwitchBack = false;
     this->lockReaderStylusWake = false;
+    this->highlighterFlatCap = true;
+    this->pdfTextMarkupColor = 0xFFFFDC33U;
+    this->pdfToolboxHighlightFirst = true;
     resetFavoritePenDefaults();
 
     this->defaultSaveName = xoj::util::utf8(_("%F-Note-%H-%M")).str();
@@ -526,6 +529,10 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->mousePanStylusWrite = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateProvider")) == 0) {
         this->translateConfig.provider = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateDomainGlossary")) == 0) {
+        this->translateConfig.domainGlossary = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateEnableLocalCache")) == 0) {
+        this->translateConfig.enableLocalCache = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateTargetLang")) == 0) {
         this->translateConfig.targetLang = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateAutoOnSelect")) == 0) {
@@ -540,6 +547,13 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->eraserAutoSwitchBack = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("lockReaderStylusWake")) == 0) {
         this->lockReaderStylusWake = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlighterFlatCap")) == 0) {
+        this->highlighterFlatCap = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("pdfTextMarkupColor")) == 0) {
+        this->pdfTextMarkupColor =
+                static_cast<uint32_t>(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10));
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("pdfToolboxHighlightFirst")) == 0) {
+        this->pdfToolboxHighlightFirst = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (g_str_has_prefix(reinterpret_cast<const char*>(name), "favoritePen")) {
         const char* s = reinterpret_cast<const char*>(name) + 11;  // "favoritePen"
         if (s[0] >= '0' && s[0] < '0' + static_cast<int>(FAVORITE_PEN_COUNT)) {
@@ -553,6 +567,8 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
                 this->favoritePens[idx].color = static_cast<uint32_t>(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10));
             } else if (std::strcmp(field, "Size") == 0) {
                 this->favoritePens[idx].size = static_cast<int>(g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10));
+            } else if (std::strcmp(field, "Opacity") == 0) {
+                this->favoritePens[idx].opacity = static_cast<int>(g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10));
             } else if (std::strcmp(field, "LineStyle") == 0) {
                 this->favoritePens[idx].lineStyle = reinterpret_cast<const char*>(value);
             } else if (std::strcmp(field, "DrawType") == 0) {
@@ -953,6 +969,11 @@ auto Settings::load() -> bool {
 
     xmlFreeDoc(doc);
 
+    // Zero-friction upgrade: users who never configured a DeepSeek API key default to smart_free
+    if (this->translateConfig.provider == "deepseek" && this->translateConfig.llmApiKeyEnc.empty()) {
+        this->translateConfig.provider = "smart_free";
+    }
+
     loadButtonConfig();
     loadDeviceClasses();
 
@@ -1255,6 +1276,8 @@ void Settings::save() {
     SAVE_BOOL_PROP(mousePanStylusWrite);
 
     saveProperty("translateProvider", this->translateConfig.provider.c_str(), root);
+    saveProperty("translateDomainGlossary", this->translateConfig.domainGlossary.c_str(), root);
+    saveProperty("translateEnableLocalCache", this->translateConfig.enableLocalCache ? "true" : "false", root);
     saveProperty("translateTargetLang", this->translateConfig.targetLang.c_str(), root);
     saveProperty("translateAutoOnSelect", this->translateConfig.autoTranslateOnSelect ? "true" : "false", root);
     saveProperty("translateIncludePaperContext", this->translateConfig.includePaperContext ? "true" : "false", root);
@@ -1262,12 +1285,16 @@ void Settings::save() {
     SAVE_BOOL_PROP(eraserHighlighterOnly);
     SAVE_BOOL_PROP(eraserAutoSwitchBack);
     SAVE_BOOL_PROP(lockReaderStylusWake);
+    SAVE_BOOL_PROP(highlighterFlatCap);
+    saveProperty("pdfTextMarkupColor", std::to_string(this->pdfTextMarkupColor).c_str(), root);
+    SAVE_BOOL_PROP(pdfToolboxHighlightFirst);
     for (size_t i = 0; i < FAVORITE_PEN_COUNT; ++i) {
         const std::string p = "favoritePen" + std::to_string(i);
         saveProperty((p + "Label").c_str(), this->favoritePens[i].label.c_str(), root);
         saveProperty((p + "Tool").c_str(), std::to_string(this->favoritePens[i].toolType).c_str(), root);
         saveProperty((p + "Color").c_str(), std::to_string(this->favoritePens[i].color).c_str(), root);
         saveProperty((p + "Size").c_str(), std::to_string(this->favoritePens[i].size).c_str(), root);
+        saveProperty((p + "Opacity").c_str(), std::to_string(this->favoritePens[i].opacity).c_str(), root);
         saveProperty((p + "LineStyle").c_str(), this->favoritePens[i].lineStyle.c_str(), root);
         saveProperty((p + "DrawType").c_str(), std::to_string(this->favoritePens[i].drawingType).c_str(), root);
     }
@@ -2228,13 +2255,13 @@ void Settings::setTranslateConfig(const TranslateConfig& cfg) {
 
 void Settings::resetFavoritePenDefaults() {
     this->favoritePens[0] = {"墨黑细笔", static_cast<int>(TOOL_PEN), 0xFF222F40U, static_cast<int>(TOOL_SIZE_FINE),
-                             "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+                             100, "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
     this->favoritePens[1] = {"靛蓝中笔", static_cast<int>(TOOL_PEN), 0xFF295FCFU, static_cast<int>(TOOL_SIZE_MEDIUM),
-                             "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+                             100, "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
     this->favoritePens[2] = {"朱红中笔", static_cast<int>(TOOL_PEN), 0xFFD64942U, static_cast<int>(TOOL_SIZE_MEDIUM),
-                             "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+                             100, "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
     this->favoritePens[3] = {"柠檬黄荧光", static_cast<int>(TOOL_HIGHLIGHTER), 0xFFFFDC33U,
-                             static_cast<int>(TOOL_SIZE_THICK), "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+                             static_cast<int>(TOOL_SIZE_MEDIUM), 40, "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
 }
 
 const Settings::FavoritePenPreset& Settings::getFavoritePen(size_t index) const {
@@ -2274,6 +2301,27 @@ bool Settings::isLockReaderStylusWake() const { return this->lockReaderStylusWak
 void Settings::setLockReaderStylusWake(bool locked) {
     if (this->lockReaderStylusWake == locked) return;
     this->lockReaderStylusWake = locked;
+    save();
+}
+
+bool Settings::isHighlighterFlatCap() const { return this->highlighterFlatCap; }
+void Settings::setHighlighterFlatCap(bool flatCap) {
+    if (this->highlighterFlatCap == flatCap) return;
+    this->highlighterFlatCap = flatCap;
+    save();
+}
+
+uint32_t Settings::getPdfTextMarkupColor() const { return this->pdfTextMarkupColor; }
+void Settings::setPdfTextMarkupColor(uint32_t colorArgb) {
+    if (this->pdfTextMarkupColor == colorArgb) return;
+    this->pdfTextMarkupColor = colorArgb;
+    save();
+}
+
+bool Settings::isPdfToolboxHighlightFirst() const { return this->pdfToolboxHighlightFirst; }
+void Settings::setPdfToolboxHighlightFirst(bool highlightFirst) {
+    if (this->pdfToolboxHighlightFirst == highlightFirst) return;
+    this->pdfToolboxHighlightFirst = highlightFirst;
     save();
 }
 

@@ -16,24 +16,29 @@ SearchControl::SearchControl(const PageRef& page, XojPdfPageSPtr pdf):
 
 SearchControl::~SearchControl() = default;
 
-auto SearchControl::search(const std::string& text, size_t index, size_t* occurrences, XojPdfRectangle* matchRect)
-        -> bool {
+auto SearchControl::search(const std::string& text, size_t index, size_t* occurrences, XojPdfRectangle* matchRect,
+                           bool caseSensitive) -> bool {
     this->highlightRect = nullptr;
     if (text.empty()) {
-        if (!this->results.empty()) {
+        if (!this->results.empty() || !this->currentText.empty()) {
             this->results.clear();
             this->currentText.clear();
+            this->currentCaseSensitive = false;
             this->viewPool->dispatch(xoj::view::SearchResultView::SEARCH_CHANGED_NOTIFICATION);
+        }
+        if (occurrences) {
+            *occurrences = 0;
         }
         return true;
     }
 
-    if (text != this->currentText) {
+    if (text != this->currentText || caseSensitive != this->currentCaseSensitive) {
         this->results.clear();
         this->currentText = text;
+        this->currentCaseSensitive = caseSensitive;
 
         if (this->pdf) {
-            this->results = this->pdf->findText(text);
+            this->results = this->pdf->findTextCase(text, caseSensitive);
         }
 
         for (Layer* l: this->page->getLayers()) {
@@ -45,7 +50,7 @@ auto SearchControl::search(const std::string& text, size_t index, size_t* occurr
                 if (e->getType() == ELEMENT_TEXT) {
                     const Text* t = dynamic_cast<const Text*>(e);
 
-                    std::vector<XojPdfRectangle> textResult = t->findText(text);
+                    std::vector<XojPdfRectangle> textResult = t->findText(text, caseSensitive);
                     this->results.insert(this->results.end(), textResult.begin(), textResult.end());
                 }
             }
@@ -57,14 +62,14 @@ auto SearchControl::search(const std::string& text, size_t index, size_t* occurr
         *occurrences = this->results.size();
     }
     bool found;
-    if (index - 1 >= this->results.size()) {
+    if (index == 0 || index - 1 >= this->results.size()) {
         if (matchRect) {
             *matchRect = XojPdfRectangle(0, 0, 0, 0);
         }
         found = false;
     } else {
+        this->highlightRect = &this->results[index - 1];
         if (matchRect) {
-            this->highlightRect = &this->results[index - 1];
             *matchRect = *this->highlightRect;
         }
         found = true;

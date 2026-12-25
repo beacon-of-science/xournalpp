@@ -430,8 +430,10 @@ public:
     void setMousePanStylusWrite(bool enable);
 
     struct TranslateConfig {
-        std::string provider = "deepseek";  // deepseek|qwen|siliconflow|baidu|youdao|ollama|custom_openai
+        std::string provider = "smart_free";  // smart_free|edge_free|offline_local|deepseek|qwen|siliconflow|baidu|youdao|ollama|custom_openai
         std::string targetLang = "简体中文";
+        std::string domainGlossary = "eeg_bci";  // eeg_bci|cs_ai|math_phys|general|off
+        bool enableLocalCache = true;
         bool autoTranslateOnSelect = false;
         bool includePaperContext = true;
         std::string customApiBase = "https://api.deepseek.com/chat/completions";
@@ -452,6 +454,7 @@ public:
         int toolType = 1;
         uint32_t color = 0xFF222F40U;
         int size = 1;
+        int opacity = 100;  // 100 for pen, 20..70 for highlighter
         std::string lineStyle = "plain";
         int drawingType = 0;
     };
@@ -472,6 +475,15 @@ public:
 
     bool isLockReaderStylusWake() const;
     void setLockReaderStylusWake(bool locked);
+
+    bool isHighlighterFlatCap() const;
+    void setHighlighterFlatCap(bool flatCap);
+
+    uint32_t getPdfTextMarkupColor() const;
+    void setPdfTextMarkupColor(uint32_t colorArgb);
+
+    bool isPdfToolboxHighlightFirst() const;
+    void setPdfToolboxHighlightFirst(bool highlightFirst);
 
     unsigned int getPreloadPagesBefore() const;
     void setPreloadPagesBefore(unsigned int n);
@@ -1282,4 +1294,7 @@ private:
     bool eraserHighlighterOnly = false;
     bool eraserAutoSwitchBack = false;
     bool lockReaderStylusWake = false;
+    bool highlighterFlatCap = true;
+    uint32_t pdfTextMarkupColor = 0xFFFFDC33U;
+    bool pdfToolboxHighlightFirst = true;
 };

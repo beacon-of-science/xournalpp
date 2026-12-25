@@ -90,6 +90,8 @@ private:
 
     void createStrokes(PdfMarkerStyle position, PdfMarkerStyle width, int markerOpacity);
     void createTextMarkup(PdfMarkupKind kind);
+    void applyPillOrder();
+    void refreshHighlightColorDot();
 
 private:
     GtkWidget* floatingToolbox;
@@ -106,5 +108,13 @@ private:
         int y;
     } position;
 
+    GtkWidget* pillBox = nullptr;
+    GtkWidget* pillSep = nullptr;
     GtkWidget* btnTranslate = nullptr;
+    GtkWidget* btnCopy = nullptr;
+    GtkWidget* btnHl = nullptr;
+    GtkWidget* btnUl = nullptr;
+    GtkWidget* btnSt = nullptr;
+    GtkWidget* btnChg = nullptr;
+    GtkWidget* hlColorDot = nullptr;
 };

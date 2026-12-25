@@ -251,6 +251,7 @@ struct ExtractedInkAnnot {
     Color color{0xff000000U};
     double alpha = 1.0;
     double lineWidth = 1.41;
+    int lineCap = 1;  // PDF cap: 0=BUTT, 1=ROUND, 2=SQUARE
     std::vector<std::vector<std::pair<double, double>>> pdfSubpaths;
 };
 
@@ -806,6 +807,25 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                     if (item.hasKey(KEY_ANNOT_PTS) && item.getKey(KEY_ANNOT_PTS).isInteger()) {
                         ext.recordedPts = static_cast<size_t>(std::max<long long>(0, item.getKey(KEY_ANNOT_PTS).getIntValue()));
                     }
+                    if (item.hasKey("/AP") && item.getKey("/AP").isDictionary()) {
+                        QPDFObjectHandle ap = item.getKey("/AP");
+                        if (ap.hasKey("/N") && ap.getKey("/N").isStream()) {
+                            try {
+                                auto buf = ap.getKey("/N").getStreamData();
+                                if (buf && buf->getSize() > 0 && buf->getSize() <= 65536) {
+                                    std::string streamStr(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+                                    if (streamStr.find("0 J") != std::string::npos) {
+                                        ext.lineCap = 0;
+                                    } else if (streamStr.find("2 J") != std::string::npos) {
+                                        ext.lineCap = 2;
+                                    } else if (streamStr.find("1 J") != std::string::npos) {
+                                        ext.lineCap = 1;
+                                    }
+                                }
+                            } catch (...) {
+                            }
+                        }
+                    }
                     snap.annots.push_back(std::move(ext));
                     outHasAnyInk = true;
                     modified = true;
@@ -913,7 +933,13 @@ std::unique_ptr<Stroke> createStrokeFromExternalInk(const ExtractedInkAnnot& ext
     const double wScale = std::max(0.01, tf.widthScale());
     s->setWidth(std::max(0.3, ext.lineWidth / wScale));
     s->setToolType(isHl ? StrokeTool::HIGHLIGHTER : StrokeTool::PEN);
-    s->setStrokeCapStyle(StrokeCapStyle::ROUND);
+    if (ext.lineCap == 0) {
+        s->setStrokeCapStyle(StrokeCapStyle::BUTT);
+    } else if (ext.lineCap == 2) {
+        s->setStrokeCapStyle(StrokeCapStyle::SQUARE);
+    } else {
+        s->setStrokeCapStyle(StrokeCapStyle::ROUND);
+    }
     s->setPointVector(convertPdfSubpathToPoints(subpath, tf));
     return s;
 }
@@ -1944,6 +1970,12 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                                 if (!key.empty()) {
                                     origAnnotMap[key] = item;
                                 }
+                                if (item.isDictionary() && item.hasKey("/NM") && item.getKey("/NM").isString()) {
+                                    const std::string nm = item.getKey("/NM").getUTF8Value();
+                                    if (!nm.empty()) {
+                                        origAnnotMap["nm:" + nm] = item;
+                                    }
+                                }
                             }
                         }
                     }
@@ -2009,9 +2041,15 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
 
                 // Emit native PDF text markups (/Highlight, /Underline, /StrikeOut)
                 for (const auto& mk: p->getTextMarkups()) {
-                    auto itOrig = (hasOrigPdf && mk.fromExternalPdf && !mk.origPdfKey.empty())
-                                          ? origAnnotMap.find(mk.origPdfKey)
-                                          : origAnnotMap.end();
+                    auto itOrig = origAnnotMap.end();
+                    if (hasOrigPdf && (mk.fromExternalPdf || !mk.origPdfKey.empty())) {
+                        if (!mk.origPdfKey.empty()) {
+                            itOrig = origAnnotMap.find(mk.origPdfKey);
+                        }
+                        if (itOrig == origAnnotMap.end() && !mk.id.empty()) {
+                            itOrig = origAnnotMap.find("nm:" + mk.id);
+                        }
+                    }
                     if (itOrig != origAnnotMap.end()) {
                         QPDFObjectHandle copied =
                                 copyExternalAnnotCleanly(background, pageDict, itOrig->second, annotsList);
@@ -2063,9 +2101,15 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
 
                 // Emit sticky & translation notes (/Subtype /Text) preserving untouched external dicts verbatim
                 for (const auto& note: p->getStickyNotes()) {
-                    auto itOrig = (hasOrigPdf && note.fromExternalPdf && !note.origPdfKey.empty())
-                                          ? origAnnotMap.find(note.origPdfKey)
-                                          : origAnnotMap.end();
+                    auto itOrig = origAnnotMap.end();
+                    if (hasOrigPdf && (note.fromExternalPdf || !note.origPdfKey.empty())) {
+                        if (!note.origPdfKey.empty()) {
+                            itOrig = origAnnotMap.find(note.origPdfKey);
+                        }
+                        if (itOrig == origAnnotMap.end() && !note.id.empty()) {
+                            itOrig = origAnnotMap.find("nm:" + note.id);
+                        }
+                    }
                     if (itOrig != origAnnotMap.end()) {
                         QPDFObjectHandle copied =
                                 copyExternalAnnotCleanly(background, pageDict, itOrig->second, annotsList);
@@ -2141,6 +2185,23 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
         doc->lock();
         saver.updateDocumentInfo(doc);
         doc->setOriginalPdfData(outputBytes);
+        for (size_t pi = 0; pi < doc->getPageCount(); ++pi) {
+            PageRef pg = doc->getPage(pi);
+            for (auto& mk: pg->getTextMarkupsMutable()) {
+                if (!mk.id.empty()) {
+                    mk.fromExternalPdf = true;
+                    mk.dirty = false;
+                    mk.origPdfKey = "nm:" + mk.id;
+                }
+            }
+            for (auto& nt: pg->getStickyNotesMutable()) {
+                if (!nt.id.empty()) {
+                    nt.fromExternalPdf = true;
+                    nt.dirty = false;
+                    nt.origPdfKey = "nm:" + nt.id;
+                }
+            }
+        }
         doc->setFilepath(targetPdfPath);
         doc->setCreateBackupOnSave(false);
         doc->unlock();

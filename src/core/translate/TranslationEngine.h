@@ -35,9 +35,11 @@ struct TranslationRequest {
     SelectionGranularity granularity = SelectionGranularity::SentenceOrParagraph;
     DocumentContextSnapshot context;
     std::string visionPngBase64;  // Optional PNG bytes (base64) for Alt+drag formula/figure capture
+    bool bypassCache = false;
 };
 
 struct TranslationCallbackBundle {
+    std::function<void(const std::string& sourceBadge)> onSourceInfo;
     std::function<void(const std::string& delta)> onDelta;
     std::function<void(const std::string& fullText, bool usedContext)> onDone;
     std::function<void(const std::string& errorMsg, bool needsConfig)> onError;
@@ -70,6 +72,7 @@ private:
         bool hasFinal = false;
         std::string finalText;
         bool finalUsedContext = false;
+        std::string finalSourceBadge;
         bool hasError = false;
         std::string errorMsg;
         bool errorNeedsConfig = false;
@@ -82,7 +85,8 @@ private:
 
     static void scheduleFlushOnMain(const std::shared_ptr<SharedState>& st, uint64_t gen);
     static void emitDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta);
-    static void emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full, bool usedCtx);
+    static void emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full, bool usedCtx,
+                         const std::string& sourceBadge = {});
     static void emitError(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& err, bool needsCfg);
 };
 

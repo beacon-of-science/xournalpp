@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "PenInputHandler.h"  // for PenInputHandler
+#include "gui/inputdevices/InputEvents.h"  // for InputEvent
+#include "PenInputHandler.h"               // for PenInputHandler
 
 class InputContext;
 struct InputEvent;
@@ -44,6 +45,9 @@ private:
      * If -1: Stylus not touching or action already started, handle the event normally
      */
     int eventsToIgnore = -1;
+    bool readerPressHitInteractive = false;
+    bool readerPendingPressureWake = false;
+    InputEvent deferredWakePressEvent{};
 
     void setPressedState(InputEvent const& event);
 };

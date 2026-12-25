@@ -456,6 +456,9 @@ auto ZoomControl::isZoomFitMode() const -> bool {
     //               We decided to deactivate it in PR#2821 & I#2770. instead of fixing it, to get release 1.1.0 ready.
     //               Zoom presentation mode is also excluded, because it was never intended to work together.
     //               It is also excluded everywhere else (duplicate code).
+    if (!this->control || !this->control->getSettings()) {
+        return this->zoomFitMode && !this->zoomPresentationMode;
+    }
     auto infiniteLoopFixup = !this->zoomPresentationMode && !this->control->getSettings()->isShowPairedPages();
     return this->zoomFitMode && infiniteLoopFixup;
 }

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <memory>  // for unique_ptr
+#include <vector>  // for vector
 
 #include <gdk/gdk.h>  // for GdkEventKey
 
@@ -109,6 +110,7 @@ private:
     Point holdLastRawPos{};
     double holdSnappedWidth = 0.0;
     double currentZoom = 1.0;
+    std::vector<Point> preSnapPoints;
 
     void cancelHoldTimer();
     void armHoldTimer();

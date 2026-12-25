@@ -32,6 +32,8 @@ public:
     void notifyActivity();
     void notifyPenDown();
     void setSuppressed(bool suppressed);
+    void showJumpBack(size_t fromPageIdx);
+    void hideJumpBack();
     void setSearchBarVisible(bool visible, int barHeight = 0);
     void setSearchNavigating(bool navigating);
     void setModeIsDock(bool isDock);
@@ -63,6 +65,12 @@ private:
     std::function<void()> onToggleMode;
 
     GtkWidget* container = nullptr;
+    GtkWidget* jumpBackBtn = nullptr;
+    GtkWidget* jumpBackSep = nullptr;
+    GtkWidget* fitWidthBtn = nullptr;
+    bool syncingFitWidth = false;
+    guint jumpBackTimerId = 0;
+    size_t jumpBackTargetPage = 0;
     GtkWidget* pageStack = nullptr;
     GtkWidget* pageJumpBtn = nullptr;
     GtkWidget* pageJumpEntry = nullptr;

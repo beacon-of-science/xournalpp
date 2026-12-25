@@ -147,7 +147,7 @@ auto XojPageView::containsPoint(int x, int y, bool local) const -> bool {
 }
 
 auto XojPageView::searchTextOnPage(const std::string& text, size_t index, size_t* occurrences,
-                                   XojPdfRectangle* matchRect) -> bool {
+                                   XojPdfRectangle* matchRect, bool caseSensitive) -> bool {
     if (!this->search) {
         if (text.empty()) {
             return true;
@@ -167,7 +167,7 @@ auto XojPageView::searchTextOnPage(const std::string& text, size_t index, size_t
                 this->search.get(), this, settings->getSelectionColor(), settings->getActiveSelectionColor()));
     }
 
-    bool found = this->search->search(text, index, occurrences, matchRect);
+    bool found = this->search->search(text, index, occurrences, matchRect, caseSensitive);
 
     repaintPage();
 
@@ -1695,6 +1695,13 @@ bool XojPageView::tryDirectJumpLinkAt(double pageX, double pageY) {
             ctrl->getScrollHandler()->scrollToLinkDest(*dest);
             if (auto* win = ctrl->getWindow()) {
                 win->showJumpBackChip(fromIdx);
+                const double tx = dest->getLeft();
+                const double ty = dest->getTop();
+                if (tx >= 0.0 || ty >= 0.0) {
+                    const double rx = std::max(0.0, tx - 10.0);
+                    const double ry = std::max(0.0, ty - 10.0);
+                    win->flashTargetRect(targetId, XojPdfRectangle{rx, ry, rx + 260.0, ry + 42.0});
+                }
             }
             return true;
         }

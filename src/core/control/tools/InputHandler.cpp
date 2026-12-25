@@ -9,6 +9,7 @@
 #include "control/Control.h"          // for Control
 #include "control/ToolEnums.h"        // for TOOL_ERASER, TOOL_HIGHLIGHTER
 #include "control/ToolHandler.h"      // for ToolHandler
+#include "control/settings/Settings.h"
 #include "model/Point.h"              // for Point, Point::NO_PRESSURE
 #include "model/Stroke.h"             // for Stroke, StrokeTool::ERASER, STR...
 #include "util/Color.h"               // for Color
@@ -45,6 +46,11 @@ auto InputHandler::createStroke(Control* control) -> std::unique_ptr<Stroke> {
 #endif
     } else if (h->getToolType() == TOOL_HIGHLIGHTER) {
         s->setToolType(StrokeTool::HIGHLIGHTER);
+        if (control->getSettings() && control->getSettings()->isHighlighterFlatCap()) {
+            s->setStrokeCapStyle(StrokeCapStyle::BUTT);
+        } else {
+            s->setStrokeCapStyle(StrokeCapStyle::ROUND);
+        }
     } else if (h->getToolType() == TOOL_ERASER) {
         s->setToolType(StrokeTool::ERASER);
         s->setColor(Colors::white);

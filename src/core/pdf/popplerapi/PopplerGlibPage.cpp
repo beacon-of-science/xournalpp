@@ -106,11 +106,16 @@ auto PopplerGlibPage::getPageLabel() const -> std::string {
 }
 
 auto PopplerGlibPage::findText(const std::string& text) -> std::vector<XojPdfRectangle> {
+    return findTextCase(text, false);
+}
+
+auto PopplerGlibPage::findTextCase(const std::string& text, bool caseSensitive) -> std::vector<XojPdfRectangle> {
     std::lock_guard guard(*mutex);
     std::vector<XojPdfRectangle> findings;
 
     double height = getHeight();
-    GList* matches = poppler_page_find_text(page, text.c_str());
+    const PopplerFindFlags flags = caseSensitive ? POPPLER_FIND_CASE_SENSITIVE : POPPLER_FIND_DEFAULT;
+    GList* matches = poppler_page_find_text_with_options(page, text.c_str(), flags);
     for (auto& rect: GListView<PopplerRectangle>(matches)) {
         findings.emplace_back(rect.x1, height - rect.y2, rect.x2, height - rect.y1);
         poppler_rectangle_free(&rect);

@@ -27,6 +27,7 @@
 #include "gui/FloatingToolbox.h"                        // for FloatingToolbox
 #include "gui/GladeGui.h"                               // for GladeGui
 #include "gui/ModernToolbarAnimator.h"                  // for ModernToolbarAnimator
+#include "gui/PageView.h"                               // for XojPageView
 #include "gui/PdfFloatingToolbox.h"                     // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                              // for SearchBar
 #include "gui/StatusBar.h"                              // for StatusBar
@@ -4631,35 +4632,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     this->translatePopover = std::make_unique<AcademicTranslatePopover>(this, overlay, this->control);
     this->translatePopover->setOnNoteSaved([this]() { refreshAnnotationsSidebar(); });
 
-    // Bottom-left floating "← 返回第 X 页" chip shown after clicking an internal PDF link
-    this->jumpBackChipBtn = gtk_button_new_with_label("← 返回上一位置");
-    gtk_button_set_relief(GTK_BUTTON(this->jumpBackChipBtn), GTK_RELIEF_NONE);
-    gtk_widget_set_can_focus(this->jumpBackChipBtn, FALSE);
-    gtk_widget_set_tooltip_text(this->jumpBackChipBtn, "返回跳转前的位置 (Alt+←)");
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->jumpBackChipBtn), "jump-back-chip");
-    gtk_widget_set_halign(this->jumpBackChipBtn, GTK_ALIGN_START);
-    gtk_widget_set_valign(this->jumpBackChipBtn, GTK_ALIGN_END);
-    gtk_widget_set_margin_start(this->jumpBackChipBtn, 24);
-    gtk_widget_set_margin_bottom(this->jumpBackChipBtn, 24);
-    g_signal_connect(this->jumpBackChipBtn, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         auto* self = static_cast<MainWindow*>(selfPtr);
-                         if (self->jumpBackHideTimerId != 0) {
-                             g_source_remove(self->jumpBackHideTimerId);
-                             self->jumpBackHideTimerId = 0;
-                         }
-                         gtk_widget_hide(self->jumpBackChipBtn);
-                         if (self->control && self->control->getNavigationHistory() &&
-                             self->control->getNavigationHistory()->canNavigate(-1)) {
-                             self->control->getNavigationHistory()->navigate(-1);
-                         } else if (self->control && self->control->getScrollHandler()) {
-                             self->control->getScrollHandler()->scrollToPage(self->jumpBackTargetPage);
-                         }
-                     }),
-                     this);
-    gtk_widget_set_no_show_all(this->jumpBackChipBtn, TRUE);
-    gtk_widget_hide(this->jumpBackChipBtn);
-    gtk_overlay_add_overlay(overlay, this->jumpBackChipBtn);
+    // Pass-through 600ms target pulse highlight layer for links, search hits & annotations
+    initTargetPulseOverlay(overlay);
 
     // Native borderless in-window modal sheet (sits below theme reveal overlay)
     initModalSheetOverlay(overlay);
@@ -5203,13 +5177,13 @@ gboolean MainWindow::onToolToastTick(GtkWidget* widget, GdkFrameClock*, gpointer
     auto* self = static_cast<MainWindow*>(userData);
     const gint64 elapsedUs = g_get_monotonic_time() - self->toolToastStartUs;
     const double ms = static_cast<double>(elapsedUs) / 1000.0;
-    // 0..130ms fade in, 130..650ms hold, 650..850ms fade out
+    // 0..130ms fade in, 130..580ms hold, 580..760ms (180ms) fade out
     double opacity = 1.0;
     if (ms < 130.0) {
         const double t = ms / 130.0;
         opacity = 1.0 - (1.0 - t) * (1.0 - t);
-    } else if (ms > 650.0) {
-        const double t = std::clamp((ms - 650.0) / 200.0, 0.0, 1.0);
+    } else if (ms > 580.0) {
+        const double t = std::clamp((ms - 580.0) / 180.0, 0.0, 1.0);
         opacity = 1.0 - t * t;
     }
     gtk_widget_set_opacity(widget, opacity);
@@ -5845,6 +5819,57 @@ void MainWindow::applyTopPillScaleTier(PillScaleTier tier) {
     };
     if (this->toolbarWidgets[1]) {
         rescaleIcons(this->toolbarWidgets[1].get());
+        // Collapse low-frequency tools (Hand & Text) on compact windows before shrinking buttons
+        const bool hideLowFreq = (tier == PillScaleTier::Compact);
+        GtkToolbar* tb = GTK_TOOLBAR(this->toolbarWidgets[1].get());
+        const int nItems = gtk_toolbar_get_n_items(tb);
+        for (int i = 0; i < nItems; ++i) {
+            GtkToolItem* it = gtk_toolbar_get_nth_item(tb, i);
+            if (!it) continue;
+            bool isLowFreq = false;
+            std::function<void(GtkWidget*)> inspect = [&](GtkWidget* w) {
+                if (!w || isLowFreq) return;
+                if (GTK_IS_ACTIONABLE(w)) {
+                    const char* name = gtk_actionable_get_action_name(GTK_ACTIONABLE(w));
+                    GVariant* target = gtk_actionable_get_action_target_value(GTK_ACTIONABLE(w));
+                    if (name && (std::strstr(name, "select-tool") != nullptr ||
+                                 std::strstr(name, "SELECT_TOOL") != nullptr) &&
+                        target) {
+                        int tv = -1;
+                        if (g_variant_is_of_type(target, G_VARIANT_TYPE_UINT64)) {
+                            tv = static_cast<int>(g_variant_get_uint64(target));
+                        } else if (g_variant_is_of_type(target, G_VARIANT_TYPE_INT32)) {
+                            tv = g_variant_get_int32(target);
+                        }
+                        if (tv == static_cast<int>(TOOL_HAND) || tv == static_cast<int>(TOOL_TEXT)) {
+                            isLowFreq = true;
+                        }
+                    }
+                }
+                if (!isLowFreq && GTK_IS_IMAGE(w)) {
+                    const char* iconName = nullptr;
+                    gtk_image_get_icon_name(GTK_IMAGE(w), &iconName, nullptr);
+                    if (iconName && (std::strcmp(iconName, "hand") == 0 ||
+                                     std::strcmp(iconName, "tool-text") == 0 ||
+                                     std::strcmp(iconName, "xopp-tool-text") == 0 ||
+                                     std::strcmp(iconName, "xopp-hand") == 0)) {
+                        isLowFreq = true;
+                    }
+                }
+                if (!isLowFreq && GTK_IS_CONTAINER(w)) {
+                    GList* ch = gtk_container_get_children(GTK_CONTAINER(w));
+                    for (GList* p = ch; p != nullptr && !isLowFreq; p = p->next) {
+                        inspect(GTK_WIDGET(p->data));
+                    }
+                    g_list_free(ch);
+                }
+            };
+            inspect(GTK_WIDGET(it));
+            if (isLowFreq) {
+                gtk_widget_set_no_show_all(GTK_WIDGET(it), hideLowFreq);
+                gtk_widget_set_visible(GTK_WIDGET(it), !hideLowFreq);
+            }
+        }
     }
     if (this->topPillRevealer) {
         gtk_widget_queue_resize(this->topPillRevealer);
@@ -5941,36 +5966,9 @@ void MainWindow::syncToolbarForToolState(bool animate) {
         }
     }
 
-    // Update persistent Draw Line mode badge at canvas top-center
+    // Line-drawing mode state is now shown directly on the toolbar icon without a floating banner over paper titles.
     if (this->drawModeBadgeBtn) {
-        const bool showLineBadge = (actType == TOOL_PEN || actType == TOOL_HIGHLIGHTER) &&
-                                   (th->getDrawingType(SelectedTool::toolbar) == DRAWING_TYPE_LINE);
-        if (showLineBadge) {
-            const bool isHl = (actType == TOOL_HIGHLIGHTER);
-            this->drawModeBadgeIsHl = isHl;
-            this->drawModeBadgeColor = th->getColorMaskAlpha();
-            if (this->drawModeBadgeLabel) {
-                gtk_label_set_text(GTK_LABEL(this->drawModeBadgeLabel),
-                                   isHl ? "直线绘制 · 荧光笔" : "直线绘制 · 钢笔");
-            }
-            if (this->drawModeBadgeIcon) {
-                gtk_widget_queue_draw(this->drawModeBadgeIcon);
-            }
-            int badgeTop = this->focusMode ? 112 : 176;
-            GtkWidget* anchor = isTopPillVisible() ? this->topPillContainer : this->headerBarOverlay;
-            if (anchor && this->mainOverlayWidget && gtk_widget_get_mapped(anchor)) {
-                int ax = 0;
-                int ay = 0;
-                const int ah = gtk_widget_get_allocated_height(anchor);
-                if (gtk_widget_translate_coordinates(anchor, GTK_WIDGET(this->mainOverlayWidget), 0, ah, &ax, &ay)) {
-                    badgeTop = std::max(16, ay + 10);
-                }
-            }
-            gtk_widget_set_margin_top(this->drawModeBadgeBtn, badgeTop);
-            gtk_widget_show(this->drawModeBadgeBtn);
-        } else {
-            gtk_widget_hide(this->drawModeBadgeBtn);
-        }
+        gtk_widget_hide(this->drawModeBadgeBtn);
     }
 
     ToolButton::queueRepaintThicknessButtons();
@@ -6233,42 +6231,126 @@ void MainWindow::refreshAnnotationsSidebar() {
 }
 
 void MainWindow::showJumpBackChip(size_t fromPageIdx) {
-    if (!this->jumpBackChipBtn) {
+    this->jumpBackTargetPage = fromPageIdx;
+    if (this->floatingHud) {
+        this->floatingHud->showJumpBack(fromPageIdx);
+    }
+}
+
+void MainWindow::initTargetPulseOverlay(GtkOverlay* overlay) {
+    if (!overlay || this->targetPulseArea) {
         return;
     }
-    this->jumpBackTargetPage = fromPageIdx;
-    std::string lbl = "← 返回第 " + std::to_string(fromPageIdx + 1) + " 页";
-    gtk_button_set_label(GTK_BUTTON(this->jumpBackChipBtn), lbl.c_str());
-    gtk_widget_show(this->jumpBackChipBtn);
-    if (this->jumpBackHideTimerId != 0) {
-        g_source_remove(this->jumpBackHideTimerId);
-    }
-    this->jumpBackHideTimerId = g_timeout_add(
-            8000,
-            +[](gpointer selfPtr) -> gboolean {
+    this->targetPulseArea = gtk_drawing_area_new();
+    gtk_widget_set_name(this->targetPulseArea, "targetPulseArea");
+    gtk_widget_set_halign(this->targetPulseArea, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(this->targetPulseArea, GTK_ALIGN_FILL);
+    gtk_widget_set_can_focus(this->targetPulseArea, FALSE);
+    g_signal_connect(
+            this->targetPulseArea, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
                 auto* self = static_cast<MainWindow*>(selfPtr);
-                self->jumpBackHideTimerId = 0;
-                if (self->jumpBackChipBtn) {
-                    gtk_widget_hide(self->jumpBackChipBtn);
+                if (!self || self->targetPulseTickId == 0 || !self->xournal || !self->xournal->getWidget()) {
+                    return FALSE;
                 }
-                return G_SOURCE_REMOVE;
-            },
+                const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->targetPulseStartUs) / 1000.0;
+                const double t = std::clamp(elapsedMs / 600.0, 0.0, 1.0);
+                const double alpha = (t < 0.25) ? (t / 0.25) : (1.0 - (t - 0.25) / 0.75);
+                if (alpha <= 0.01) {
+                    return FALSE;
+                }
+                XojPageView* pv = self->xournal->getViewFor(self->targetPulsePageIdx);
+                ScrollHandling* sh = self->xournal->getScrollHandling();
+                GtkWidget* sw = gtk_widget_get_ancestor(self->xournal->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
+                if (!pv || !sh || !sw) {
+                    return FALSE;
+                }
+                const double zoom = self->xournal->getZoom();
+                const auto scroll = sh->getPosition();
+                const auto pagePix = pv->getPixelPosition();
+                const int vx1 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
+                                static_cast<int>(std::lround(self->targetPulseX1 * zoom));
+                const int vy1 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
+                                static_cast<int>(std::lround(self->targetPulseY1 * zoom));
+                const int vx2 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
+                                static_cast<int>(std::lround(self->targetPulseX2 * zoom));
+                const int vy2 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
+                                static_cast<int>(std::lround(self->targetPulseY2 * zoom));
+                int ox = vx1;
+                int oy = vy1;
+                if (!gtk_widget_translate_coordinates(sw, w, vx1, vy1, &ox, &oy)) {
+                    return FALSE;
+                }
+                const double expand = 3.0 + t * 5.0;
+                const double rx = ox - expand;
+                const double ry = oy - expand;
+                const double rw = std::max(12.0, static_cast<double>(vx2 - vx1) + expand * 2.0);
+                const double rh = std::max(12.0, static_cast<double>(vy2 - vy1) + expand * 2.0);
+                const double rad = 6.0;
+                cairo_new_sub_path(cr);
+                cairo_arc(cr, rx + rw - rad, ry + rad, rad, -M_PI * 0.5, 0.0);
+                cairo_arc(cr, rx + rw - rad, ry + rh - rad, rad, 0.0, M_PI * 0.5);
+                cairo_arc(cr, rx + rad, ry + rh - rad, rad, M_PI * 0.5, M_PI);
+                cairo_arc(cr, rx + rad, ry + rad, rad, M_PI, M_PI * 1.5);
+                cairo_close_path(cr);
+                cairo_set_source_rgba(cr, 0.16, 0.37, 0.81, 0.14 * alpha);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0.16, 0.37, 0.81, 0.85 * alpha);
+                cairo_set_line_width(cr, 2.2);
+                cairo_stroke(cr);
+                return FALSE;
+            }),
             this);
+    gtk_widget_set_no_show_all(this->targetPulseArea, TRUE);
+    gtk_widget_hide(this->targetPulseArea);
+    gtk_overlay_add_overlay(overlay, this->targetPulseArea);
+    gtk_overlay_set_overlay_pass_through(overlay, this->targetPulseArea, TRUE);
+}
+
+void MainWindow::flashTargetRect(size_t pageIdx, const XojPdfRectangle& pdfRect) {
+    if (!this->targetPulseArea || isReduceMotionEnabled()) {
+        return;
+    }
+    this->targetPulsePageIdx = pageIdx;
+    this->targetPulseX1 = std::min(pdfRect.x1, pdfRect.x2);
+    this->targetPulseY1 = std::min(pdfRect.y1, pdfRect.y2);
+    this->targetPulseX2 = std::max(pdfRect.x1, pdfRect.x2);
+    this->targetPulseY2 = std::max(pdfRect.y1, pdfRect.y2);
+    this->targetPulseStartUs = g_get_monotonic_time();
+    if (this->targetPulseTickId != 0) {
+        gtk_widget_remove_tick_callback(this->targetPulseArea, this->targetPulseTickId);
+        this->targetPulseTickId = 0;
+    }
+    gtk_widget_show(this->targetPulseArea);
+    this->targetPulseTickId = gtk_widget_add_tick_callback(
+            this->targetPulseArea,
+            +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+                auto* self = static_cast<MainWindow*>(p);
+                const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->targetPulseStartUs) / 1000.0;
+                gtk_widget_queue_draw(w);
+                if (elapsedMs >= 600.0) {
+                    self->targetPulseTickId = 0;
+                    gtk_widget_hide(w);
+                    return G_SOURCE_REMOVE;
+                }
+                return G_SOURCE_CONTINUE;
+            },
+            this, nullptr);
 }
 
 void MainWindow::initFavoritePenCluster() {
     if (!this->topPillContainer || this->favPenCluster) {
         return;
     }
-    this->favPenCluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    this->favPenCluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_set_valign(this->favPenCluster, GTK_ALIGN_CENTER);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->favPenCluster), "fav-pen-cluster");
 
     GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
     gtk_widget_set_margin_top(sep, 7);
     gtk_widget_set_margin_bottom(sep, 7);
-    gtk_widget_set_margin_start(sep, 2);
-    gtk_widget_set_margin_end(sep, 4);
+    gtk_widget_set_margin_start(sep, 1);
+    gtk_widget_set_margin_end(sep, 2);
     gtk_box_pack_start(GTK_BOX(this->favPenCluster), sep, FALSE, FALSE, 0);
 
     struct SlotCtx {
@@ -6280,130 +6362,145 @@ void MainWindow::initFavoritePenCluster() {
         GtkWidget* btn = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(btn, FALSE);
-        gtk_widget_set_size_request(btn, 38, 38);
+        gtk_widget_set_size_request(btn, 34, 34);
         gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "fav-pen-slot");
 
         GtkWidget* area = gtk_drawing_area_new();
-        gtk_widget_set_size_request(area, 28, 28);
+        gtk_widget_set_size_request(area, 26, 24);
         gtk_container_add(GTK_CONTAINER(btn), area);
 
         auto* drawCtx = new SlotCtx{this, i};
-        g_signal_connect_data(
-                area, "draw",
-                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
-                    auto* c = static_cast<SlotCtx*>(p);
-                    if (!c->win->control || !c->win->control->getSettings()) {
-                        return FALSE;
-                    }
-                    const auto& preset = c->win->control->getSettings()->getFavoritePen(c->idx);
-                    const double ww = gtk_widget_get_allocated_width(w);
-                    const double hh = gtk_widget_get_allocated_height(w);
-                    const double cx = ww * 0.5;
-                    const double r = ((preset.color >> 16) & 0xFFU) / 255.0;
-                    const double g = ((preset.color >> 8) & 0xFFU) / 255.0;
-                    const double b = (preset.color & 0xFFU) / 255.0;
-                    const bool isHl = (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER));
-                    const bool isLine = (preset.drawingType == static_cast<int>(DRAWING_TYPE_LINE));
-                    const bool isDark = c->win->darkMode;
+        auto drawSlot = +[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+            auto* c = static_cast<SlotCtx*>(p);
+            if (!c->win->control || !c->win->control->getSettings()) {
+                return FALSE;
+            }
+            const auto& preset = c->win->control->getSettings()->getFavoritePen(c->idx);
+            const double ww = gtk_widget_get_allocated_width(w);
+            const double hh = gtk_widget_get_allocated_height(w);
+            const double r = ((preset.color >> 16) & 0xFFU) / 255.0;
+            const double g = ((preset.color >> 8) & 0xFFU) / 255.0;
+            const double b = (preset.color & 0xFFU) / 255.0;
+            const bool isHl = (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER));
+            const bool isLine = (preset.drawingType == static_cast<int>(DRAWING_TYPE_LINE));
+            const bool isFlatHl = c->win->control->getSettings()->isHighlighterFlatCap();
 
-                    if (isHl) {
-                        // Angled chisel highlighter ribbon
-                        cairo_save(cr);
-                        cairo_translate(cr, cx, hh * 0.44);
-                        cairo_rotate(cr, -0.32);
-                        const double rw = 16.0;
-                        const double rh = 8.0 + std::clamp(preset.size, 0, 4) * 1.1;
-                        cairo_new_sub_path(cr);
-                        cairo_arc(cr, rw * 0.5 - 2.5, -rh * 0.5 + 2.5, 2.5, -M_PI * 0.5, 0.0);
-                        cairo_arc(cr, rw * 0.5 - 2.5, rh * 0.5 - 2.5, 2.5, 0.0, M_PI * 0.5);
-                        cairo_arc(cr, -rw * 0.5 + 2.5, rh * 0.5 - 2.5, 2.5, M_PI * 0.5, M_PI);
-                        cairo_arc(cr, -rw * 0.5 + 2.5, -rh * 0.5 + 2.5, 2.5, M_PI, M_PI * 1.5);
-                        cairo_close_path(cr);
-                        cairo_set_source_rgba(cr, r, g, b, 0.90);
-                        cairo_fill_preserve(cr);
-                        cairo_set_source_rgba(cr, isDark ? 1.0 : 0.1, isDark ? 1.0 : 0.14, isDark ? 1.0 : 0.22, 0.22);
-                        cairo_set_line_width(cr, 1.0);
-                        cairo_stroke(cr);
-                        cairo_restore(cr);
-                    } else {
-                        // Pen ink circle dot
-                        const double dotR = 6.2;
-                        cairo_arc(cr, cx, hh * 0.36, dotR, 0.0, 2.0 * M_PI);
-                        cairo_set_source_rgb(cr, r, g, b);
-                        cairo_fill_preserve(cr);
-                        cairo_set_source_rgba(cr, isDark ? 1.0 : 0.1, isDark ? 1.0 : 0.14, isDark ? 1.0 : 0.22, 0.22);
-                        cairo_set_line_width(cr, 1.0);
-                        cairo_stroke(cr);
-                    }
+            const double sx = ww / 30.0;
+            const double sy = hh / 28.0;
 
-                    // Bottom stroke thickness bar (or diagonal slash cue if line mode)
-                    const double lineW = 1.6 + std::clamp(preset.size, 0, 4) * 0.75;
-                    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-                    cairo_set_line_width(cr, lineW);
-                    cairo_set_source_rgba(cr, r, g, b, isHl ? 0.85 : 0.95);
-                    if (isLine) {
-                        cairo_move_to(cr, cx - 7.0, hh * 0.86);
-                        cairo_line_to(cr, cx + 7.0, hh * 0.72);
-                    } else {
-                        cairo_move_to(cr, cx - 7.0, hh * 0.81);
-                        cairo_line_to(cr, cx + 7.0, hh * 0.81);
-                    }
+            // Real stroke preview: S-curve freehand spline or crisp diagonal line
+            if (isHl) {
+                const double alpha = std::clamp(preset.opacity / 100.0, 0.32, 0.88);
+                const double lw = (5.0 + std::clamp(preset.size, 0, 4) * 1.45) * std::min(sx, sy);
+                cairo_set_line_width(cr, lw);
+                cairo_set_line_cap(cr, isFlatHl ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
+                cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                cairo_set_source_rgba(cr, r, g, b, alpha);
+                if (isLine) {
+                    cairo_move_to(cr, 5.0 * sx, 20.5 * sy);
+                    cairo_line_to(cr, 25.0 * sx, 7.5 * sy);
+                } else {
+                    cairo_move_to(cr, 4.5 * sx, 19.5 * sy);
+                    cairo_curve_to(cr, 11.0 * sx, 6.5 * sy, 18.5 * sx, 22.0 * sy, 25.5 * sx, 9.0 * sy);
+                }
+                cairo_stroke(cr);
+            } else {
+                const double lw = (1.15 + std::clamp(preset.size, 0, 4) * 0.72) * std::min(sx, sy);
+                cairo_set_line_width(cr, lw);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                if (preset.lineStyle == "dash") {
+                    const double dashes[2] = {4.2, 3.0};
+                    cairo_set_dash(cr, dashes, 2, 0.0);
+                } else if (preset.lineStyle == "dot") {
+                    const double dashes[2] = {0.8, 3.2};
+                    cairo_set_dash(cr, dashes, 2, 0.0);
+                } else if (preset.lineStyle == "dashdot") {
+                    const double dashes[4] = {4.6, 2.4, 0.8, 2.4};
+                    cairo_set_dash(cr, dashes, 4, 0.0);
+                } else {
+                    cairo_set_dash(cr, nullptr, 0, 0.0);
+                }
+                cairo_set_source_rgb(cr, r, g, b);
+                if (isLine) {
+                    cairo_move_to(cr, 5.5 * sx, 21.5 * sy);
+                    cairo_line_to(cr, 24.5 * sx, 6.5 * sy);
                     cairo_stroke(cr);
-                    return FALSE;
-                }),
-                drawCtx, [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
+                    cairo_set_dash(cr, nullptr, 0, 0.0);
+                    cairo_arc(cr, 5.5 * sx, 21.5 * sy, 1.8, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 24.5 * sx, 6.5 * sy, 1.8, 0.0, 2.0 * M_PI);
+                    cairo_fill(cr);
+                } else {
+                    cairo_move_to(cr, 4.5 * sx, 21.0 * sy);
+                    cairo_curve_to(cr, 10.5 * sx, 5.5 * sy, 18.5 * sx, 23.0 * sy, 25.5 * sx, 7.5 * sy);
+                    cairo_stroke(cr);
+                }
+            }
+            return FALSE;
+        };
+        g_signal_connect_data(
+                area, "draw", G_CALLBACK(drawSlot), drawCtx,
+                [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
 
         g_signal_connect_data(
                 btn, "clicked",
                 G_CALLBACK(+[](GtkButton*, gpointer p) {
                     auto* c = static_cast<SlotCtx*>(p);
+                    if (c->win->favLongPressTriggered) {
+                        c->win->favLongPressTriggered = false;
+                        return;
+                    }
                     c->win->applyFavoritePenSlot(c->idx);
                 }),
                 new SlotCtx{this, i}, [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
 
-        gtk_widget_add_events(btn, GDK_BUTTON_PRESS_MASK);
+        gtk_widget_add_events(btn, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
+        auto onFavPress = +[](GtkWidget* widget, GdkEventButton* ev, gpointer p) -> gboolean {
+            auto* c = static_cast<SlotCtx*>(p);
+            if (!ev) {
+                return FALSE;
+            }
+            if (ev->button == 3) {
+                c->win->openFavoritePenEditor(c->idx, widget);
+                return TRUE;
+            }
+            if (ev->button == 1) {
+                c->win->favLongPressTriggered = false;
+                c->win->favLongPressSlot = c->idx;
+                if (c->win->favLongPressTimerId != 0) {
+                    g_source_remove(c->win->favLongPressTimerId);
+                }
+                c->win->favLongPressTimerId = g_timeout_add(
+                        420,
+                        +[](gpointer wp) -> gboolean {
+                            auto* w = static_cast<MainWindow*>(wp);
+                            w->favLongPressTimerId = 0;
+                            w->favLongPressTriggered = true;
+                            if (w->favLongPressSlot < Settings::FAVORITE_PEN_COUNT &&
+                                w->favPenBtns[w->favLongPressSlot]) {
+                                w->openFavoritePenEditor(w->favLongPressSlot, w->favPenBtns[w->favLongPressSlot]);
+                            }
+                            return G_SOURCE_REMOVE;
+                        },
+                        c->win);
+            }
+            return FALSE;
+        };
+        auto onFavRelease = +[](GtkWidget*, GdkEventButton*, gpointer p) -> gboolean {
+            auto* c = static_cast<SlotCtx*>(p);
+            if (c->win->favLongPressTimerId != 0) {
+                g_source_remove(c->win->favLongPressTimerId);
+                c->win->favLongPressTimerId = 0;
+            }
+            return FALSE;
+        };
         g_signal_connect_data(
-                btn, "button-press-event",
-                G_CALLBACK(+[](GtkWidget* widget, GdkEventButton* ev, gpointer p) -> gboolean {
-                    if (!ev || ev->button != 3) {
-                        return FALSE;
-                    }
-                    auto* c = static_cast<SlotCtx*>(p);
-                    GtkWidget* menu = gtk_menu_new();
-
-                    GtkWidget* itemSave = gtk_menu_item_new_with_label("将当前画笔存入此槽位");
-                    g_signal_connect_data(
-                            itemSave, "activate",
-                            G_CALLBACK(+[](GtkMenuItem*, gpointer sp) {
-                                auto* sc = static_cast<SlotCtx*>(sp);
-                                sc->win->saveCurrentToFavoritePenSlot(sc->idx);
-                            }),
-                            new SlotCtx{c->win, c->idx},
-                            [](gpointer sp, GClosure*) { delete static_cast<SlotCtx*>(sp); }, GConnectFlags(0));
-                    gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemSave);
-
-                    GtkWidget* itemReset = gtk_menu_item_new_with_label("恢复 4 支默认收藏笔");
-                    g_signal_connect(itemReset, "activate",
-                                     G_CALLBACK(+[](GtkMenuItem*, gpointer wp) {
-                                         auto* w = static_cast<MainWindow*>(wp);
-                                         if (auto* st = w->control ? w->control->getSettings() : nullptr) {
-                                             st->resetFavoritePenDefaults();
-                                             st->save();
-                                             w->syncFavoritePenSelection();
-                                             w->showQuickToolToast("已恢复 4 支默认收藏笔", Color{0xFF295FCFU}, false);
-                                         }
-                                     }),
-                                     c->win);
-                    gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemReset);
-
-                    gtk_widget_show_all(menu);
-                    g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
-                    gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
-                                             reinterpret_cast<const GdkEvent*>(ev));
-                    return TRUE;
-                }),
-                new SlotCtx{this, i}, [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
+                btn, "button-press-event", G_CALLBACK(onFavPress), new SlotCtx{this, i},
+                [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
+        g_signal_connect_data(
+                btn, "button-release-event", G_CALLBACK(onFavRelease), new SlotCtx{this, i},
+                [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
 
         this->favPenBtns[i] = btn;
         this->favPenAreas[i] = area;
@@ -6414,6 +6511,366 @@ void MainWindow::initFavoritePenCluster() {
     gtk_box_pack_start(GTK_BOX(this->topPillContainer), this->favPenCluster, FALSE, FALSE, 0);
     gtk_box_reorder_child(GTK_BOX(this->topPillContainer), this->favPenCluster, 1);
     syncFavoritePenSelection();
+}
+
+void MainWindow::swapFavoritePenSlots(size_t a, size_t b) {
+    if (!this->control || !this->control->getSettings() || a >= Settings::FAVORITE_PEN_COUNT ||
+        b >= Settings::FAVORITE_PEN_COUNT || a == b) {
+        return;
+    }
+    Settings* s = this->control->getSettings();
+    auto pa = s->getFavoritePen(a);
+    auto pb = s->getFavoritePen(b);
+    s->setFavoritePen(a, pb);
+    s->setFavoritePen(b, pa);
+    syncFavoritePenSelection();
+}
+
+void MainWindow::openFavoritePenEditor(size_t idx, GtkWidget* anchorWidget) {
+    if (!this->control || !this->control->getSettings() || !anchorWidget || idx >= Settings::FAVORITE_PEN_COUNT) {
+        return;
+    }
+    GtkWidget* popover = gtk_popover_new(anchorWidget);
+    gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_BOTTOM);
+    gtk_style_context_add_class(gtk_widget_get_style_context(popover), "highlighter-opacity-popover");
+
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 9);
+    gtk_widget_set_size_request(root, 276, -1);
+    gtk_widget_set_margin_start(root, 14);
+    gtk_widget_set_margin_end(root, 14);
+    gtk_widget_set_margin_top(root, 12);
+    gtk_widget_set_margin_bottom(root, 12);
+
+    struct EditorCtx {
+        MainWindow* win;
+        size_t idx;
+        GtkWidget* popover;
+        GtkWidget* btnPen;
+        GtkWidget* btnHl;
+        GtkWidget* opRow;
+        GtkWidget* opScale;
+        GtkWidget* opVal;
+        GtkWidget* lineRow;
+        GtkWidget* lineBtns[3]{};
+        GtkWidget* colorRow;
+        GtkWidget* sizeBtns[3]{};
+        GtkWidget* chkStraight;
+        std::function<void()> refreshUi;
+        bool syncing = false;
+    };
+    auto* ctx = new EditorCtx{};
+    ctx->win = this;
+    ctx->idx = idx;
+    ctx->popover = popover;
+
+    GtkWidget* title = gtk_label_new(("编辑收藏笔 " + std::to_string(idx + 1)).c_str());
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(title), "hl-opacity-title");
+    gtk_box_pack_start(GTK_BOX(root), title, FALSE, FALSE, 0);
+
+    // Pen vs Highlighter
+    GtkWidget* typeRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_set_homogeneous(GTK_BOX(typeRow), TRUE);
+    ctx->btnPen = gtk_button_new_with_label("钢笔");
+    ctx->btnHl = gtk_button_new_with_label("荧光笔");
+    gtk_button_set_relief(GTK_BUTTON(ctx->btnPen), GTK_RELIEF_NONE);
+    gtk_button_set_relief(GTK_BUTTON(ctx->btnHl), GTK_RELIEF_NONE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(ctx->btnPen), "hl-opacity-chip");
+    gtk_style_context_add_class(gtk_widget_get_style_context(ctx->btnHl), "hl-opacity-chip");
+    gtk_box_pack_start(GTK_BOX(typeRow), ctx->btnPen, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(typeRow), ctx->btnHl, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(root), typeRow, FALSE, FALSE, 0);
+
+    // Swatch row
+    ctx->colorRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_pack_start(GTK_BOX(root), ctx->colorRow, FALSE, FALSE, 0);
+
+    // Size row (细 / 中 / 粗)
+    GtkWidget* sizeRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_set_homogeneous(GTK_BOX(sizeRow), TRUE);
+    static const int kSizes[3] = {static_cast<int>(TOOL_SIZE_FINE), static_cast<int>(TOOL_SIZE_MEDIUM),
+                                  static_cast<int>(TOOL_SIZE_THICK)};
+    static const char* kSizeNames[3] = {"细", "中", "粗"};
+    for (int sIdx = 0; sIdx < 3; ++sIdx) {
+        GtkWidget* sb = gtk_button_new_with_label(kSizeNames[sIdx]);
+        gtk_button_set_relief(GTK_BUTTON(sb), GTK_RELIEF_NONE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(sb), "hl-opacity-chip");
+        ctx->sizeBtns[sIdx] = sb;
+        g_object_set_data(G_OBJECT(sb), "fav-size-val", GINT_TO_POINTER(kSizes[sIdx]));
+        gtk_box_pack_start(GTK_BOX(sizeRow), sb, TRUE, TRUE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(root), sizeRow, FALSE, FALSE, 0);
+
+    // Highlighter opacity row
+    ctx->opRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget* opLbl = gtk_label_new("透明度");
+    ctx->opScale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 20.0, 70.0, 1.0);
+    gtk_scale_set_draw_value(GTK_SCALE(ctx->opScale), FALSE);
+    gtk_widget_set_hexpand(ctx->opScale, TRUE);
+    ctx->opVal = gtk_label_new("40%");
+    gtk_box_pack_start(GTK_BOX(ctx->opRow), opLbl, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ctx->opRow), ctx->opScale, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(ctx->opRow), ctx->opVal, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(root), ctx->opRow, FALSE, FALSE, 0);
+
+    // Line style row (for pen)
+    ctx->lineRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_set_homogeneous(GTK_BOX(ctx->lineRow), TRUE);
+    static const char* kStyles[3] = {"plain", "dash", "dot"};
+    static const char* kStyleLbls[3] = {"实线", "虚线", "点线"};
+    for (int li = 0; li < 3; ++li) {
+        GtkWidget* lb = gtk_button_new_with_label(kStyleLbls[li]);
+        gtk_button_set_relief(GTK_BUTTON(lb), GTK_RELIEF_NONE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(lb), "hl-opacity-chip");
+        ctx->lineBtns[li] = lb;
+        g_object_set_data(G_OBJECT(lb), "fav-ls-val", const_cast<char*>(kStyles[li]));
+        g_signal_connect(lb, "clicked",
+                         G_CALLBACK(+[](GtkButton* b, gpointer p) {
+                             auto* c = static_cast<EditorCtx*>(p);
+                             auto pr = c->win->control->getSettings()->getFavoritePen(c->idx);
+                             pr.lineStyle = static_cast<const char*>(g_object_get_data(G_OBJECT(b), "fav-ls-val"));
+                             c->win->control->getSettings()->setFavoritePen(c->idx, pr);
+                             c->win->syncFavoritePenSelection();
+                             if (c->refreshUi) c->refreshUi();
+                         }),
+                         ctx);
+        gtk_box_pack_start(GTK_BOX(ctx->lineRow), lb, TRUE, TRUE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(root), ctx->lineRow, FALSE, FALSE, 0);
+
+    ctx->chkStraight = gtk_check_button_new_with_label("设为直线绘制");
+    gtk_style_context_add_class(gtk_widget_get_style_context(ctx->chkStraight), "translate-cfg-chk");
+    gtk_box_pack_start(GTK_BOX(root), ctx->chkStraight, FALSE, FALSE, 0);
+
+    auto refreshUi = [ctx]() {
+        ctx->syncing = true;
+        const auto pr = ctx->win->control->getSettings()->getFavoritePen(ctx->idx);
+        const bool isHl = (pr.toolType == static_cast<int>(TOOL_HIGHLIGHTER));
+        if (isHl) {
+            gtk_style_context_remove_class(gtk_widget_get_style_context(ctx->btnPen), "hl-chip-active");
+            gtk_style_context_add_class(gtk_widget_get_style_context(ctx->btnHl), "hl-chip-active");
+        } else {
+            gtk_style_context_add_class(gtk_widget_get_style_context(ctx->btnPen), "hl-chip-active");
+            gtk_style_context_remove_class(gtk_widget_get_style_context(ctx->btnHl), "hl-chip-active");
+        }
+        gtk_widget_set_visible(ctx->opRow, isHl);
+        gtk_widget_set_visible(ctx->lineRow, !isHl);
+        const int op = std::clamp(pr.opacity, 20, 70);
+        gtk_range_set_value(GTK_RANGE(ctx->opScale), op);
+        gtk_label_set_text(GTK_LABEL(ctx->opVal), (std::to_string(op) + "%").c_str());
+        for (int si = 0; si < 3; ++si) {
+            GtkStyleContext* sc = gtk_widget_get_style_context(ctx->sizeBtns[si]);
+            if (pr.size == kSizes[si] || (si == 0 && pr.size < kSizes[1]) || (si == 2 && pr.size > kSizes[1])) {
+                gtk_style_context_add_class(sc, "hl-chip-active");
+            } else {
+                gtk_style_context_remove_class(sc, "hl-chip-active");
+            }
+        }
+        for (int li = 0; li < 3; ++li) {
+            if (!ctx->lineBtns[li]) continue;
+            GtkStyleContext* lsc = gtk_widget_get_style_context(ctx->lineBtns[li]);
+            const std::string curLs = pr.lineStyle.empty() ? "plain" : pr.lineStyle;
+            if (curLs == kStyles[li]) {
+                gtk_style_context_add_class(lsc, "hl-chip-active");
+            } else {
+                gtk_style_context_remove_class(lsc, "hl-chip-active");
+            }
+        }
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ctx->chkStraight),
+                                     pr.drawingType == static_cast<int>(DRAWING_TYPE_LINE));
+
+        // Rebuild 6 color swatches matching tool family
+        GList* ch = gtk_container_get_children(GTK_CONTAINER(ctx->colorRow));
+        for (GList* it = ch; it != nullptr; it = it->next) {
+            gtk_widget_destroy(GTK_WIDGET(it->data));
+        }
+        g_list_free(ch);
+
+        const uint32_t curCol = pr.color | 0xFF000000U;
+        static const uint32_t kPenColors[6] = {0xFF222F40U, 0xFF295FCFU, 0xFFD64942U,
+                                               0xFF248A5CU, 0xFFD97706U, 0xFF7C3AEDU};
+        for (int ci = 0; ci < 6; ++ci) {
+            const uint32_t col = isHl ? (static_cast<uint32_t>(ToolHandler::HIGHLIGHTER_SWATCHES[ci].color) | 0xFF000000U)
+                                      : kPenColors[ci];
+            const bool isSelCol = (col == curCol);
+            GtkWidget* cb = gtk_button_new();
+            gtk_button_set_relief(GTK_BUTTON(cb), GTK_RELIEF_NONE);
+            gtk_widget_set_size_request(cb, 32, 32);
+            GtkWidget* dot = gtk_drawing_area_new();
+            gtk_widget_set_size_request(dot, 24, 24);
+            g_object_set_data(G_OBJECT(dot), "fav-sw-col", GUINT_TO_POINTER(col));
+            g_object_set_data(G_OBJECT(dot), "fav-sw-sel", GINT_TO_POINTER(isSelCol ? 1 : 0));
+            g_signal_connect(dot, "draw",
+                             G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                                 const uint32_t cv = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "fav-sw-col"));
+                                 const bool selected =
+                                         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fav-sw-sel")) != 0;
+                                 const double ww = gtk_widget_get_allocated_width(w);
+                                 const double hh = gtk_widget_get_allocated_height(w);
+                                 if (selected) {
+                                     cairo_arc(cr, ww * 0.5, hh * 0.5, 10.6, 0.0, 2.0 * M_PI);
+                                     cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);  // #295FCF
+                                     cairo_set_line_width(cr, 2.2);
+                                     cairo_stroke(cr);
+                                 }
+                                 cairo_arc(cr, ww * 0.5, hh * 0.5, selected ? 7.8 : 8.5, 0.0, 2.0 * M_PI);
+                                 cairo_set_source_rgb(cr, ((cv >> 16) & 0xFFU) / 255.0,
+                                                      ((cv >> 8) & 0xFFU) / 255.0, (cv & 0xFFU) / 255.0);
+                                 cairo_fill_preserve(cr);
+                                 cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.24);
+                                 cairo_set_line_width(cr, 1.0);
+                                 cairo_stroke(cr);
+                                 return FALSE;
+                             }),
+                             nullptr);
+            gtk_container_add(GTK_CONTAINER(cb), dot);
+            g_object_set_data(G_OBJECT(cb), "fav-sw-col", GUINT_TO_POINTER(col));
+            g_signal_connect(cb, "clicked",
+                             G_CALLBACK(+[](GtkButton* b, gpointer p) {
+                                 auto* c = static_cast<EditorCtx*>(p);
+                                 const uint32_t nc = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(b), "fav-sw-col"));
+                                 auto pCur = c->win->control->getSettings()->getFavoritePen(c->idx);
+                                 pCur.color = nc;
+                                 c->win->control->getSettings()->setFavoritePen(c->idx, pCur);
+                                 c->win->syncFavoritePenSelection();
+                                 if (c->refreshUi) c->refreshUi();
+                             }),
+                             ctx);
+            gtk_box_pack_start(GTK_BOX(ctx->colorRow), cb, TRUE, TRUE, 0);
+        }
+        gtk_widget_show_all(ctx->colorRow);
+        ctx->syncing = false;
+    };
+    ctx->refreshUi = refreshUi;
+
+    g_signal_connect_data(
+            ctx->btnPen, "clicked",
+            G_CALLBACK(+[](GtkButton*, gpointer p) {
+                auto* c = static_cast<EditorCtx*>(p);
+                auto pr = c->win->control->getSettings()->getFavoritePen(c->idx);
+                pr.toolType = static_cast<int>(TOOL_PEN);
+                pr.opacity = 100;
+                pr.color = 0xFF222F40U;
+                pr.label = "钢笔";
+                c->win->control->getSettings()->setFavoritePen(c->idx, pr);
+                c->win->syncFavoritePenSelection();
+                if (c->refreshUi) c->refreshUi();
+            }),
+            ctx, nullptr, GConnectFlags(0));
+    g_signal_connect(ctx->btnHl, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer p) {
+                         auto* c = static_cast<EditorCtx*>(p);
+                         auto pr = c->win->control->getSettings()->getFavoritePen(c->idx);
+                         pr.toolType = static_cast<int>(TOOL_HIGHLIGHTER);
+                         pr.opacity = 40;
+                         pr.color = 0xFFFFDC33U;
+                         pr.label = "荧光笔";
+                         c->win->control->getSettings()->setFavoritePen(c->idx, pr);
+                         c->win->syncFavoritePenSelection();
+                         if (c->refreshUi) c->refreshUi();
+                     }),
+                     ctx);
+    for (int si = 0; si < 3; ++si) {
+        g_signal_connect(ctx->sizeBtns[si], "clicked",
+                         G_CALLBACK(+[](GtkButton* b, gpointer p) {
+                             auto* c = static_cast<EditorCtx*>(p);
+                             auto pr = c->win->control->getSettings()->getFavoritePen(c->idx);
+                             pr.size = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "fav-size-val"));
+                             c->win->control->getSettings()->setFavoritePen(c->idx, pr);
+                             c->win->syncFavoritePenSelection();
+                             if (c->refreshUi) c->refreshUi();
+                         }),
+                         ctx);
+    }
+    g_signal_connect(ctx->opScale, "value-changed",
+                     G_CALLBACK(+[](GtkRange* rg, gpointer p) {
+                         auto* c = static_cast<EditorCtx*>(p);
+                         if (c->syncing) return;
+                         const int op = static_cast<int>(std::lround(gtk_range_get_value(rg)));
+                         gtk_label_set_text(GTK_LABEL(c->opVal), (std::to_string(op) + "%").c_str());
+                         auto pr = c->win->control->getSettings()->getFavoritePen(c->idx);
+                         pr.opacity = op;
+                         c->win->control->getSettings()->setFavoritePen(c->idx, pr);
+                         c->win->syncFavoritePenSelection();
+                     }),
+                     ctx);
+    g_signal_connect(ctx->chkStraight, "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* tb, gpointer p) {
+                         auto* c = static_cast<EditorCtx*>(p);
+                         if (c->syncing) return;
+                         auto pr = c->win->control->getSettings()->getFavoritePen(c->idx);
+                         pr.drawingType = gtk_toggle_button_get_active(tb)
+                                                  ? static_cast<int>(DRAWING_TYPE_LINE)
+                                                  : static_cast<int>(DRAWING_TYPE_DEFAULT);
+                         c->win->control->getSettings()->setFavoritePen(c->idx, pr);
+                         c->win->syncFavoritePenSelection();
+                     }),
+                     ctx);
+
+    // Quick actions row: save current / reorder left-right / reset defaults
+    GtkWidget* actRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    GtkWidget* btnSaveCur = gtk_button_new_with_label("存入当前");
+    gtk_button_set_relief(GTK_BUTTON(btnSaveCur), GTK_RELIEF_NONE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnSaveCur), "hl-opacity-chip");
+    g_signal_connect(btnSaveCur, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer p) {
+                         auto* c = static_cast<EditorCtx*>(p);
+                         c->win->saveCurrentToFavoritePenSlot(c->idx);
+                         gtk_popover_popdown(GTK_POPOVER(c->popover));
+                     }),
+                     ctx);
+    gtk_box_pack_start(GTK_BOX(actRow), btnSaveCur, TRUE, TRUE, 0);
+
+    if (idx > 0) {
+        GtkWidget* bL = gtk_button_new_with_label("← 左移");
+        gtk_button_set_relief(GTK_BUTTON(bL), GTK_RELIEF_NONE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(bL), "hl-opacity-chip");
+        g_signal_connect(bL, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer p) {
+                             auto* c = static_cast<EditorCtx*>(p);
+                             c->win->swapFavoritePenSlots(c->idx, c->idx - 1);
+                             gtk_popover_popdown(GTK_POPOVER(c->popover));
+                         }),
+                         ctx);
+        gtk_box_pack_start(GTK_BOX(actRow), bL, FALSE, FALSE, 0);
+    }
+    if (idx + 1 < Settings::FAVORITE_PEN_COUNT) {
+        GtkWidget* bR = gtk_button_new_with_label("右移 →");
+        gtk_button_set_relief(GTK_BUTTON(bR), GTK_RELIEF_NONE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(bR), "hl-opacity-chip");
+        g_signal_connect(bR, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer p) {
+                             auto* c = static_cast<EditorCtx*>(p);
+                             c->win->swapFavoritePenSlots(c->idx, c->idx + 1);
+                             gtk_popover_popdown(GTK_POPOVER(c->popover));
+                         }),
+                         ctx);
+        gtk_box_pack_start(GTK_BOX(actRow), bR, FALSE, FALSE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(root), actRow, FALSE, FALSE, 0);
+
+    GtkWidget* btnReset = gtk_button_new_with_label("恢复 4 支默认收藏笔");
+    gtk_button_set_relief(GTK_BUTTON(btnReset), GTK_RELIEF_NONE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnReset), "hl-opacity-chip");
+    g_signal_connect(btnReset, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer p) {
+                         auto* c = static_cast<EditorCtx*>(p);
+                         c->win->control->getSettings()->resetFavoritePenDefaults();
+                         c->win->control->getSettings()->save();
+                         c->win->syncFavoritePenSelection();
+                         gtk_popover_popdown(GTK_POPOVER(c->popover));
+                     }),
+                     ctx);
+    gtk_box_pack_start(GTK_BOX(root), btnReset, FALSE, FALSE, 0);
+
+    g_signal_connect_data(
+            popover, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer p) { delete static_cast<EditorCtx*>(p); }), ctx,
+            nullptr, GConnectFlags(0));
+
+    gtk_container_add(GTK_CONTAINER(popover), root);
+    refreshUi();
+    gtk_widget_show_all(root);
+    gtk_popover_popup(GTK_POPOVER(popover));
 }
 
 void MainWindow::applyFavoritePenSlot(size_t idx) {
@@ -6427,13 +6884,15 @@ void MainWindow::applyFavoritePenSlot(size_t idx) {
     ToolHandler* th = this->control->getToolHandler();
     const ToolType tt = (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER)) ? TOOL_HIGHLIGHTER : TOOL_PEN;
     th->selectTool(tt);
+    if (tt == TOOL_HIGHLIGHTER) {
+        th->setHighlighterOpacityPercent(std::clamp(preset.opacity, 20, 70), false);
+    }
     th->setColor(Color(preset.color), true);
     th->setSize(static_cast<ToolSize>(std::clamp(preset.size, 0, 4)));
     th->setLineStyle(StrokeStyle::parseStyle(preset.lineStyle));
     th->setDrawingType(static_cast<DrawingType>(preset.drawingType));
     th->fireToolChanged();
     syncToolbarForToolState(true);
-    showQuickToolToast("收藏笔 · " + preset.label, Color(preset.color), false);
 }
 
 void MainWindow::saveCurrentToFavoritePenSlot(size_t idx) {
@@ -6452,13 +6911,13 @@ void MainWindow::saveCurrentToFavoritePenSlot(size_t idx) {
     preset.toolType = static_cast<int>(tt);
     preset.color = static_cast<uint32_t>(th->getTool(tt).getColor()) | 0xFF000000U;
     preset.size = static_cast<int>(th->getTool(tt).getSize());
+    preset.opacity = (tt == TOOL_HIGHLIGHTER) ? th->getHighlighterOpacityPercent() : 100;
     preset.lineStyle = StrokeStyle::formatStyle(th->getTool(tt).getLineStyle());
     preset.drawingType = static_cast<int>(th->getTool(tt).getDrawingType());
     const char* sizeLbl = (preset.size <= 1) ? "细" : ((preset.size == 2) ? "中" : "粗");
     preset.label = std::string(tt == TOOL_HIGHLIGHTER ? "荧光笔" : "钢笔") + " · " + sizeLbl;
     this->control->getSettings()->setFavoritePen(idx, preset);
     syncFavoritePenSelection();
-    showQuickToolToast("已存入收藏槽 " + std::to_string(idx + 1) + " · " + preset.label, Color(preset.color), false);
 }
 
 void MainWindow::syncFavoritePenSelection() {
@@ -6470,6 +6929,7 @@ void MainWindow::syncFavoritePenSelection() {
     const ToolType curType = th->getToolbarToolType();
     const uint32_t curColor = static_cast<uint32_t>(th->getColorMaskAlpha()) & 0x00FFFFFFU;
     const int curSize = static_cast<int>(th->getSize(SelectedTool::toolbar));
+    const int curOp = (curType == TOOL_HIGHLIGHTER) ? th->getHighlighterOpacityPercent() : 100;
     const int curDraw = static_cast<int>(th->getDrawingType(SelectedTool::toolbar));
     const bool isWriting = (curType == TOOL_PEN || curType == TOOL_HIGHLIGHTER);
 
@@ -6478,13 +6938,18 @@ void MainWindow::syncFavoritePenSelection() {
             continue;
         }
         const auto& preset = s->getFavoritePen(i);
-        const std::string tip =
-                "收藏笔 " + std::to_string(i + 1) + " · " + preset.label + "\n左键一键切换 · 右键存入当前画笔";
+        std::string tip = "收藏笔 " + std::to_string(i + 1) + " · " + preset.label;
+        if (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER)) {
+            tip += " (" + std::to_string(std::clamp(preset.opacity, 20, 70)) + "%)";
+        }
+        tip += "\n左键切换 · 右键/长按编辑与排序";
         gtk_widget_set_tooltip_text(this->favPenBtns[i], tip.c_str());
 
+        const bool opMatch = (curType != TOOL_HIGHLIGHTER) ||
+                             (std::abs(std::clamp(preset.opacity, 20, 70) - curOp) <= 1);
         const bool matched = isWriting && (preset.toolType == static_cast<int>(curType)) &&
                              ((preset.color & 0x00FFFFFFU) == curColor) && (preset.size == curSize) &&
-                             (preset.drawingType == curDraw);
+                             (preset.drawingType == curDraw) && opMatch;
         GtkStyleContext* sc = gtk_widget_get_style_context(this->favPenBtns[i]);
         if (matched) {
             gtk_style_context_add_class(sc, "active");
@@ -6519,7 +6984,21 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
         return;
     }
 
-    auto compensateScroll = [this, oldShelfH]() {
+    // Capture viewport-center PDF coordinate before shelf height changes so the line stays locked
+    size_t anchorPage = npos;
+    double anchorCenterPdfY = 0.0;
+    bool hasCenterAnchor = false;
+    if (this->xournal) {
+        anchorPage = this->xournal->getCurrentPage();
+        if (anchorPage != npos) {
+            if (auto vis = std::unique_ptr<xoj::util::Rectangle<double>>(this->xournal->getVisibleRect(anchorPage))) {
+                anchorCenterPdfY = vis->y + vis->height * 0.5;
+                hasCenterAnchor = true;
+            }
+        }
+    }
+
+    auto lockViewportCenter = [this, hasCenterAnchor, anchorPage, anchorCenterPdfY, oldShelfH]() {
         if (!this->xournal || !this->xournal->getWidget()) {
             return;
         }
@@ -6529,6 +7008,44 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
         }
         GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sw));
         if (!vadj) {
+            return;
+        }
+        if (hasCenterAnchor && anchorPage != npos) {
+            if (XojPageView* pv = this->xournal->getViewFor(anchorPage)) {
+                const double zoom = this->xournal->getZoom();
+                const auto pagePix = pv->getPixelPosition();
+                const double pageSize = gtk_adjustment_get_page_size(vadj);
+                const double upper = std::max(0.0, gtk_adjustment_get_upper(vadj) - pageSize);
+                const double targetVal = pagePix.y + anchorCenterPdfY * zoom - pageSize * 0.5;
+                gtk_adjustment_set_value(vadj, std::clamp(targetVal, 0.0, upper));
+            }
+            struct RelockCtx {
+                MainWindow* win;
+                size_t page;
+                double pdfY;
+            };
+            auto* rc = new RelockCtx{this, anchorPage, anchorCenterPdfY};
+            g_idle_add(
+                    +[](gpointer p) -> gboolean {
+                        auto* r = static_cast<RelockCtx*>(p);
+                        if (r->win && r->win->xournal && r->win->xournal->getWidget()) {
+                            GtkWidget* sw2 = gtk_widget_get_ancestor(r->win->xournal->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
+                            if (sw2) {
+                                GtkAdjustment* va = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sw2));
+                                XojPageView* pv = r->win->xournal->getViewFor(r->page);
+                                if (va && pv) {
+                                    const double z = r->win->xournal->getZoom();
+                                    const auto pp = pv->getPixelPosition();
+                                    const double ps = gtk_adjustment_get_page_size(va);
+                                    const double up = std::max(0.0, gtk_adjustment_get_upper(va) - ps);
+                                    gtk_adjustment_set_value(va, std::clamp(pp.y + r->pdfY * z - ps * 0.5, 0.0, up));
+                                }
+                            }
+                        }
+                        delete r;
+                        return G_SOURCE_REMOVE;
+                    },
+                    rc);
             return;
         }
         int newShelfH = 0;
@@ -6559,7 +7076,7 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
         if (this->drawModeBadgeBtn) {
             gtk_widget_hide(this->drawModeBadgeBtn);
         }
-        compensateScroll();
+        lockViewportCenter();
         updateSearchCardOffset();
         showQuickToolToast("阅读模式 · 划词翻译与链接直跳", Color{0xFF295FCFU}, false);
     } else {
@@ -6581,7 +7098,7 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
             th->getTool(TOOL_HIGHLIGHTER).setDrawingType(static_cast<DrawingType>(this->hlDrawingTypeBeforeReader));
             th->fireToolChanged();
         }
-        compensateScroll();
+        lockViewportCenter();
         updateSearchCardOffset();
         syncToolbarForToolState(true);
         if (fromStylusAutoWake) {

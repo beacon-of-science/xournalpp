@@ -83,7 +83,7 @@ protected:
     void calcSize() const override;
 
 public:
-    std::vector<XojPdfRectangle> findText(const std::string& search) const;
+    std::vector<XojPdfRectangle> findText(const std::string& search, bool caseSensitive = false) const;
 
 private:
     XojFont font;

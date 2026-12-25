@@ -1156,8 +1156,8 @@ auto Control::getCurrentPageNo() const -> size_t {
 }
 
 auto Control::searchTextOnPage(const std::string& text, size_t pageNumber, size_t index, size_t* occurrences,
-                               XojPdfRectangle* matchRect) -> bool {
-    return getWindow()->getXournal()->searchTextOnPage(text, pageNumber, index, occurrences, matchRect);
+                               XojPdfRectangle* matchRect, bool caseSensitive) -> bool {
+    return getWindow()->getXournal()->searchTextOnPage(text, pageNumber, index, occurrences, matchRect, caseSensitive);
 }
 
 auto Control::getCurrentPage() -> PageRef {
@@ -2816,14 +2816,6 @@ void Control::setLineStyle(const string& style) {
     this->toolHandler->setLineStyle(stl);
     if (this->win) {
         this->win->notifyToolColorChanged();
-        const auto& dashes = stl.getDashes();
-        const char* lbl = "钢笔 · 实线";
-        if (dashes.size() == 2) {
-            lbl = (dashes[0] <= 1.2) ? "钢笔 · 点线" : "钢笔 · 横虚线";
-        } else if (dashes.size() >= 4) {
-            lbl = "钢笔 · 点划线";
-        }
-        this->win->showQuickToolToast(lbl, this->toolHandler->getColor(), false);
     }
 }
 
@@ -2836,10 +2828,6 @@ void Control::setEraserType(EraserType type) {
     this->toolHandler->setEraserType(type);
     if (this->win && type != ERASER_TYPE_NONE) {
         this->win->notifyToolColorChanged();
-        const char* lbl = (type == ERASER_TYPE_DELETE_STROKE) ? "橡皮 · 删除整笔" :
-                          (type == ERASER_TYPE_WHITEOUT)      ? "橡皮 · 留白遮盖" :
-                                                                "橡皮 · 局部擦除";
-        this->win->showQuickToolToast(lbl, Color(0xFF94A3B8U), true);
     }
 }
 

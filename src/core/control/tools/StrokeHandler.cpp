@@ -104,19 +104,50 @@ bool StrokeHandler::trySnapToStraightLine() {
         const double perp = std::abs(dx * (pts[i].y - p0.y) - dy * (pts[i].x - p0.x)) / chord;
         maxPerp = std::max(maxPerp, perp);
     }
-    if (pathLen > chord * 1.22 || maxPerp > std::max(5.5, chord * 0.085)) {
+
+    // Reject sharp turns / corners so math symbols like square roots & hooks are never flattened
+    int lastSegIdx = -1;
+    double lastDx = 0.0;
+    double lastDy = 0.0;
+    double lastLen = 0.0;
+    for (size_t i = 1; i < pts.size(); ++i) {
+        const double sdx = pts[i].x - pts[lastSegIdx < 0 ? 0 : static_cast<size_t>(lastSegIdx)].x;
+        const double sdy = pts[i].y - pts[lastSegIdx < 0 ? 0 : static_cast<size_t>(lastSegIdx)].y;
+        const double slen = std::hypot(sdx, sdy);
+        if (slen < 4.5) {
+            continue;
+        }
+        if (lastLen >= 4.5) {
+            const double cosAng = (sdx * lastDx + sdy * lastDy) / (slen * lastLen);
+            if (cosAng < 0.15) {
+                return false;
+            }
+        }
+        lastDx = sdx;
+        lastDy = sdy;
+        lastLen = slen;
+        lastSegIdx = static_cast<int>(i);
+    }
+
+    const bool isHighlighter = (this->stroke->getToolType() == StrokeTool::HIGHLIGHTER);
+    const double rawAngleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
+    const double nearHorizDeg = isHighlighter ? 4.5 : 3.5;
+    const bool isNearHoriz = (rawAngleDeg <= nearHorizDeg || rawAngleDeg >= 180.0 - nearHorizDeg);
+    const double perpTol = (isHighlighter && isNearHoriz) ? std::max(7.5, chord * 0.105) : std::max(5.5, chord * 0.085);
+    const double lenTol = (isHighlighter && isNearHoriz) ? 1.26 : 1.22;
+    if (pathLen > chord * lenTol || maxPerp > perpTol) {
         return false;
     }
 
-    // Apply gentle 3.5-degree horizontal / vertical snap
+    // Apply gentle horizontal / vertical snap
     Point endPt = p1;
-    const double angleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
-    if (angleDeg <= 3.5 || angleDeg >= 176.5) {
+    if (isNearHoriz) {
         endPt.y = p0.y;
-    } else if (std::abs(angleDeg - 90.0) <= 3.5) {
+    } else if (std::abs(rawAngleDeg - 90.0) <= 3.5) {
         endPt.x = p0.x;
     }
 
+    this->preSnapPoints = pts;
     this->holdSnappedLine = true;
     this->holdAnchorStart = p0;
     this->holdSnappedWidth = this->hasPressure ? this->stroke->getAvgPressure() : Point::NO_PRESSURE;
@@ -134,13 +165,28 @@ void StrokeHandler::updateSnappedLineEndpoint(const Point& rawPagePt) {
     if (!this->stroke || !this->holdSnappedLine) {
         return;
     }
-    Point endPt = rawPagePt;
-    const double dx = endPt.x - this->holdAnchorStart.x;
-    const double dy = endPt.y - this->holdAnchorStart.y;
+    const double dx = rawPagePt.x - this->holdAnchorStart.x;
+    const double dy = rawPagePt.y - this->holdAnchorStart.y;
     const double dist = std::hypot(dx, dy);
+
+    // Pull stylus back near start anchor without lifting to revert to the original freehand stroke
+    if (dist < 9.0 && this->preSnapPoints.size() >= 2) {
+        this->holdSnappedLine = false;
+        this->stroke->deletePointsFrom(0);
+        for (const auto& pt: this->preSnapPoints) {
+            this->stroke->addPoint(pt);
+        }
+        this->preSnapPoints.clear();
+        this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+        return;
+    }
+
+    Point endPt = rawPagePt;
     if (dist > 8.0) {
+        const bool isHighlighter = (this->stroke->getToolType() == StrokeTool::HIGHLIGHTER);
+        const double nearHorizDeg = isHighlighter ? 4.5 : 3.5;
         const double angleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
-        if (angleDeg <= 3.5 || angleDeg >= 176.5) {
+        if (angleDeg <= nearHorizDeg || angleDeg >= 180.0 - nearHorizDeg) {
             endPt.y = this->holdAnchorStart.y;
         } else if (std::abs(angleDeg - 90.0) <= 3.5) {
             endPt.x = this->holdAnchorStart.x;
@@ -243,6 +289,7 @@ void StrokeHandler::drawSegmentTo(const Point& point) {
 void StrokeHandler::onSequenceCancelEvent() {
     cancelHoldTimer();
     this->holdSnappedLine = false;
+    this->preSnapPoints.clear();
     if (this->stroke) {
         this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST,
                                          Range(this->stroke->getBoundingBox()));
@@ -285,6 +332,7 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double zo
     }
     const bool wasSnapped = this->holdSnappedLine;
     this->holdSnappedLine = false;
+    this->preSnapPoints.clear();
     if (!wasSnapped) {
         finalizeStroke(pos.pressure);
     } else {
@@ -387,6 +435,7 @@ void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom
     this->buttonDownPoint.y = pos.y / zoom;
     this->currentZoom = zoom;
     this->holdSnappedLine = false;
+    this->preSnapPoints.clear();
     this->holdLastRawPos = this->buttonDownPoint;
     cancelHoldTimer();
 

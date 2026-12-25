@@ -13,6 +13,7 @@
 
 #include <glib.h>
 
+#include "LocalAcademicStore.h"
 #include "Win32DpapiSecret.h"
 
 #ifdef _WIN32
@@ -28,6 +29,9 @@ namespace AcademicTranslate {
 namespace {
 
 const std::vector<ProviderPreset> kPresets = {
+        {"smart_free", "智能免 Key（推荐）", "", "", "", true, false, false},
+        {"edge_free", "微软 Edge 免 Key", "", "", "", true, false, false},
+        {"offline_local", "纯本机离线词典", "", "", "", true, false, false},
         {"deepseek", "DeepSeek 学术", "https://api.deepseek.com/chat/completions", "deepseek-chat", "", false, false,
          true},
         {"qwen", "通义千问 (百炼)", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus",
@@ -347,6 +351,34 @@ std::string randomSalt() {
     return std::to_string(rng() % 900000000ULL + 100000000ULL);
 }
 
+std::string buildSessionGlossarySig(const std::vector<std::pair<std::string, std::string>>& g) {
+    if (g.empty()) return {};
+    std::string s;
+    for (const auto& [k, v]: g) {
+        s += k;
+        s.push_back('=');
+        s += v;
+        s.push_back(';');
+    }
+    return TranslateCrypto::sha256Hex(s).substr(0, 12);
+}
+
+std::string appendMatchedTermsFooter(const std::string& baseTranslation, const std::string& srcText,
+                                     const std::string& domain,
+                                     const std::vector<std::pair<std::string, std::string>>& sessionGlossary) {
+    const auto terms = LocalAcademicStore::instance().matchDomainTermsInText(srcText, domain, sessionGlossary);
+    if (terms.empty()) {
+        return baseTranslation;
+    }
+    std::ostringstream oss;
+    oss << baseTranslation << "\n\n【专业术语】";
+    for (size_t i = 0; i < terms.size(); ++i) {
+        if (i > 0) oss << " · ";
+        oss << terms[i].first << " → " << terms[i].second;
+    }
+    return oss.str();
+}
+
 std::string buildAcademicSystemPrompt(const TranslationRequest& req) {
     const std::string target = req.config.targetLang.empty() ? "简体中文" : req.config.targetLang;
     if (req.granularity == SelectionGranularity::VisionFormula) {
@@ -387,13 +419,22 @@ std::string buildAcademicUserContent(const TranslationRequest& req) {
         if (!req.context.surroundingParagraph.empty()) {
             oss << "<surrounding_paragraph>\n" << req.context.surroundingParagraph << "\n</surrounding_paragraph>\n\n";
         }
+        if (!req.context.glossary.empty()) {
+            oss << "<glossary>\n";
+            for (const auto& [term, zh]: req.context.glossary) {
+                oss << "- " << term << " => " << zh << "\n";
+            }
+            oss << "</glossary>\n\n";
+        }
     }
-    if (!req.context.glossary.empty()) {
-        oss << "<glossary>\n";
-        for (const auto& [term, zh]: req.context.glossary) {
+    const auto domainHits = LocalAcademicStore::instance().matchDomainTermsInText(
+            req.text, req.config.domainGlossary, req.context.glossary);
+    if (!domainHits.empty()) {
+        oss << "<domain_terms>\n";
+        for (const auto& [term, zh]: domainHits) {
             oss << "- " << term << " => " << zh << "\n";
         }
-        oss << "</glossary>\n\n";
+        oss << "</domain_terms>\n\n";
     }
     oss << "<target_text>\n" << req.text << "\n</target_text>";
     return oss.str();
@@ -569,6 +610,255 @@ bool runWinHttpPost(const std::string& url,
 }
 #endif
 
+#ifdef _WIN32
+bool runWinHttpGet(const std::string& url,
+                   const std::vector<std::wstring>& headers,
+                   int timeoutMs,
+                   std::string& outBody,
+                   std::function<void(HINTERNET)> setActiveHandle,
+                   std::function<bool()> isCancelled,
+                   DWORD& outStatusCode,
+                   std::string& outErrMsg) {
+    outStatusCode = 0;
+    outBody.clear();
+    ParsedUrl pu;
+    if (!crackUrl(url, pu)) {
+        outErrMsg = "无效的 URL：" + url;
+        return false;
+    }
+    const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET hSession = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/131.0", accessType,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        outErrMsg = "无法初始化 WinHTTP 会话。";
+        return false;
+    }
+    WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        outErrMsg = "无法连接主机。";
+        return false;
+    }
+    const DWORD flags = pu.isHttps ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", pu.pathAndQuery.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        outErrMsg = "无法创建 GET 请求。";
+        return false;
+    }
+    setActiveHandle(hRequest);
+    if (isCancelled()) {
+        setActiveHandle(nullptr);
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+    std::wstring hdrBlock;
+    for (const auto& h: headers) {
+        hdrBlock += h;
+        hdrBlock += L"\r\n";
+    }
+    BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
+                                 static_cast<DWORD>(hdrBlock.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
+        setActiveHandle(nullptr);
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        if (!isCancelled()) {
+            outErrMsg = "GET 请求失败";
+        }
+        return false;
+    }
+    DWORD statusSize = sizeof(outStatusCode);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                        &outStatusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    char buf[4096];
+    DWORD bytesRead = 0;
+    while (!isCancelled()) {
+        if (!WinHttpReadData(hRequest, buf, sizeof(buf), &bytesRead) || bytesRead == 0) {
+            break;
+        }
+        outBody.append(buf, bytesRead);
+        if (outBody.size() > 1024 * 512) {
+            break;
+        }
+    }
+    setActiveHandle(nullptr);
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return outStatusCode >= 200 && outStatusCode < 300 && !isCancelled();
+}
+
+/// Fetches & caches Microsoft Edge anonymous translation JWT token (valid ~10 min; cached for 7 min).
+bool getEdgeFreeToken(std::string& outToken,
+                      std::function<void(HINTERNET)> setActiveHandle,
+                      std::function<bool()> isCancelled) {
+    static std::mutex tokMu;
+    static std::string cachedTok;
+    static std::chrono::steady_clock::time_point fetchedAt{};
+    {
+        std::lock_guard<std::mutex> lk(tokMu);
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+                                 std::chrono::steady_clock::now() - fetchedAt)
+                                 .count();
+        if (!cachedTok.empty() && age < 420) {
+            outToken = cachedTok;
+            return true;
+        }
+    }
+    std::string body;
+    DWORD status = 0;
+    std::string err;
+    std::vector<std::wstring> hdrs = {L"Accept: text/plain, */*"};
+    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 3500, body, setActiveHandle, isCancelled,
+                       status, err)) {
+        return false;
+    }
+    while (!body.empty() && (body.back() == '\r' || body.back() == '\n' || body.back() == ' ' || body.back() == '"')) {
+        body.pop_back();
+    }
+    if (!body.empty() && body.front() == '"') {
+        body.erase(body.begin());
+    }
+    if (body.size() < 40) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(tokMu);
+        cachedTok = body;
+        fetchedAt = std::chrono::steady_clock::now();
+    }
+    outToken = std::move(body);
+    return true;
+}
+
+bool translateViaEdgeFree(const std::string& text,
+                          std::string& outZh,
+                          std::function<void(HINTERNET)> setActiveHandle,
+                          std::function<bool()> isCancelled) {
+    std::string tok;
+    if (!getEdgeFreeToken(tok, setActiveHandle, isCancelled)) {
+        return false;
+    }
+    std::string body = "[{\"Text\":\"" + jsonEscape(text) + "\"}]";
+    std::vector<std::wstring> hdrs = {
+            L"Content-Type: application/json",
+            L"Authorization: Bearer " + utf8ToWide(tok),
+    };
+    std::string resp;
+    DWORD status = 0;
+    std::string err;
+    const std::string url =
+            "https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&to=zh-Hans";
+    if (!runWinHttpPost(url, hdrs, body,
+                        [&](const char* d, size_t n) {
+                            resp.append(d, n);
+                            return true;
+                        },
+                        setActiveHandle, isCancelled, status, err) ||
+        status < 200 || status >= 300) {
+        return false;
+    }
+    const size_t tpos = resp.find("\"translations\"");
+    if (tpos == std::string::npos) {
+        return false;
+    }
+    return findJsonStringField(resp, "text", outZh, tpos) && !outZh.empty();
+}
+
+bool translateViaGoogleGtx(const std::string& text,
+                           std::string& outZh,
+                           std::function<void(HINTERNET)> setActiveHandle,
+                           std::function<bool()> isCancelled) {
+    const std::string url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=" +
+                            urlEncode(text);
+    std::string resp;
+    DWORD status = 0;
+    std::string err;
+    if (!runWinHttpGet(url, {}, 3500, resp, setActiveHandle, isCancelled, status, err)) {
+        return false;
+    }
+    // Parse leading nested array: [[["译文1","orig1",...],["译文2","orig2",...]],...]
+    outZh.clear();
+    if (resp.size() < 4 || resp[0] != '[' || resp[1] != '[') {
+        return false;
+    }
+    size_t p = 2;
+    while (p < resp.size()) {
+        while (p < resp.size() && (std::isspace(static_cast<unsigned char>(resp[p])) || resp[p] == ',')) ++p;
+        if (p >= resp.size() || resp[p] == ']') break;
+        if (resp[p] != '[') break;
+        ++p;
+        while (p < resp.size() && std::isspace(static_cast<unsigned char>(resp[p]))) ++p;
+        std::string seg;
+        if (!parseJsonStringAt(resp, p, seg)) break;
+        outZh += seg;
+        int depth = 1;
+        while (p < resp.size() && depth > 0) {
+            if (resp[p] == '"') {
+                std::string dummy;
+                if (!parseJsonStringAt(resp, p, dummy)) break;
+                continue;
+            }
+            if (resp[p] == '[') ++depth;
+            else if (resp[p] == ']') --depth;
+            ++p;
+        }
+    }
+    return !outZh.empty();
+}
+
+bool translateViaYoudaoPublic(const std::string& text,
+                              std::string& outZh,
+                              std::function<void(HINTERNET)> setActiveHandle,
+                              std::function<bool()> isCancelled) {
+    const std::string url =
+            "https://fanyi.youdao.com/translate?&doctype=json&type=AUTO&i=" + urlEncode(text);
+    std::string resp;
+    DWORD status = 0;
+    std::string err;
+    if (!runWinHttpGet(url, {}, 3000, resp, setActiveHandle, isCancelled, status, err)) {
+        return false;
+    }
+    outZh.clear();
+    size_t pos = 0;
+    while (true) {
+        const size_t hit = resp.find("\"tgt\"", pos);
+        if (hit == std::string::npos) break;
+        std::string piece;
+        if (findJsonStringField(resp, "tgt", piece, hit)) {
+            outZh += piece;
+        }
+        pos = hit + 5;
+    }
+    return !outZh.empty();
+}
+
+bool lookupYoudaoPublicDict(const std::string& word,
+                            std::string& outExplain,
+                            std::function<void(HINTERNET)> setActiveHandle,
+                            std::function<bool()> isCancelled) {
+    const std::string url = "https://dict.youdao.com/suggest?num=3&ver=3.0&doctype=json&cache=false&le=en&q=" +
+                            urlEncode(word);
+    std::string resp;
+    DWORD status = 0;
+    std::string err;
+    if (!runWinHttpGet(url, {}, 1800, resp, setActiveHandle, isCancelled, status, err)) {
+        return false;
+    }
+    return findJsonStringField(resp, "explain", outExplain) && !outExplain.empty();
+}
+
+#endif
+
+
+
 }  // namespace
 
 const std::vector<ProviderPreset>& getProviderPresets() { return kPresets; }
@@ -635,6 +925,7 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                 bool doDone = false;
                 std::string finalTxt;
                 bool usedCtx = false;
+                std::string sourceBadge;
                 bool doErr = false;
                 std::string errMsg;
                 bool needsCfg = false;
@@ -651,6 +942,7 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                         doDone = true;
                         finalTxt.swap(s->finalText);
                         usedCtx = s->finalUsedContext;
+                        sourceBadge.swap(s->finalSourceBadge);
                         s->hasFinal = false;
                     }
                     if (s->hasError) {
@@ -667,8 +959,13 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                 }
                 if (doErr && cbs.onError) {
                     cbs.onError(errMsg, needsCfg);
-                } else if (doDone && cbs.onDone) {
-                    cbs.onDone(finalTxt, usedCtx);
+                } else if (doDone) {
+                    if (!sourceBadge.empty() && cbs.onSourceInfo) {
+                        cbs.onSourceInfo(sourceBadge);
+                    }
+                    if (cbs.onDone) {
+                        cbs.onDone(finalTxt, usedCtx);
+                    }
                 }
                 return G_SOURCE_REMOVE;
             },
@@ -687,7 +984,7 @@ void TranslationEngine::emitDelta(const std::shared_ptr<SharedState>& st, uint64
 }
 
 void TranslationEngine::emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full,
-                                 bool usedCtx) {
+                                 bool usedCtx, const std::string& sourceBadge) {
     if (st->activeGen.load() != gen) {
         return;
     }
@@ -696,6 +993,7 @@ void TranslationEngine::emitDone(const std::shared_ptr<SharedState>& st, uint64_
         st->hasFinal = true;
         st->finalText = full;
         st->finalUsedContext = usedCtx;
+        st->finalSourceBadge = sourceBadge;
     }
     scheduleFlushOnMain(st, gen);
 }
@@ -740,6 +1038,109 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 st->activeHttpHandle = h;
             }
         };
+
+        const bool isVisionReq = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
+        const std::string domainId = req.config.domainGlossary.empty() ? "eeg_bci" : req.config.domainGlossary;
+        const std::string sessSig = buildSessionGlossarySig(req.context.glossary);
+        const std::string cacheKey = LocalAcademicStore::makeCacheKey(
+                req.text, req.config.targetLang, provider, domainId, req.config.includePaperContext, sessSig);
+
+        // 0. SQLite local cache lookup (instantaneous, zero network / zero compute)
+        if (!isVisionReq && req.config.enableLocalCache && !req.bypassCache) {
+            std::string cachedProviderTag;
+            if (auto hit = LocalAcademicStore::instance().lookupCache(cacheKey, &cachedProviderTag)) {
+                const std::string badge =
+                        cachedProviderTag.empty() ? "⚡ 本地缓存" : ("⚡ 本地缓存 · " + cachedProviderTag);
+                emitDone(st, gen, *hit, false, badge);
+                return;
+            }
+        }
+
+        // 0.5 Zero-Key Smart Routing & Local Offline Academic Dictionary/Glossary
+        if (provider == "smart_free" || provider == "edge_free" || provider == "offline_local") {
+            if (isVisionReq && req.text.empty()) {
+                emitError(st, gen, "免 Key 文本通道不支持纯图片公式识别，请切至通义千问 / 硅基流动 / 本地 Ollama。", false);
+                return;
+            }
+
+            // Single word / short term fast path via local academic dictionary + optional Youdao public dict
+            const bool isWordOrShortTerm = (req.granularity == SelectionGranularity::WordOrTerm);
+            if (isWordOrShortTerm) {
+                auto localEntry = LocalAcademicStore::instance().lookupDictionaryEntry(req.text, domainId);
+                std::string onlineExplain;
+                if (provider != "offline_local") {
+                    lookupYoudaoPublicDict(req.text, onlineExplain, setHandle, isCancelled);
+                    if (isCancelled()) return;
+                }
+                if (localEntry || !onlineExplain.empty()) {
+                    std::ostringstream oss;
+                    if (localEntry) {
+                        if (!localEntry->phonetic.empty()) {
+                            oss << localEntry->phonetic << "\n";
+                        }
+                        if (localEntry->fromDomainGlossary) {
+                            oss << "【" << getDomainGlossaryDisplayName(domainId) << "首选译名】"
+                                << localEntry->meaning << "\n";
+                        } else {
+                            oss << (localEntry->pos.empty() ? "" : localEntry->pos + " ") << localEntry->meaning << "\n";
+                        }
+                        if (!localEntry->domainNote.empty()) {
+                            oss << "说明：" << localEntry->domainNote << "\n";
+                        }
+                    }
+                    if (!onlineExplain.empty()) {
+                        oss << (localEntry ? "\n【有道公开词典】" : "") << onlineExplain;
+                    }
+                    const std::string finalDict = oss.str();
+                    const std::string srcTag =
+                            onlineExplain.empty() ? "📖 本地学术词典" : "📖 本地术语 + 有道词典";
+                    if (req.config.enableLocalCache) {
+                        LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, srcTag,
+                                                                domainId, finalDict);
+                    }
+                    emitDone(st, gen, finalDict, false, srcTag);
+                    return;
+                }
+            }
+
+            if (provider == "offline_local") {
+                const std::string fb = LocalAcademicStore::instance().buildOfflineFallbackText(
+                        req.text, domainId, req.context.glossary);
+                emitDone(st, gen, fb, false, "🔒 纯本机离线词典");
+                return;
+            }
+
+            std::string translated;
+            std::string hitBadge;
+            if (translateViaEdgeFree(req.text, translated, setHandle, isCancelled)) {
+                hitBadge = "🌐 免 Key · Edge";
+            } else if (!isCancelled() && provider == "smart_free" &&
+                       translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled)) {
+                hitBadge = "🌐 免 Key · 有道";
+            } else if (!isCancelled() && provider == "smart_free" &&
+                       translateViaGoogleGtx(req.text, translated, setHandle, isCancelled)) {
+                hitBadge = "🌐 免 Key · GTX";
+            }
+
+            if (isCancelled()) return;
+
+            if (!translated.empty()) {
+                const std::string withTerms =
+                        appendMatchedTermsFooter(translated, req.text, domainId, req.context.glossary);
+                if (req.config.enableLocalCache) {
+                    LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, hitBadge,
+                                                            domainId, withTerms);
+                }
+                emitDone(st, gen, withTerms, false, hitBadge);
+                return;
+            }
+
+            // Network unreachable / all free endpoints blocked -> seamless offline fallback (no API key prompt!)
+            const std::string fb =
+                    LocalAcademicStore::instance().buildOfflineFallbackText(req.text, domainId, req.context.glossary);
+            emitDone(st, gen, fb, false, "🔒 本机离线词典兜底（当前无网）");
+            return;
+        }
 
         // 1. Baidu Translate Open Platform (MD5 signed)
         if (provider == "baidu") {
@@ -942,7 +1343,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         TranslateCrypto::secureZero(apiKey);
 
         const bool usedCtx = req.config.includePaperContext &&
-                             (!req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty());
+                             (!req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty() ||
+                              !req.context.glossary.empty());
         std::string sseLineBuffer;
         std::string utf8TailBuffer;
         std::string fullResponse;
@@ -1028,7 +1430,11 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             emitError(st, gen, "未收到有效译文内容，请检查模型名称与接口地址。", false);
             return;
         }
-        emitDone(st, gen, fullResponse, usedCtx);
+        if (!isVisionReq && req.config.enableLocalCache) {
+            LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, preset.displayName,
+                                                    domainId, fullResponse);
+        }
+        emitDone(st, gen, fullResponse, usedCtx, preset.displayName);
 #endif
     }).detach();
 }

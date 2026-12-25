@@ -83,6 +83,9 @@ public:
     virtual void renderForPrinting(cairo_t* cr) const = 0;
 
     virtual std::vector<XojPdfRectangle> findText(const std::string& text) = 0;
+    virtual std::vector<XojPdfRectangle> findTextCase(const std::string& text, bool /*caseSensitive*/) {
+        return findText(text);
+    }
 
     /// Retrieve the text contained in the provided rectangle using the given
     /// selection style.

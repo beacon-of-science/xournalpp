@@ -52,16 +52,16 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     g_signal_connect(theMainWindow->get("pdfTbStrikethrough"), "clicked", G_CALLBACK(this->strikethroughCb), this);
     g_signal_connect(theMainWindow->get("pdfTbChangeType"), "clicked", G_CALLBACK(this->switchSelectTypeCb), this);
 
-    // Rebuild legacy vertical GtkGrid inside GtkRevealer into a sleek horizontal pill:
-    // [译 翻译 | 复制 | 高亮 | 下划线 | 删除线 | 切换框选]
-    GtkWidget* btCopy = theMainWindow->get("pdfTbCopyText");
-    GtkWidget* btHl = theMainWindow->get("pdfTbHighlight");
-    GtkWidget* btUl = theMainWindow->get("pdfTbUnderline");
-    GtkWidget* btSt = theMainWindow->get("pdfTbStrikethrough");
-    GtkWidget* btChg = theMainWindow->get("pdfTbChangeType");
+    // Rebuild legacy vertical GtkGrid inside GtkRevealer into a sleek horizontal pill
+    // with independent text-highlight color dot, right-click swatch/order menu & collision-aware placement.
+    this->btnCopy = theMainWindow->get("pdfTbCopyText");
+    this->btnHl = theMainWindow->get("pdfTbHighlight");
+    this->btnUl = theMainWindow->get("pdfTbUnderline");
+    this->btnSt = theMainWindow->get("pdfTbStrikethrough");
+    this->btnChg = theMainWindow->get("pdfTbChangeType");
 
-    GtkWidget* pillBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    gtk_style_context_add_class(gtk_widget_get_style_context(pillBox), "modern-pdf-sel-pill");
+    this->pillBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->pillBox), "modern-pdf-sel-pill");
 
     this->btnTranslate = gtk_button_new_with_label("翻译");
     gtk_button_set_relief(GTK_BUTTON(this->btnTranslate), GTK_RELIEF_NONE);
@@ -69,12 +69,10 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     gtk_widget_set_tooltip_text(this->btnTranslate, "学术语境翻译 (T / Ctrl+T)");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnTranslate), "pdf-sel-translate-btn");
     g_signal_connect(this->btnTranslate, "clicked", G_CALLBACK(this->translateCb), this);
-    gtk_box_pack_start(GTK_BOX(pillBox), this->btnTranslate, FALSE, FALSE, 0);
 
-    GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
-    gtk_widget_set_margin_top(sep, 4);
-    gtk_widget_set_margin_bottom(sep, 4);
-    gtk_box_pack_start(GTK_BOX(pillBox), sep, FALSE, FALSE, 2);
+    this->pillSep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_top(this->pillSep, 4);
+    gtk_widget_set_margin_bottom(this->pillSep, 4);
 
     auto reparentBtn = [&](GtkWidget* btn) {
         if (!btn) {
@@ -92,30 +90,190 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
             }
         }
         if (img && GTK_IS_IMAGE(img)) {
-            gtk_image_set_pixel_size(GTK_IMAGE(img), 22);
+            gtk_image_set_pixel_size(GTK_IMAGE(img), 20);
         }
         gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(btn, FALSE);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "pdf-sel-action-btn");
-        gtk_box_pack_start(GTK_BOX(pillBox), btn, FALSE, FALSE, 0);
         g_object_unref(btn);
     };
-    reparentBtn(btCopy);
-    reparentBtn(btHl);
-    reparentBtn(btUl);
-    reparentBtn(btSt);
-    reparentBtn(btChg);
+    reparentBtn(this->btnCopy);
+    reparentBtn(this->btnHl);
+    reparentBtn(this->btnUl);
+    reparentBtn(this->btnSt);
+    reparentBtn(this->btnChg);
+
+    // Embed live highlight color swatch dot beside the Highlight icon
+    if (this->btnHl) {
+        GtkWidget* oldChild = gtk_bin_get_child(GTK_BIN(this->btnHl));
+        if (oldChild) {
+            g_object_ref(oldChild);
+            gtk_container_remove(GTK_CONTAINER(this->btnHl), oldChild);
+        }
+        GtkWidget* hlInner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+        if (oldChild) {
+            gtk_box_pack_start(GTK_BOX(hlInner), oldChild, FALSE, FALSE, 0);
+            g_object_unref(oldChild);
+        }
+        this->hlColorDot = gtk_drawing_area_new();
+        gtk_widget_set_size_request(this->hlColorDot, 11, 11);
+        gtk_widget_set_valign(this->hlColorDot, GTK_ALIGN_CENTER);
+        g_signal_connect(this->hlColorDot, "draw",
+                         G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                             auto* self = static_cast<PdfFloatingToolbox*>(p);
+                             uint32_t argb = 0xFFFFDC33U;
+                             if (self && self->theMainWindow && self->theMainWindow->getControl() &&
+                                 self->theMainWindow->getControl()->getSettings()) {
+                                 argb = self->theMainWindow->getControl()->getSettings()->getPdfTextMarkupColor();
+                             }
+                             const double r = ((argb >> 16) & 0xFFU) / 255.0;
+                             const double g = ((argb >> 8) & 0xFFU) / 255.0;
+                             const double b = (argb & 0xFFU) / 255.0;
+                             const double ww = gtk_widget_get_allocated_width(w);
+                             const double hh = gtk_widget_get_allocated_height(w);
+                             cairo_arc(cr, ww * 0.5, hh * 0.5, std::min(ww, hh) * 0.44, 0.0, 2.0 * M_PI);
+                             cairo_set_source_rgb(cr, r, g, b);
+                             cairo_fill_preserve(cr);
+                             cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.28);
+                             cairo_set_line_width(cr, 1.0);
+                             cairo_stroke(cr);
+                             return FALSE;
+                         }),
+                         this);
+        gtk_box_pack_start(GTK_BOX(hlInner), this->hlColorDot, FALSE, FALSE, 0);
+        gtk_container_add(GTK_CONTAINER(this->btnHl), hlInner);
+        gtk_widget_set_tooltip_text(this->btnHl, "文本高亮（右键更换高亮颜色或调整按钮顺序）");
+
+        gtk_widget_add_events(this->btnHl, GDK_BUTTON_PRESS_MASK);
+        auto onHlRightClick = +[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
+            if (!ev || ev->button != 3) {
+                return FALSE;
+            }
+            auto* self = static_cast<PdfFloatingToolbox*>(p);
+            Settings* s = (self && self->theMainWindow && self->theMainWindow->getControl())
+                                  ? self->theMainWindow->getControl()->getSettings()
+                                  : nullptr;
+            if (!s) {
+                return FALSE;
+            }
+            GtkWidget* menu = gtk_menu_new();
+            struct SwCtx {
+                PdfFloatingToolbox* self;
+                uint32_t col;
+            };
+            for (const auto& sw: ToolHandler::HIGHLIGHTER_SWATCHES) {
+                GtkWidget* mi = gtk_menu_item_new_with_label(sw.name);
+                auto onSw = +[](GtkMenuItem*, gpointer cp) {
+                    auto* c = static_cast<SwCtx*>(cp);
+                    c->self->theMainWindow->getControl()->getSettings()->setPdfTextMarkupColor(
+                            static_cast<uint32_t>(c->col) | 0xFF000000U);
+                    c->self->refreshHighlightColorDot();
+                };
+                g_signal_connect_data(
+                        mi, "activate", G_CALLBACK(onSw),
+                        new SwCtx{self, static_cast<uint32_t>(sw.color)},
+                        [](gpointer cp, GClosure*) { delete static_cast<SwCtx*>(cp); }, GConnectFlags(0));
+                gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi);
+            }
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+            const bool hlFirst = s->isPdfToolboxHighlightFirst();
+            GtkWidget* miOrder = gtk_menu_item_new_with_label(hlFirst ? "将「翻译」排在首位" : "将「高亮」排在首位");
+            g_signal_connect(miOrder, "activate",
+                             G_CALLBACK(+[](GtkMenuItem*, gpointer cp) {
+                                 auto* selfPtr = static_cast<PdfFloatingToolbox*>(cp);
+                                 Settings* st = selfPtr->theMainWindow->getControl()->getSettings();
+                                 st->setPdfToolboxHighlightFirst(!st->isPdfToolboxHighlightFirst());
+                                 selfPtr->applyPillOrder();
+                             }),
+                             self);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), miOrder);
+
+            gtk_widget_show_all(menu);
+            g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
+            gtk_menu_popup_at_widget(GTK_MENU(menu), w, GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+                                     reinterpret_cast<const GdkEvent*>(ev));
+            return TRUE;
+        };
+        g_signal_connect(this->btnHl, "button-press-event", G_CALLBACK(onHlRightClick), this);
+    }
 
     if (GTK_IS_BIN(this->floatingToolbox)) {
         if (GtkWidget* oldChild = gtk_bin_get_child(GTK_BIN(this->floatingToolbox))) {
             gtk_container_remove(GTK_CONTAINER(this->floatingToolbox), oldChild);
         }
-        gtk_container_add(GTK_CONTAINER(this->floatingToolbox), pillBox);
+        gtk_container_add(GTK_CONTAINER(this->floatingToolbox), this->pillBox);
     }
-    gtk_widget_show_all(pillBox);
+    applyPillOrder();
+    gtk_widget_show_all(this->pillBox);
 
     this->clearSelection();
     this->hide();
+}
+
+void PdfFloatingToolbox::refreshHighlightColorDot() {
+    if (this->hlColorDot) {
+        gtk_widget_queue_draw(this->hlColorDot);
+    }
+}
+
+void PdfFloatingToolbox::applyPillOrder() {
+    if (!this->pillBox) {
+        return;
+    }
+    auto take = [&](GtkWidget* w) {
+        if (!w) return;
+        g_object_ref(w);
+        if (GtkWidget* p = gtk_widget_get_parent(w)) {
+            gtk_container_remove(GTK_CONTAINER(p), w);
+        }
+    };
+    take(this->btnTranslate);
+    take(this->pillSep);
+    take(this->btnHl);
+    take(this->btnUl);
+    take(this->btnSt);
+    take(this->btnCopy);
+    take(this->btnChg);
+
+    const bool hlFirst = this->theMainWindow && this->theMainWindow->getControl() &&
+                         this->theMainWindow->getControl()->getSettings() &&
+                         this->theMainWindow->getControl()->getSettings()->isPdfToolboxHighlightFirst();
+
+    auto pack = [&](GtkWidget* w) {
+        if (w) {
+            gtk_box_pack_start(GTK_BOX(this->pillBox), w, FALSE, FALSE, 0);
+            g_object_unref(w);
+        }
+    };
+    if (this->btnTranslate) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->btnTranslate);
+        if (hlFirst) {
+            gtk_style_context_add_class(sc, "pdf-sel-translate-secondary");
+        } else {
+            gtk_style_context_remove_class(sc, "pdf-sel-translate-secondary");
+        }
+    }
+    if (hlFirst) {
+        pack(this->btnHl);
+        pack(this->btnUl);
+        pack(this->btnSt);
+        pack(this->btnCopy);
+        pack(this->btnChg);
+        pack(this->pillSep);
+        pack(this->btnTranslate);
+    } else {
+        pack(this->btnTranslate);
+        pack(this->pillSep);
+        pack(this->btnCopy);
+        pack(this->btnHl);
+        pack(this->btnUl);
+        pack(this->btnSt);
+        pack(this->btnChg);
+    }
+    gtk_widget_show_all(this->pillBox);
+    if (this->floatingToolbox && gtk_widget_get_visible(this->floatingToolbox)) {
+        gtk_widget_queue_allocate(GTK_WIDGET(this->overlay.get()));
+    }
 }
 
 PdfFloatingToolbox::~PdfFloatingToolbox() = default;
@@ -204,7 +362,7 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
             gtk_widget_get_ancestor(self->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
     const int swW = scrolledWindow ? gtk_widget_get_allocated_width(scrolledWindow) : 1200;
     const int swH = scrolledWindow ? gtk_widget_get_allocated_height(scrolledWindow) : 800;
-    const int gap = 10;
+    const int gap = 16;
 
     // Prefer blank space centered above the FULL selection bounding box so we never cover
     // the adjacent column in two-column papers (fixes ReaderQA report issue).
@@ -231,17 +389,98 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
             const double zoom = xoj->getZoom();
             const auto scroll = sh->getPosition();
             const auto pagePix = pv->getPixelPosition();
-            const int vx1 = pagePix.x - static_cast<int>(std::lround(scroll.x)) + static_cast<int>(std::lround(x1 * zoom));
-            const int vy1 = pagePix.y - static_cast<int>(std::lround(scroll.y)) + static_cast<int>(std::lround(y1 * zoom));
-            const int vx2 = pagePix.x - static_cast<int>(std::lround(scroll.x)) + static_cast<int>(std::lround(x2 * zoom));
-            const int vy2 = pagePix.y - static_cast<int>(std::lround(scroll.y)) + static_cast<int>(std::lround(y2 * zoom));
+            auto toVpRect = [&](double rx1, double ry1, double rx2, double ry2) -> GdkRectangle {
+                const int px1 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
+                                static_cast<int>(std::lround(std::min(rx1, rx2) * zoom));
+                const int py1 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
+                                static_cast<int>(std::lround(std::min(ry1, ry2) * zoom));
+                const int px2 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
+                                static_cast<int>(std::lround(std::max(rx1, rx2) * zoom));
+                const int py2 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
+                                static_cast<int>(std::lround(std::max(ry1, ry2) * zoom));
+                return {px1, py1, std::max(1, px2 - px1), std::max(1, py2 - py1)};
+            };
+            const GdkRectangle selBox = toVpRect(x1, y1, x2, y2);
+            const int vx1 = selBox.x;
+            const int vy1 = selBox.y;
+            const int vx2 = selBox.x + selBox.width;
+            const int vy2 = selBox.y + selBox.height;
 
-            sx = std::clamp((vx1 + vx2 - allocation->width) / 2, 10, std::max(10, swW - allocation->width - 10));
-            if (vy1 - allocation->height - gap >= 8) {
-                sy = vy1 - allocation->height - gap;
-            } else {
-                sy = std::clamp(vy2 + gap, 8, std::max(8, swH - allocation->height - 12));
+            // Collect existing annotations on this page so the toolbox avoids covering them
+            std::vector<GdkRectangle> obstacles;
+            obstacles.push_back(selBox);
+            PageRef pg = pv->getPage();
+            for (const auto& mk: pg->getTextMarkups()) {
+                for (const auto& q: mk.quads) {
+                    obstacles.push_back(toVpRect(q.x1, q.y1, q.x2, q.y2));
+                }
             }
+            for (const auto& nt: pg->getStickyNotes()) {
+                obstacles.push_back(toVpRect(nt.x, nt.y, nt.x + 24.0, nt.y + 24.0));
+            }
+
+            const int pw = allocation->width;
+            const int ph = allocation->height;
+            const int minX = 10;
+            const int maxX = std::max(minX, swW - pw - 10);
+            const int minY = 8;
+            const int maxY = std::max(minY, swH - ph - 12);
+
+            auto overlapArea = [&](int cx, int cy) -> long long {
+                long long sum = 0;
+                for (const auto& ob: obstacles) {
+                    const int ix1 = std::max(cx, ob.x);
+                    const int iy1 = std::max(cy, ob.y);
+                    const int ix2 = std::min(cx + pw, ob.x + ob.width);
+                    const int iy2 = std::min(cy + ph, ob.y + ob.height);
+                    if (ix2 > ix1 && iy2 > iy1) {
+                        sum += static_cast<long long>(ix2 - ix1) * static_cast<long long>(iy2 - iy1);
+                    }
+                }
+                return sum;
+            };
+
+            const int cxMid = (vx1 + vx2 - pw) / 2;
+            const int aboveY = vy1 - ph - gap;
+            const int belowY = vy2 + gap;
+            // Prefer clear space below selection (avoids crowding previous line) when bottom margin is comfortable
+            std::vector<std::pair<int, int>> candidates = {
+                    {cxMid, belowY},
+                    {cxMid, aboveY},
+                    {vx1, belowY},
+                    {vx2 - pw, belowY},
+                    {vx1, aboveY},
+                    {vx2 - pw, aboveY},
+                    {vx1 - pw - 14, vy1},
+                    {vx2 + 14, vy1},
+            };
+
+            bool foundZero = false;
+            long long bestScore = (1LL << 60);
+            int bestX = std::clamp(cxMid, minX, maxX);
+            int bestY = std::clamp((aboveY >= minY) ? aboveY : belowY, minY, maxY);
+            for (const auto& [rawX, rawY]: candidates) {
+                if (rawY < minY || rawY > maxY) {
+                    continue;
+                }
+                const int cx = std::clamp(rawX, minX, maxX);
+                const int cy = std::clamp(rawY, minY, maxY);
+                const long long area = overlapArea(cx, cy);
+                if (area == 0 && !foundZero) {
+                    bestX = cx;
+                    bestY = cy;
+                    bestScore = 0;
+                    foundZero = true;
+                    break;
+                }
+                if (area < bestScore) {
+                    bestScore = area;
+                    bestX = cx;
+                    bestY = cy;
+                }
+            }
+            sx = bestX;
+            sy = bestY;
             usedBbox = true;
         }
     }
@@ -313,7 +552,11 @@ void PdfFloatingToolbox::createTextMarkup(PdfMarkupKind kind) {
     Color markupColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
     double opacity = 0.40;
     if (kind == PdfMarkupKind::Highlight) {
-        markupColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
+        if (Settings* s = control->getSettings()) {
+            markupColor = Color(s->getPdfTextMarkupColor());
+        } else {
+            markupColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
+        }
         opacity = std::clamp(static_cast<double>(th->getHighlighterOpacityAlpha()) / 255.0, 0.20, 0.70);
     } else {
         ToolType activeType = th->getLastWritingToolType();

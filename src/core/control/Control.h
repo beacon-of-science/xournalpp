@@ -221,7 +221,7 @@ public:
      * @return true if at least one match was found
      */
     bool searchTextOnPage(const std::string& text, size_t pageNumber, size_t index, size_t* occurrences,
-                          XojPdfRectangle* matchRect);
+                          XojPdfRectangle* matchRect, bool caseSensitive = false);
 
     /**
      * Fire page selected, but first check if the page Number is valid

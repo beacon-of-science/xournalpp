@@ -12,6 +12,7 @@
 class SidebarAnnotationsPage: public AbstractSidebarPage {
 public:
     enum class FilterKind : uint8_t { All = 0, Highlight = 1, Underline = 2, Note = 3, TransNote = 4, Ink = 5 };
+    enum class SortMode : uint8_t { Position = 0, ModDateDesc = 1 };
 
     explicit SidebarAnnotationsPage(Control* control);
     ~SidebarAnnotationsPage() override;
@@ -35,11 +36,18 @@ private:
     void exportMarkdownSummary();
     void updateTypeChipStyles();
     void rebuildColorFilterRow(const std::vector<uint32_t>& colors);
+    void openMoreMenu(GtkWidget* anchorWidget);
+    void showUndoBanner(const std::string& msg);
+    void hideUndoBanner();
 
     GtkWidget* rootBox = nullptr;
     GtkWidget* countLabel = nullptr;
     GtkWidget* searchEntry = nullptr;
-    GtkWidget* exportBtn = nullptr;
+    GtkWidget* moreBtn = nullptr;
+    GtkWidget* undoRevealer = nullptr;
+    GtkWidget* undoLabel = nullptr;
+    guint undoHideTimerId = 0;
+
     GtkWidget* typeRow = nullptr;
     GtkWidget* typeBtns[6]{};
     GtkWidget* colorRow = nullptr;
@@ -47,6 +55,9 @@ private:
     GtkWidget* scrollWin = nullptr;
 
     FilterKind activeFilter = FilterKind::All;
+    SortMode sortMode = SortMode::Position;
+    std::string authorFilter;  // empty = all authors
+    std::vector<std::string> cachedAuthors;
     std::optional<uint32_t> activeColorRgb;
     bool enabled = false;
 };

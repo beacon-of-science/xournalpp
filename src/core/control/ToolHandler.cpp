@@ -68,12 +68,12 @@ void ToolHandler::initTools() {
     tools[TOOL_ERASER - TOOL_PEN] = std::make_unique<Tool>("eraser", TOOL_ERASER, Colors::black, thickness);
     tools[TOOL_ERASER - TOOL_PEN]->setSize(TOOL_SIZE_MEDIUM);
 
-    // Wide highlighter thickness ladder so even "FINE" feels like a proper marker
-    thickness[TOOL_SIZE_VERY_FINE] = 5.0;
-    thickness[TOOL_SIZE_FINE] = 9.5;
-    thickness[TOOL_SIZE_MEDIUM] = 15.0;
-    thickness[TOOL_SIZE_THICK] = 22.0;
-    thickness[TOOL_SIZE_VERY_THICK] = 32.0;
+    // Compact paper-friendly highlighter thickness ladder so dense lines stay clean
+    thickness[TOOL_SIZE_VERY_FINE] = 5.5;
+    thickness[TOOL_SIZE_FINE] = 8.5;
+    thickness[TOOL_SIZE_MEDIUM] = 11.5;
+    thickness[TOOL_SIZE_THICK] = 15.5;
+    thickness[TOOL_SIZE_VERY_THICK] = 22.0;
     Color defaultHlColor = HIGHLIGHTER_SWATCHES[0].color;
     defaultHlColor.alpha = getHighlighterOpacityAlpha();
     tools[TOOL_HIGHLIGHTER - TOOL_PEN] =
