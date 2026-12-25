@@ -153,8 +153,85 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
+    // Clickable page indicator -> inline page number jump entry
+    this->pageStack = gtk_stack_new();
+    gtk_stack_set_transition_type(GTK_STACK(this->pageStack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
+    gtk_stack_set_transition_duration(GTK_STACK(this->pageStack), 100);
+
+    this->pageJumpBtn = gtk_button_new();
+    gtk_button_set_relief(GTK_BUTTON(this->pageJumpBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->pageJumpBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->pageJumpBtn, "点击输入页码快速跳转");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->pageJumpBtn), "hud-page-jump-btn");
     this->pageLabel = gtk_label_new("1 / 1");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->pageLabel), "hud-page-label");
+    gtk_container_add(GTK_CONTAINER(this->pageJumpBtn), this->pageLabel);
+
+    this->pageJumpEntry = gtk_entry_new();
+    gtk_entry_set_width_chars(GTK_ENTRY(this->pageJumpEntry), 5);
+    gtk_entry_set_alignment(GTK_ENTRY(this->pageJumpEntry), 0.5f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->pageJumpEntry), "hud-page-entry");
+
+    gtk_stack_add_named(GTK_STACK(this->pageStack), this->pageJumpBtn, "label");
+    gtk_stack_add_named(GTK_STACK(this->pageStack), this->pageJumpEntry, "entry");
+    gtk_stack_set_visible_child_name(GTK_STACK(this->pageStack), "label");
+
+    g_signal_connect(this->pageJumpBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         self->stopAutoHideTimer();
+                         self->fadeTo(1.0, FADE_IN_MS);
+                         std::string cur = std::to_string(self->cachedPage);
+                         gtk_entry_set_text(GTK_ENTRY(self->pageJumpEntry), cur.c_str());
+                         gtk_stack_set_visible_child_name(GTK_STACK(self->pageStack), "entry");
+                         gtk_widget_grab_focus(self->pageJumpEntry);
+                         gtk_editable_select_region(GTK_EDITABLE(self->pageJumpEntry), 0, -1);
+                     }),
+                     this);
+
+    g_signal_connect(this->pageJumpEntry, "activate",
+                     G_CALLBACK(+[](GtkEntry* entry, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         const char* txt = gtk_entry_get_text(entry);
+                         if (txt && *txt) {
+                             char* end = nullptr;
+                             long p = std::strtol(txt, &end, 10);
+                             if (end != txt && p >= 1 && self->cachedPageCount > 0) {
+                                 const size_t idx = static_cast<size_t>(
+                                         std::clamp<long>(p, 1, static_cast<long>(self->cachedPageCount)) - 1);
+                                 self->control->getScrollHandler()->scrollToPage(idx);
+                             }
+                         }
+                         gtk_stack_set_visible_child_name(GTK_STACK(self->pageStack), "label");
+                         if (self->mainWindow && self->mainWindow->getXournal()) {
+                             gtk_widget_grab_focus(self->mainWindow->getXournal()->getWidget());
+                         }
+                         self->notifyActivity();
+                     }),
+                     this);
+
+    g_signal_connect(this->pageJumpEntry, "focus-out-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer selfPtr) -> gboolean {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         gtk_stack_set_visible_child_name(GTK_STACK(self->pageStack), "label");
+                         self->scheduleAutoHide();
+                         return FALSE;
+                     }),
+                     this);
+
+    g_signal_connect(this->pageJumpEntry, "key-press-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEventKey* ev, gpointer selfPtr) -> gboolean {
+                         if (ev && ev->keyval == GDK_KEY_Escape) {
+                             auto* self = static_cast<FloatingHud*>(selfPtr);
+                             gtk_stack_set_visible_child_name(GTK_STACK(self->pageStack), "label");
+                             if (self->mainWindow && self->mainWindow->getXournal()) {
+                                 gtk_widget_grab_focus(self->mainWindow->getXournal()->getWidget());
+                             }
+                             return TRUE;
+                         }
+                         return FALSE;
+                     }),
+                     this);
 
     GtkWidget* btnNext = makeHudButton(mainWindow, HudGlyph::Next, "下一页");
     g_signal_connect(btnNext, "clicked",
@@ -204,7 +281,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      this);
 
     gtk_box_pack_start(GTK_BOX(box), btnPrev, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), this->pageLabel, FALSE, FALSE, 2);
+    gtk_box_pack_start(GTK_BOX(box), this->pageStack, FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), btnNext, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
@@ -429,6 +506,37 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
                      this);
     gtk_box_pack_start(GTK_BOX(root), btnSetCurr, FALSE, FALSE, 0);
 
+    // Reading layout toggle row (Single vs Paired book view)
+    gtk_box_pack_start(GTK_BOX(root), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 2);
+    GtkWidget* layoutTitle = gtk_label_new("阅读版式");
+    gtk_widget_set_halign(layoutTitle, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(layoutTitle), "hud-popover-title");
+    gtk_box_pack_start(GTK_BOX(root), layoutTitle, FALSE, FALSE, 0);
+
+    GtkWidget* layoutRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_set_homogeneous(GTK_BOX(layoutRow), TRUE);
+    this->layoutSingleBtn = makeChipButton("单页连续");
+    this->layoutPairedBtn = makeChipButton("双页书籍并排");
+    g_signal_connect(this->layoutSingleBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         self->control->getSettings()->setShowPairedPages(false);
+                         self->control->getWindow()->getXournal()->layoutPages();
+                         self->refreshZoomPopoverState();
+                     }),
+                     this);
+    g_signal_connect(this->layoutPairedBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         self->control->getSettings()->setShowPairedPages(true);
+                         self->control->getWindow()->getXournal()->layoutPages();
+                         self->refreshZoomPopoverState();
+                     }),
+                     this);
+    gtk_box_pack_start(GTK_BOX(layoutRow), this->layoutSingleBtn, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(layoutRow), this->layoutPairedBtn, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(root), layoutRow, FALSE, FALSE, 0);
+
     gtk_widget_show_all(root);
     refreshZoomPopoverState();
 }
@@ -453,6 +561,17 @@ void FloatingHud::refreshZoomPopoverState() {
     if (this->customPctLabel) {
         std::string txt = std::to_string(s->getPdfOpenZoomPercent()) + "%";
         gtk_label_set_text(GTK_LABEL(this->customPctLabel), txt.c_str());
+    }
+    const bool paired = s->isShowPairedPages();
+    if (this->layoutSingleBtn) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->layoutSingleBtn);
+        if (!paired) gtk_style_context_add_class(sc, "active-mode");
+        else gtk_style_context_remove_class(sc, "active-mode");
+    }
+    if (this->layoutPairedBtn) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->layoutPairedBtn);
+        if (paired) gtk_style_context_add_class(sc, "active-mode");
+        else gtk_style_context_remove_class(sc, "active-mode");
     }
 }
 
@@ -537,6 +656,8 @@ void FloatingHud::updatePageInfo(size_t currentPage, size_t pageCount) {
     }
     const size_t oneBased = (currentPage == npos) ? 1 : (currentPage + 1);
     const size_t dispCurr = pageCount == 0 ? 0 : std::clamp<size_t>(oneBased, 1, pageCount);
+    this->cachedPage = dispCurr;
+    this->cachedPageCount = pageCount;
     std::string text = std::to_string(dispCurr) + " / " + std::to_string(pageCount);
     gtk_label_set_text(GTK_LABEL(this->pageLabel), text.c_str());
     if (!this->searchNavigating) {

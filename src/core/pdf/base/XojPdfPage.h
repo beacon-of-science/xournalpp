@@ -61,6 +61,11 @@ public:
         std::unique_ptr<XojPdfAction> action;
     };
 
+    struct GlyphLayoutItem {
+        XojPdfRectangle rect;
+        std::string utf8;
+    };
+
     virtual ~XojPdfPage() = default;
 
     virtual double getWidth() const = 0;
@@ -104,6 +109,9 @@ public:
      * @return A list of Links in the current page.
      */
     virtual auto getLinks() -> std::vector<Link> = 0;
+
+    virtual std::vector<GlyphLayoutItem> getTextLayout() { return {}; }
+    virtual std::string getFullPageText() { return {}; }
 
     virtual int getPageId() const = 0;
 

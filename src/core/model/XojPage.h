@@ -25,6 +25,22 @@
 #include "PageHandler.h"      // for PageHandler
 #include "PageType.h"         // for PageType
 
+struct PdfStickyNote {
+    std::string id;       // Stable unique identifier (matches PDF /NM)
+    double x = 0.0;       // Badge top-left x in page coordinates
+    double y = 0.0;       // Badge top-left y in page coordinates
+    double anchorX1 = 0.0;
+    double anchorY1 = 0.0;
+    double anchorX2 = 0.0;
+    double anchorY2 = 0.0;
+    std::string quoteText;
+    std::string noteText;
+    std::string author;
+    Color color{0xFFFFDC33U};
+    std::string modDate;
+    bool fromExternalPdf = false;
+};
+
 class XojPage: public PageHandler {
 public:
     XojPage(double width, double height, bool suppressLayerCreation = false);
@@ -82,6 +98,12 @@ public:
 
     auto getHighlighterOperator() const -> cairo_operator_t;
 
+    const std::vector<PdfStickyNote>& getStickyNotes() const;
+    std::vector<PdfStickyNote>& getStickyNotesMutable();
+    void addOrUpdateStickyNote(const PdfStickyNote& note);
+    bool removeStickyNote(const std::string& id);
+    const PdfStickyNote* findStickyNoteById(const std::string& id) const;
+
     /**
      * Copies this page an all it's contents to a new page
      */
@@ -133,6 +155,8 @@ private:
      * Background name
      */
     std::optional<std::string> backgroundName;
+
+    std::vector<PdfStickyNote> stickyNotes;
 
     // Allow LoadHandler to add layers directly
     friend class LoadHandler;

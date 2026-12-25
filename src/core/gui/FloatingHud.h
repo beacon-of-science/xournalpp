@@ -63,11 +63,18 @@ private:
     std::function<void()> onToggleMode;
 
     GtkWidget* container = nullptr;
+    GtkWidget* pageStack = nullptr;
+    GtkWidget* pageJumpBtn = nullptr;
+    GtkWidget* pageJumpEntry = nullptr;
     GtkWidget* pageLabel = nullptr;
     GtkWidget* zoomLabel = nullptr;
     GtkWidget* zoomPopover = nullptr;
     GtkWidget* customPctLabel = nullptr;
+    GtkWidget* layoutSingleBtn = nullptr;
+    GtkWidget* layoutPairedBtn = nullptr;
     std::array<GtkWidget*, 4> modeChipButtons{};
+    size_t cachedPage = 1;
+    size_t cachedPageCount = 1;
     GtkWidget* modeIconArea = nullptr;
 
     GtkAdjustment* hadj = nullptr;

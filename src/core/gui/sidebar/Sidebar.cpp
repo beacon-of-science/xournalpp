@@ -15,6 +15,7 @@
 #include "control/settings/Settings.h"               // for Settings
 #include "gui/GladeGui.h"                            // for GladeGui
 #include "gui/sidebar/AbstractSidebarPage.h"         // for AbstractSidebarPage
+#include "gui/sidebar/annotations/SidebarAnnotationsPage.h"
 #include "gui/sidebar/indextree/SidebarIndexPage.h"  // for SidebarIndexPage
 #include "model/Document.h"                          // for Document
 #include "model/XojPage.h"                           // for XojPage
@@ -70,6 +71,7 @@ Sidebar::~Sidebar() {
 void Sidebar::initTabs(GtkWidget* sidebarContents) {
     addTab(std::make_unique<SidebarIndexPage>(this->control));
     addTab(std::make_unique<SidebarPreviewPages>(this->control));
+    addTab(std::make_unique<SidebarAnnotationsPage>(this->control));
     addTab(std::make_unique<SidebarPreviewLayers>(this->control, false));
     addTab(std::make_unique<SidebarPreviewLayers>(this->control, true));
 
@@ -94,6 +96,8 @@ void Sidebar::initTabs(GtkWidget* sidebarContents) {
             gtk_button_set_label(GTK_BUTTON(btn), "目录");
         } else if (i == 1) {
             gtk_button_set_label(GTK_BUTTON(btn), "页面");
+        } else if (i == 2) {
+            gtk_button_set_label(GTK_BUTTON(btn), "批注");
         } else {
             gtk_button_set_icon_name(GTK_BUTTON(btn), p->getIconName().c_str());
         }
@@ -127,6 +131,14 @@ void Sidebar::buttonClicked(GtkButton* button, SidebarTabButton* buttonData) {
 }
 
 void Sidebar::addTab(std::unique_ptr<AbstractSidebarPage> tab) { this->tabs.push_back(std::move(tab)); }
+
+void Sidebar::refreshAnnotationsTab() {
+    for (auto&& p: this->tabs) {
+        if (auto* ap = dynamic_cast<SidebarAnnotationsPage*>(p.get())) {
+            ap->rebuildList();
+        }
+    }
+}
 
 void Sidebar::selectPageNr(size_t page, size_t pdfPage) {
     for (auto&& p: this->tabs) {
@@ -174,19 +186,27 @@ void Sidebar::setSelectedTab(size_t tab) {
 void Sidebar::updateVisibleTabs() {
     size_t i = 0;
     size_t selected = npos;
-    const bool hasBookmarks = !this->tabs.empty() && this->tabs[0]->hasData();
-    const bool showSwitcher = hasBookmarks || this->currentTabIdx >= 2;
+    // Always expose the segmented switcher so users can reach the "批注" tab (index 2) even when PDF has no outline.
+    const bool showSwitcher = true;
 
     for (auto&& p: this->tabs) {
         const bool has = p->hasData();
-        const bool showBtn = has && (showSwitcher && (i < 2 || i == this->currentTabIdx));
+        const bool showBtn = (i < 2 && has) || (i == 2) || (i == this->currentTabIdx && has);
         gtk_widget_set_visible(GTK_WIDGET(p->tabButton), showBtn);
 
-        if (has && selected == npos) {
+        if (showBtn && selected == npos && i != 2) {
             selected = i;
         }
 
         i++;
+    }
+
+    if (selected == npos) {
+        selected = 1;
+    }
+    if (this->currentTabIdx == 2 ||
+        (this->currentTabIdx < this->tabs.size() && this->tabs[this->currentTabIdx]->hasData())) {
+        selected = this->currentTabIdx;
     }
 
     if (this->lbSidebarTitle) {
@@ -197,11 +217,6 @@ void Sidebar::updateVisibleTabs() {
     }
     if (this->buttonCloseSidebar) {
         gtk_widget_set_visible(this->buttonCloseSidebar, false);
-    }
-
-    if (!showSwitcher) {
-        this->segHasCurrent = false;
-        this->segHasTarget = false;
     }
 
     setSelectedTab(selected);

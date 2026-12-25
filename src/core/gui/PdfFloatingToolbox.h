@@ -68,12 +68,19 @@ public:
     /// Set the color used for highlighting, e.g. when the user picks a new color while the toolbox is shown.
     void setColor(Color color);
 
+    /// Set the anchor coordinates (in scrolledWindow widget coordinates) without showing the pill.
+    void setPosition(int x, int y) { this->position = {x, y}; }
+
+    /// Triggers AcademicTranslatePopover for the current active PDF text selection (returns true if handled).
+    bool triggerTranslate();
+
 private:
     void show();
 
     static gboolean getOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* allocation,
                                        PdfFloatingToolbox* self);
 
+    static void translateCb(GtkButton* button, PdfFloatingToolbox* pft);
     static void switchSelectTypeCb(GtkButton* button, PdfFloatingToolbox* pft);
     static void strikethroughCb(GtkButton* button, PdfFloatingToolbox* pft);
     static void underlineCb(GtkButton* button, PdfFloatingToolbox* pft);
@@ -96,4 +103,6 @@ private:
         int x;
         int y;
     } position;
+
+    GtkWidget* btnTranslate = nullptr;
 };

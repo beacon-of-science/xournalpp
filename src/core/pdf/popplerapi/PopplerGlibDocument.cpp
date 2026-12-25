@@ -1,5 +1,6 @@
 #include "PopplerGlibDocument.h"
 
+#include <fstream>   // for ifstream
 #include <memory>    // for make_shared, unique_ptr
 #include <optional>  // for optional
 
@@ -117,33 +118,58 @@ inline void ensureWin32PopplerBaseFontsInitialized() {}
 #endif
 }  // namespace
 
-PopplerGlibDocument::PopplerGlibDocument(): mutex(std::make_shared<std::mutex>()) {}
+PopplerGlibDocument::PopplerGlibDocument(): mutex(std::make_shared<std::recursive_mutex>()) {}
 
 PopplerGlibDocument::PopplerGlibDocument(const PopplerGlibDocument& doc): document(doc.document), mutex(doc.mutex) {
-    if (document) {
+    if (mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*mutex);
+        if (document) {
+            g_object_ref(document);
+        }
+    } else if (document) {
         g_object_ref(document);
     }
 }
 
 PopplerGlibDocument::~PopplerGlibDocument() {
-    if (document) {
+    if (mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*mutex);
+        if (document) {
+            g_object_unref(document);
+            document = nullptr;
+        }
+    } else if (document) {
         g_object_unref(document);
         document = nullptr;
     }
 }
 
 void PopplerGlibDocument::assign(XojPdfDocumentInterface* doc) {
-    if (document) {
-        g_object_unref(document);
-    }
-
     auto* popplerdoc = dynamic_cast<PopplerGlibDocument*>(doc);
-    document = popplerdoc->document;
-    if (document) {
-        g_object_ref(document);
+    if (!popplerdoc) {
+        return;
+    }
+    auto newMutex = popplerdoc->mutex ? popplerdoc->mutex : std::make_shared<std::recursive_mutex>();
+    if (mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*mutex);
+        if (document) {
+            g_object_unref(document);
+            document = nullptr;
+        }
+    } else if (document) {
+        g_object_unref(document);
+        document = nullptr;
     }
 
-    mutex = popplerdoc->mutex;
+    {
+        std::lock_guard<std::recursive_mutex> guard(*newMutex);
+        document = popplerdoc->document;
+        if (document) {
+            g_object_ref(document);
+        }
+    }
+
+    mutex = newMutex;
 }
 
 auto PopplerGlibDocument::equals(XojPdfDocumentInterface* doc) const -> bool {
@@ -151,6 +177,10 @@ auto PopplerGlibDocument::equals(XojPdfDocumentInterface* doc) const -> bool {
 }
 
 auto PopplerGlibDocument::save(fs::path const& file, GError** error) const -> bool {
+    if (!mutex) {
+        return false;
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
     if (document == nullptr) {
         return false;
     }
@@ -163,13 +193,40 @@ auto PopplerGlibDocument::save(fs::path const& file, GError** error) const -> bo
 }
 
 auto PopplerGlibDocument::load(fs::path const& file, string password, GError** error) -> bool {
+    // Load small/normal PDFs (<= 256 MiB) into memory first so Windows does not hold an open file lock
+    // that conflicts with in-place atomic PDF saving.
+    std::error_code ec;
+    const auto fsize = fs::file_size(file, ec);
+    constexpr std::uintmax_t kMaxInMemPdfBytes = 256ULL * 1024ULL * 1024ULL;
+    if (!ec && fsize > 0 && fsize <= kMaxInMemPdfBytes) {
+        std::ifstream ifs(file, std::ios::binary);
+        if (ifs) {
+            auto buf = std::make_unique<std::string>(static_cast<size_t>(fsize), '\0');
+            if (ifs.read(buf->data(), static_cast<std::streamsize>(fsize))) {
+                GError* memErr = nullptr;
+                if (this->load(std::move(buf), password, &memErr)) {
+                    return true;
+                }
+                if (memErr) {
+                    g_error_free(memErr);
+                }
+            }
+        }
+    }
+
     auto uri = Util::toUri(file);
     if (!uri) {
         return false;
     }
 
+    if (!mutex) {
+        mutex = std::make_shared<std::recursive_mutex>();
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
+
     if (document) {
         g_object_unref(document);
+        document = nullptr;
     }
 
     this->document = poppler_document_new_from_file(uri->c_str(), password.c_str(), error);
@@ -181,8 +238,14 @@ auto PopplerGlibDocument::load(fs::path const& file, string password, GError** e
 }
 
 auto PopplerGlibDocument::load(std::unique_ptr<std::string> data, string password, GError** error) -> bool {
+    if (!mutex) {
+        mutex = std::make_shared<std::recursive_mutex>();
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
+
     if (document) {
         g_object_unref(document);
+        document = nullptr;
     }
 
     GBytes* bytes = g_bytes_new_with_free_func(
@@ -197,9 +260,19 @@ auto PopplerGlibDocument::load(std::unique_ptr<std::string> data, string passwor
     return this->document != nullptr;
 }
 
-auto PopplerGlibDocument::isLoaded() const -> bool { return this->document != nullptr; }
+auto PopplerGlibDocument::isLoaded() const -> bool {
+    if (!mutex) {
+        return false;
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
+    return this->document != nullptr;
+}
 
 void PopplerGlibDocument::reset() {
+    if (!mutex) {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
     if (document) {
         g_object_unref(document);
         document = nullptr;
@@ -207,6 +280,10 @@ void PopplerGlibDocument::reset() {
 }
 
 auto PopplerGlibDocument::getPage(size_t page) const -> XojPdfPageSPtr {
+    if (!mutex) {
+        return nullptr;
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
     if (document == nullptr) {
         return nullptr;
     }
@@ -222,6 +299,10 @@ auto PopplerGlibDocument::getPage(size_t page) const -> XojPdfPageSPtr {
 }
 
 auto PopplerGlibDocument::getPageCount() const -> size_t {
+    if (!mutex) {
+        return 0;
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
     if (document == nullptr) {
         return 0;
     }
@@ -230,6 +311,10 @@ auto PopplerGlibDocument::getPageCount() const -> size_t {
 }
 
 auto PopplerGlibDocument::getContentsIter() const -> XojPdfBookmarkIterator* {
+    if (!mutex) {
+        return nullptr;
+    }
+    std::lock_guard<std::recursive_mutex> guard(*mutex);
     if (document == nullptr) {
         return nullptr;
     }

@@ -13,6 +13,7 @@
 #include "control/AudioController.h"                    // for AudioController
 #include "control/Control.h"                            // for Control
 #include "control/DeviceListHelper.h"                   // for getSourceMapping
+#include "control/NavigationHistory.h"
 #include "control/RecentManager.h"                      // for RecentManager
 #include "control/ScrollHandler.h"                      // for ScrollHandler
 #include "control/actions/ActionDatabase.h"             // for ActionDatabase
@@ -29,6 +30,7 @@
 #include "gui/PdfFloatingToolbox.h"                     // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                              // for SearchBar
 #include "gui/StatusBar.h"                              // for StatusBar
+#include "gui/translate/AcademicTranslatePopover.h"
 #include "gui/dialog/ModernDialogStyler.h"              // for ModernDialogStyler
 #include "gui/dialog/XojOpenDlg.h"                      // for XojOpenDlg
 #include "gui/toolbarMenubar/ToolButton.h"              // for ToolButton
@@ -1796,6 +1798,46 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     win->setFocusMode(false);
                     return TRUE;
                 }
+                if (win->translatePopover && win->translatePopover->isVisible()) {
+                    win->translatePopover->hide();
+                    return TRUE;
+                }
+            }
+            if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_R || key->keyval == GDK_KEY_r)) {
+                win->toggleReaderMode();
+                return TRUE;
+            }
+            if (mods == GDK_MOD1_MASK && key->keyval == GDK_KEY_Left) {
+                if (win->control && win->control->getNavigationHistory() &&
+                    win->control->getNavigationHistory()->canNavigate(-1)) {
+                    win->control->getNavigationHistory()->navigate(-1);
+                    return TRUE;
+                }
+            }
+            if (mods == GDK_MOD1_MASK && key->keyval == GDK_KEY_Right) {
+                if (win->control && win->control->getNavigationHistory() &&
+                    win->control->getNavigationHistory()->canNavigate(1)) {
+                    win->control->getNavigationHistory()->navigate(1);
+                    return TRUE;
+                }
+            }
+            if ((mods == 0 || mods == GDK_CONTROL_MASK) && (key->keyval == GDK_KEY_T || key->keyval == GDK_KEY_t)) {
+                const bool textEditorOpen = win->xournal && win->xournal->getTextEditor() != nullptr;
+                const bool editableActive =
+                        (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (!editableActive && win->pdfFloatingToolBox && win->pdfFloatingToolBox->hasSelection()) {
+                    if (win->pdfFloatingToolBox->triggerTranslate()) {
+                        return TRUE;
+                    }
+                }
+            }
+            if (key->keyval == GDK_KEY_space && mods == 0) {
+                const bool textEditorOpen = win->xournal && win->xournal->getTextEditor() != nullptr;
+                const bool editableActive =
+                        (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (!editableActive) {
+                    win->spacePanHeld = true;
+                }
             }
             if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_F || key->keyval == GDK_KEY_f)) {
                 if (win->control && win->control->getSearchBar()) {
@@ -1812,6 +1854,17 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         return FALSE;
     };
     g_signal_connect(this->window, "key-press-event", G_CALLBACK(keyPropagate), this);
+    g_signal_connect(this->window, "key-release-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEvent* e, gpointer selfPtr) -> gboolean {
+                         if (e && e->type == GDK_KEY_RELEASE) {
+                             auto* key = reinterpret_cast<GdkEventKey*>(e);
+                             if (key->keyval == GDK_KEY_space) {
+                                 static_cast<MainWindow*>(selfPtr)->spacePanHeld = false;
+                             }
+                         }
+                         return FALSE;
+                     }),
+                     this);
 
     g_signal_connect_after(this->window, "realize",
                            G_CALLBACK(+[](GtkWidget*, gpointer self) {
@@ -4316,6 +4369,66 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          }),
                          this);
 
+        // Dual-mode segmented toggle pill: 手写 | 阅读 (Ctrl+R)
+        GtkWidget* dualModeBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+        gtk_widget_set_valign(dualModeBox, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_end(dualModeBox, 6);
+        gtk_style_context_add_class(gtk_widget_get_style_context(dualModeBox), "mode-seg-box");
+
+        this->btnModeWrite = gtk_toggle_button_new_with_label("手写");
+        gtk_button_set_relief(GTK_BUTTON(this->btnModeWrite), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(this->btnModeWrite, FALSE);
+        gtk_widget_set_tooltip_text(this->btnModeWrite, "手写批注模式 (Ctrl+R)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnModeWrite), "mode-seg-btn");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeWrite), TRUE);
+
+        this->btnModeRead = gtk_toggle_button_new_with_label("阅读");
+        gtk_button_set_relief(GTK_BUTTON(this->btnModeRead), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(this->btnModeRead, FALSE);
+        gtk_widget_set_tooltip_text(this->btnModeRead, "纯 PDF 阅读模式 · 划词翻译与链接直跳 (Ctrl+R)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnModeRead), "mode-seg-btn");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeRead), FALSE);
+
+        g_signal_connect(this->btnModeWrite, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->syncingReaderModeBtns) return;
+                             self->setReaderMode(false);
+                         }),
+                         this);
+        g_signal_connect(this->btnModeRead, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->syncingReaderModeBtns) return;
+                             self->setReaderMode(true);
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(dualModeBox), this->btnModeWrite, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(dualModeBox), this->btnModeRead, FALSE, FALSE, 0);
+
+        this->btnHeaderTranslate = gtk_button_new_with_label("译");
+        gtk_widget_set_name(this->btnHeaderTranslate, "btnHeaderTranslate");
+        gtk_button_set_relief(GTK_BUTTON(this->btnHeaderTranslate), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(this->btnHeaderTranslate, FALSE);
+        gtk_widget_set_valign(this->btnHeaderTranslate, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(this->btnHeaderTranslate, "翻译引擎设置（百度 / 有道 / DeepSeek / 通义千问 / Ollama）");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderTranslate), "header-translate-btn");
+        g_signal_connect(this->btnHeaderTranslate, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->translatePopover) {
+                                 if (self->translatePopover->isVisible()) {
+                                     self->translatePopover->hide();
+                                 } else {
+                                     self->translatePopover->showSettingsOnly();
+                                 }
+                             }
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(controls), dualModeBox, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderTranslate, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnSearch, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderMode, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderTheme, FALSE, FALSE, 0);
@@ -4451,6 +4564,40 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
 
     // Reparent legacy bottom searchBar into a top-right floating search card right below the Search icon
     initFloatingSearchCard(overlay);
+
+    // Academic translation popover card (follows selection or pins to right edge)
+    this->translatePopover = std::make_unique<AcademicTranslatePopover>(this, overlay, this->control);
+    this->translatePopover->setOnNoteSaved([this]() { refreshAnnotationsSidebar(); });
+
+    // Bottom-left floating "← 返回第 X 页" chip shown after clicking an internal PDF link
+    this->jumpBackChipBtn = gtk_button_new_with_label("← 返回上一位置");
+    gtk_button_set_relief(GTK_BUTTON(this->jumpBackChipBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->jumpBackChipBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->jumpBackChipBtn, "返回跳转前的位置 (Alt+←)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->jumpBackChipBtn), "jump-back-chip");
+    gtk_widget_set_halign(this->jumpBackChipBtn, GTK_ALIGN_START);
+    gtk_widget_set_valign(this->jumpBackChipBtn, GTK_ALIGN_END);
+    gtk_widget_set_margin_start(this->jumpBackChipBtn, 24);
+    gtk_widget_set_margin_bottom(this->jumpBackChipBtn, 24);
+    g_signal_connect(this->jumpBackChipBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<MainWindow*>(selfPtr);
+                         if (self->jumpBackHideTimerId != 0) {
+                             g_source_remove(self->jumpBackHideTimerId);
+                             self->jumpBackHideTimerId = 0;
+                         }
+                         gtk_widget_hide(self->jumpBackChipBtn);
+                         if (self->control && self->control->getNavigationHistory() &&
+                             self->control->getNavigationHistory()->canNavigate(-1)) {
+                             self->control->getNavigationHistory()->navigate(-1);
+                         } else if (self->control && self->control->getScrollHandler()) {
+                             self->control->getScrollHandler()->scrollToPage(self->jumpBackTargetPage);
+                         }
+                     }),
+                     this);
+    gtk_widget_set_no_show_all(this->jumpBackChipBtn, TRUE);
+    gtk_widget_hide(this->jumpBackChipBtn);
+    gtk_overlay_add_overlay(overlay, this->jumpBackChipBtn);
 
     // Native borderless in-window modal sheet (sits below theme reveal overlay)
     initModalSheetOverlay(overlay);
@@ -5087,7 +5234,7 @@ void MainWindow::initModalSheetOverlay(GtkOverlay* overlay) {
 
     // Outer padding inside modalCardBox leaves room for smooth 10-step Cairo drop shadow (144 DPI scaled)
     GtkWidget* inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_size_request(inner, 460, -1);
+    gtk_widget_set_size_request(inner, 520, -1);
     gtk_widget_set_margin_start(inner, 62);
     gtk_widget_set_margin_end(inner, 62);
     gtk_widget_set_margin_top(inner, 60);
@@ -5970,6 +6117,98 @@ PdfFloatingToolbox* MainWindow::getPdfToolbox() const { return this->pdfFloating
 FloatingToolbox* MainWindow::getFloatingToolbox() const { return this->floatingToolbox.get(); }
 
 FloatingHud* MainWindow::getFloatingHud() const { return this->floatingHud.get(); }
+
+AcademicTranslatePopover* MainWindow::getTranslatePopover() const { return this->translatePopover.get(); }
+
+void MainWindow::refreshAnnotationsSidebar() {
+    if (this->control && this->control->getSidebar()) {
+        this->control->getSidebar()->refreshAnnotationsTab();
+    }
+}
+
+void MainWindow::showJumpBackChip(size_t fromPageIdx) {
+    if (!this->jumpBackChipBtn) {
+        return;
+    }
+    this->jumpBackTargetPage = fromPageIdx;
+    std::string lbl = "← 返回第 " + std::to_string(fromPageIdx + 1) + " 页";
+    gtk_button_set_label(GTK_BUTTON(this->jumpBackChipBtn), lbl.c_str());
+    gtk_widget_show(this->jumpBackChipBtn);
+    if (this->jumpBackHideTimerId != 0) {
+        g_source_remove(this->jumpBackHideTimerId);
+    }
+    this->jumpBackHideTimerId = g_timeout_add(
+            8000,
+            +[](gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<MainWindow*>(selfPtr);
+                self->jumpBackHideTimerId = 0;
+                if (self->jumpBackChipBtn) {
+                    gtk_widget_hide(self->jumpBackChipBtn);
+                }
+                return G_SOURCE_REMOVE;
+            },
+            this);
+}
+
+void MainWindow::toggleReaderMode() { setReaderMode(!this->readerMode, false); }
+
+void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
+    auto syncButtons = [this](bool isRead) {
+        this->syncingReaderModeBtns = true;
+        if (this->btnModeWrite) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeWrite), !isRead);
+        if (this->btnModeRead) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeRead), isRead);
+        this->syncingReaderModeBtns = false;
+    };
+    if (this->readerMode == enabled) {
+        syncButtons(enabled);
+        return;
+    }
+    this->readerMode = enabled;
+    syncButtons(enabled);
+
+    ToolHandler* th = this->control ? this->control->getToolHandler() : nullptr;
+    if (enabled) {
+        if (th) {
+            this->toolBeforeReaderMode = static_cast<int>(th->getToolbarToolType());
+            if ((th->getToolType() == TOOL_PEN || th->getToolType() == TOOL_HIGHLIGHTER) &&
+                th->getDrawingType(SelectedTool::toolbar) != DRAWING_TYPE_DEFAULT) {
+                this->control->setToolDrawingType(DRAWING_TYPE_DEFAULT);
+            }
+            th->selectTool(TOOL_SELECT_PDF_TEXT_LINEAR);
+            th->fireToolChanged();
+        }
+        if (this->topPillRevealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), FALSE);
+        }
+        if (this->drawModeBadgeBtn) {
+            gtk_widget_hide(this->drawModeBadgeBtn);
+        }
+        updateSearchCardOffset();
+        showQuickToolToast("阅读模式 · 划词翻译与链接直跳", Color{0xFF295FCFU}, false);
+    } else {
+        if (this->topPillRevealer && !this->studioDockMode && !this->focusMode) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), TRUE);
+        }
+        if (this->pdfFloatingToolBox) {
+            this->pdfFloatingToolBox->userCancelSelection();
+        }
+        if (th) {
+            ToolType restore = static_cast<ToolType>(this->toolBeforeReaderMode);
+            if (!ToolHandler::isHandwritingOrDrawingTool(restore) && restore != TOOL_ERASER) {
+                restore = th->getLastWritingToolType();
+            }
+            th->selectTool(restore);
+            th->fireToolChanged();
+        }
+        updateSearchCardOffset();
+        syncToolbarForToolState(true);
+        if (fromStylusAutoWake) {
+            showQuickToolToast("数位笔落笔 · 已切换手写模式", Color{0xFF222F40U}, false);
+        } else {
+            showQuickToolToast("手写批注模式", Color{0xFF222F40U}, false);
+        }
+    }
+}
 
 void MainWindow::setDPI() const {
     if (auto dpi = this->getControl()->getSettings()->getDisplayDpi(); dpi == -1) {

@@ -49,5 +49,5 @@ public:
 
 private:
     PopplerDocument* document = nullptr;
-    std::shared_ptr<std::mutex> mutex;
+    std::shared_ptr<std::recursive_mutex> mutex;
 };

@@ -17,6 +17,7 @@
 #include "control/tools/PdfElemSelection.h"
 #include "gui/PageView.h"           // for XojPageView
 #include "gui/XournalView.h"        // for XournalView
+#include "gui/translate/AcademicTranslatePopover.h"
 #include "model/Document.h"         // for Document
 #include "model/Layer.h"            // for Layer
 #include "model/PageRef.h"          // for PageRef
@@ -47,6 +48,68 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     g_signal_connect(theMainWindow->get("pdfTbStrikethrough"), "clicked", G_CALLBACK(this->strikethroughCb), this);
     g_signal_connect(theMainWindow->get("pdfTbChangeType"), "clicked", G_CALLBACK(this->switchSelectTypeCb), this);
 
+    // Rebuild legacy vertical GtkGrid inside GtkRevealer into a sleek horizontal pill:
+    // [译 翻译 | 复制 | 高亮 | 下划线 | 删除线 | 切换框选]
+    GtkWidget* btCopy = theMainWindow->get("pdfTbCopyText");
+    GtkWidget* btHl = theMainWindow->get("pdfTbHighlight");
+    GtkWidget* btUl = theMainWindow->get("pdfTbUnderline");
+    GtkWidget* btSt = theMainWindow->get("pdfTbStrikethrough");
+    GtkWidget* btChg = theMainWindow->get("pdfTbChangeType");
+
+    GtkWidget* pillBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_style_context_add_class(gtk_widget_get_style_context(pillBox), "modern-pdf-sel-pill");
+
+    this->btnTranslate = gtk_button_new_with_label("译 翻译");
+    gtk_button_set_relief(GTK_BUTTON(this->btnTranslate), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->btnTranslate, FALSE);
+    gtk_widget_set_tooltip_text(this->btnTranslate, "学术语境翻译 (T / Ctrl+T)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->btnTranslate), "pdf-sel-translate-btn");
+    g_signal_connect(this->btnTranslate, "clicked", G_CALLBACK(this->translateCb), this);
+    gtk_box_pack_start(GTK_BOX(pillBox), this->btnTranslate, FALSE, FALSE, 0);
+
+    GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_top(sep, 4);
+    gtk_widget_set_margin_bottom(sep, 4);
+    gtk_box_pack_start(GTK_BOX(pillBox), sep, FALSE, FALSE, 2);
+
+    auto reparentBtn = [&](GtkWidget* btn) {
+        if (!btn) {
+            return;
+        }
+        g_object_ref(btn);
+        if (GtkWidget* p = gtk_widget_get_parent(btn)) {
+            gtk_container_remove(GTK_CONTAINER(p), btn);
+        }
+        GtkWidget* img = gtk_button_get_image(GTK_BUTTON(btn));
+        if (!img && GTK_IS_BIN(btn)) {
+            GtkWidget* child = gtk_bin_get_child(GTK_BIN(btn));
+            if (GTK_IS_IMAGE(child)) {
+                img = child;
+            }
+        }
+        if (img && GTK_IS_IMAGE(img)) {
+            gtk_image_set_pixel_size(GTK_IMAGE(img), 22);
+        }
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "pdf-sel-action-btn");
+        gtk_box_pack_start(GTK_BOX(pillBox), btn, FALSE, FALSE, 0);
+        g_object_unref(btn);
+    };
+    reparentBtn(btCopy);
+    reparentBtn(btHl);
+    reparentBtn(btUl);
+    reparentBtn(btSt);
+    reparentBtn(btChg);
+
+    if (GTK_IS_BIN(this->floatingToolbox)) {
+        if (GtkWidget* oldChild = gtk_bin_get_child(GTK_BIN(this->floatingToolbox))) {
+            gtk_container_remove(GTK_CONTAINER(this->floatingToolbox), oldChild);
+        }
+        gtk_container_add(GTK_CONTAINER(this->floatingToolbox), pillBox);
+    }
+    gtk_widget_show_all(pillBox);
+
     this->clearSelection();
     this->hide();
 }
@@ -66,10 +129,52 @@ auto PdfFloatingToolbox::newSelection(double x, double y) -> const PdfElemSelect
 void PdfFloatingToolbox::show(int x, int y) {
     xoj_assert(this->getSelection());
     this->position = {x, y};
+    // Always use active highlighter color with 40% opacity defaults for clean Multiply highlights
+    this->color = theMainWindow->getXournal()->getControl()->getToolHandler()->getTool(TOOL_HIGHLIGHTER).getColor();
     this->show();
+}
 
-    // Record the color now: the active tool may change while the toolbox is up (e.g. if the tool is linked to a button)
-    this->color = theMainWindow->getXournal()->getControl()->getToolHandler()->getColor();
+bool PdfFloatingToolbox::triggerTranslate() {
+    if (!this->pdfElemSelection) {
+        return false;
+    }
+    const std::string text = this->pdfElemSelection->getSelectedText();
+    if (text.empty()) {
+        return false;
+    }
+    auto* pop = this->theMainWindow->getTranslatePopover();
+    if (!pop) {
+        return false;
+    }
+    const size_t pdfPageNr = this->pdfElemSelection->getSelectionPageNr();
+    const size_t pageIdx = this->theMainWindow->getXournal()->getCurrentPage();
+    const auto rects = this->pdfElemSelection->getSelectedTextRects();
+    XojPdfRectangle anchor{100.0, 100.0, 300.0, 120.0};
+    if (!rects.empty()) {
+        anchor = rects.front();
+        for (const auto& r: rects) {
+            anchor.x1 = std::min(anchor.x1, std::min(r.x1, r.x2));
+            anchor.y1 = std::min(anchor.y1, std::min(r.y1, r.y2));
+            anchor.x2 = std::max(anchor.x2, std::max(r.x1, r.x2));
+            anchor.y2 = std::max(anchor.y2, std::max(r.y1, r.y2));
+        }
+    }
+    int wx = this->position.x;
+    int wy = this->position.y;
+    GtkWidget* scrolledWindow =
+            gtk_widget_get_ancestor(this->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
+    if (scrolledWindow) {
+        gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(this->overlay.get()), wx, wy, &wx, &wy);
+    }
+    this->hide();
+    pop->showForSelection(pageIdx, pdfPageNr, text, anchor, wx, wy);
+    return true;
+}
+
+void PdfFloatingToolbox::translateCb(GtkButton*, PdfFloatingToolbox* pft) {
+    if (pft) {
+        pft->triggerTranslate();
+    }
 }
 
 void PdfFloatingToolbox::setColor(Color color) { this->color = color; }
@@ -120,7 +225,10 @@ void PdfFloatingToolbox::userCancelSelection() {
 }
 
 void PdfFloatingToolbox::highlightCb(GtkButton* button, PdfFloatingToolbox* pft) {
-    int markerOpacity = pft->theMainWindow->getControl()->getToolHandler()->getSelectPDFTextMarkerOpacity();
+    auto* th = pft->theMainWindow->getControl()->getToolHandler();
+    pft->color = th->getTool(TOOL_HIGHLIGHTER).getColor();
+    pft->color.alpha = 0xFFU;
+    const int markerOpacity = static_cast<int>(th->getHighlighterOpacityAlpha());
     pft->createStrokes(PdfMarkerStyle::POS_TEXT_MIDDLE, PdfMarkerStyle::WIDTH_TEXT_HEIGHT, markerOpacity);
     pft->userCancelSelection();
 }

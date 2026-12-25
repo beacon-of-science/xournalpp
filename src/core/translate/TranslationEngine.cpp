@@ -1,0 +1,1033 @@
+#include "TranslationEngine.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <random>
+#include <sstream>
+#include <thread>
+#include <vector>
+
+#include <glib.h>
+
+#include "Win32DpapiSecret.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <winhttp.h>
+#endif
+
+namespace AcademicTranslate {
+
+namespace {
+
+const std::vector<ProviderPreset> kPresets = {
+        {"deepseek", "DeepSeek 学术", "https://api.deepseek.com/chat/completions", "deepseek-chat", "", false, false,
+         true},
+        {"qwen", "通义千问 (百炼)", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus",
+         "qwen-vl-max", false, true, true},
+        {"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen2.5-7B-Instruct",
+         "Qwen/Qwen2.5-VL-7B-Instruct", false, true, true},
+        {"baidu", "百度翻译 API", "https://fanyi-api.baidu.com/api/trans/vip/translate", "", "", true, false, true},
+        {"youdao", "有道智云 API", "https://openapi.youdao.com/api", "", "", true, false, true},
+        {"ollama", "本地 Ollama", "http://127.0.0.1:11434/v1/chat/completions", "qwen2.5:7b", "qwen2.5vl:7b", false,
+         true, false},
+        {"custom_openai", "自定义 OpenAI", "https://api.deepseek.com/chat/completions", "deepseek-chat", "", false,
+         true, false},
+};
+
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (unsigned char c: s) {
+        switch (c) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+std::string urlEncode(const std::string& s) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size() * 2);
+    for (unsigned char c: s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4U) & 0x0FU]);
+            out.push_back(kHex[c & 0x0FU]);
+        }
+    }
+    return out;
+}
+
+void appendUtf8Codepoint(std::string& out, uint32_t cp) {
+    if (cp <= 0x7FU) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFU) {
+        out.push_back(static_cast<char>(0xC0U | (cp >> 6U)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    } else if (cp <= 0xFFFFU) {
+        out.push_back(static_cast<char>(0xE0U | (cp >> 12U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    } else if (cp <= 0x10FFFFU) {
+        out.push_back(static_cast<char>(0xF0U | (cp >> 18U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    }
+}
+
+uint32_t parseHex4(const std::string& s, size_t pos, bool& ok) {
+    ok = false;
+    if (pos + 4 > s.size()) {
+        return 0;
+    }
+    uint32_t val = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        char c = s[pos + i];
+        val <<= 4U;
+        if (c >= '0' && c <= '9') {
+            val |= static_cast<uint32_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            val |= static_cast<uint32_t>(10 + c - 'a');
+        } else if (c >= 'A' && c <= 'F') {
+            val |= static_cast<uint32_t>(10 + c - 'A');
+        } else {
+            return 0;
+        }
+    }
+    ok = true;
+    return val;
+}
+
+/// Minimal RFC 8259 JSON string decoder starting at the opening quote `pos`.
+bool parseJsonStringAt(const std::string& json, size_t& pos, std::string& out) {
+    out.clear();
+    if (pos >= json.size() || json[pos] != '"') {
+        return false;
+    }
+    ++pos;
+    while (pos < json.size()) {
+        char c = json[pos++];
+        if (c == '"') {
+            return true;
+        }
+        if (c == '\\') {
+            if (pos >= json.size()) {
+                return false;
+            }
+            char esc = json[pos++];
+            switch (esc) {
+                case '"':
+                    out.push_back('"');
+                    break;
+                case '\\':
+                    out.push_back('\\');
+                    break;
+                case '/':
+                    out.push_back('/');
+                    break;
+                case 'b':
+                    out.push_back('\b');
+                    break;
+                case 'f':
+                    out.push_back('\f');
+                    break;
+                case 'n':
+                    out.push_back('\n');
+                    break;
+                case 'r':
+                    out.push_back('\r');
+                    break;
+                case 't':
+                    out.push_back('\t');
+                    break;
+                case 'u': {
+                    bool ok1 = false;
+                    uint32_t u1 = parseHex4(json, pos, ok1);
+                    if (!ok1) {
+                        return false;
+                    }
+                    pos += 4;
+                    if (u1 >= 0xD800U && u1 <= 0xDBFFU && pos + 6 <= json.size() && json[pos] == '\\' &&
+                        json[pos + 1] == 'u') {
+                        bool ok2 = false;
+                        uint32_t u2 = parseHex4(json, pos + 2, ok2);
+                        if (ok2 && u2 >= 0xDC00U && u2 <= 0xDFFFU) {
+                            pos += 6;
+                            uint32_t cp = 0x10000U + (((u1 - 0xD800U) << 10U) | (u2 - 0xDC00U));
+                            appendUtf8Codepoint(out, cp);
+                            break;
+                        }
+                    }
+                    appendUtf8Codepoint(out, u1);
+                    break;
+                }
+                default:
+                    out.push_back(esc);
+                    break;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return false;
+}
+
+/// Finds first string value matching `"key": "..."` after `startPos`.
+bool findJsonStringField(const std::string& json, const std::string& key, std::string& outVal, size_t startPos = 0) {
+    const std::string needle = "\"" + key + "\"";
+    size_t p = json.find(needle, startPos);
+    while (p != std::string::npos) {
+        size_t after = p + needle.size();
+        while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) {
+            ++after;
+        }
+        if (after < json.size() && json[after] == ':') {
+            ++after;
+            while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) {
+                ++after;
+            }
+            if (after < json.size() && json[after] == '"') {
+                return parseJsonStringAt(json, after, outVal);
+            }
+        }
+        p = json.find(needle, p + needle.size());
+    }
+    return false;
+}
+
+/// Extracts all string elements from a JSON string array matching `"key": ["...", "..."]`.
+std::vector<std::string> findJsonStringArray(const std::string& json, const std::string& key) {
+    std::vector<std::string> res;
+    const std::string needle = "\"" + key + "\"";
+    size_t p = json.find(needle);
+    if (p == std::string::npos) {
+        return res;
+    }
+    p = json.find('[', p + needle.size());
+    if (p == std::string::npos) {
+        return res;
+    }
+    ++p;
+    while (p < json.size()) {
+        while (p < json.size() && (std::isspace(static_cast<unsigned char>(json[p])) || json[p] == ',')) {
+            ++p;
+        }
+        if (p >= json.size() || json[p] == ']') {
+            break;
+        }
+        if (json[p] == '"') {
+            std::string item;
+            if (parseJsonStringAt(json, p, item)) {
+                res.push_back(std::move(item));
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    return res;
+}
+
+/// Extracts SSE delta content inside OpenAI streaming chunk: `"delta": { ... "content": "..." }`.
+bool extractSseDeltaContent(const std::string& payload, std::string& outDelta) {
+    outDelta.clear();
+    const size_t deltaPos = payload.find("\"delta\"");
+    if (deltaPos != std::string::npos) {
+        return findJsonStringField(payload, "content", outDelta, deltaPos);
+    }
+    // Non-streaming fallback `"message": { "content": "..." }`
+    const size_t msgPos = payload.find("\"message\"");
+    if (msgPos != std::string::npos) {
+        return findJsonStringField(payload, "content", outDelta, msgPos);
+    }
+    return false;
+}
+
+/// Extracts trailing incomplete UTF-8 sequence bytes so UI never receives torn multi-byte chars.
+std::string splitValidUtf8Chunk(std::string& utf8TailBuffer, const std::string& newBytes) {
+    utf8TailBuffer.append(newBytes);
+    if (utf8TailBuffer.empty()) {
+        return {};
+    }
+    const char* endPtr = nullptr;
+    if (g_utf8_validate(utf8TailBuffer.data(), static_cast<gssize>(utf8TailBuffer.size()), &endPtr)) {
+        std::string ready = std::move(utf8TailBuffer);
+        utf8TailBuffer.clear();
+        return ready;
+    }
+    const size_t validLen = endPtr ? static_cast<size_t>(endPtr - utf8TailBuffer.data()) : 0;
+    const size_t rem = utf8TailBuffer.size() - validLen;
+    // Keep up to 3 trailing bytes if they could be the prefix of an incomplete UTF-8 character.
+    if (rem <= 3 && (static_cast<unsigned char>(utf8TailBuffer[validLen]) & 0xC0U) == 0xC0U) {
+        std::string ready = utf8TailBuffer.substr(0, validLen);
+        utf8TailBuffer.erase(0, validLen);
+        return ready;
+    }
+    // Truly invalid byte: emit sanitized copy and clear tail
+    gchar* safe = g_utf8_make_valid(utf8TailBuffer.data(), static_cast<gssize>(utf8TailBuffer.size()));
+    std::string ready = safe ? safe : "";
+    g_free(safe);
+    utf8TailBuffer.clear();
+    return ready;
+}
+
+/// UTF-32 codepoint-accurate truncate() required by Youdao Zhiyun API v3.
+std::string youdaoTruncate(const std::string& utf8) {
+    std::vector<std::string> chars;
+    const char* cur = utf8.c_str();
+    const char* end = cur + utf8.size();
+    while (cur < end) {
+        const char* next = g_utf8_next_char(cur);
+        if (next > end) {
+            next = end;
+        }
+        chars.emplace_back(cur, static_cast<size_t>(next - cur));
+        cur = next;
+    }
+    if (chars.size() <= 20) {
+        return utf8;
+    }
+    std::string out;
+    for (size_t i = 0; i < 10; ++i) {
+        out += chars[i];
+    }
+    out += std::to_string(chars.size());
+    for (size_t i = chars.size() - 10; i < chars.size(); ++i) {
+        out += chars[i];
+    }
+    return out;
+}
+
+std::string randomSalt() {
+    static std::mt19937_64 rng(static_cast<uint64_t>(
+            std::chrono::high_resolution_clock::now().time_since_epoch().count()));
+    return std::to_string(rng() % 900000000ULL + 100000000ULL);
+}
+
+std::string buildAcademicSystemPrompt(const TranslationRequest& req) {
+    const std::string target = req.config.targetLang.empty() ? "简体中文" : req.config.targetLang;
+    if (req.granularity == SelectionGranularity::VisionFormula) {
+        return "你是一位精通数学、物理、计算机与工程论文的学术翻译与公式解析助手。"
+               "请识别截图中的公式、表格或英文段落，用简洁准确的" +
+               target +
+               "输出：\n"
+               "【译文/含义】\n"
+               "（用直白准确的学术" +
+               target +
+               "说明其含义）\n\n"
+               "【LaTeX】\n"
+               "（仅在含数学公式时给出可复制的 LaTeX 源码）\n"
+               "不要寒暄或废话。";
+    }
+    if (req.granularity == SelectionGranularity::WordOrTerm) {
+        return "你是一位学术文献阅读词典专家。结合给定论文背景与上下文，将目标英文单词/短语准确译为" + target +
+               "，输出严格按以下三行组织（不要多余寒暄）：\n"
+               "【本篇语境义】精准学科译名\n"
+               "【常见学术义】1～2 个常见相关译名\n"
+               "【句中作用】一句话点明它在原句里的准确含义。";
+    }
+    return "你是一位顶尖科研论文翻译专家。请将 <target_text> 中的学术英文精准、自然地译为" + target +
+           "。\n"
+           "规则：\n"
+           "1. 结合 <paper_context>（论文背景）和 <surrounding_paragraph>（上下文）消解多义词与代词指代，但**只翻译 <target_text> 自身**，绝不翻译上下文。\n"
+           "2. 若提供 <glossary>，请以符合中文句法的方式柔性采纳其中推荐译名。\n"
+           "3. 完整保留全部数学符号（如 ℝ、𝔼、x²、$...$）、数字单位、缩写及引用编号（如 [12]），拆解英语长嵌套从句为顺畅自然的学术中文短分句，拒绝生硬翻译腔。\n"
+           "4. 只直接输出译文正文，不要加任何开场白、说明、引号或重复原文。";
+}
+
+std::string buildAcademicUserContent(const TranslationRequest& req) {
+    std::ostringstream oss;
+    if (!req.context.paperOverview.empty()) {
+        oss << "<paper_context>\n" << req.context.paperOverview << "\n</paper_context>\n\n";
+    }
+    if (!req.context.surroundingParagraph.empty()) {
+        oss << "<surrounding_paragraph>\n" << req.context.surroundingParagraph << "\n</surrounding_paragraph>\n\n";
+    }
+    if (!req.context.glossary.empty()) {
+        oss << "<glossary>\n";
+        for (const auto& [term, zh]: req.context.glossary) {
+            oss << "- " << term << " => " << zh << "\n";
+        }
+        oss << "</glossary>\n\n";
+    }
+    oss << "<target_text>\n" << req.text << "\n</target_text>";
+    return oss.str();
+}
+
+std::string baiduErrorExplain(const std::string& code) {
+    if (code == "52001") return "百度翻译请求超时，请重试。";
+    if (code == "52002") return "百度翻译服务端异常，请稍后重试。";
+    if (code == "52003") return "百度翻译 AppID 或密钥无效，请在配置中核对。";
+    if (code == "54003") return "百度翻译调用频率过高（QPS 超限），请稍候再试。";
+    if (code == "54004") return "百度翻译账户余额不足，请检查开发者后台额度。";
+    if (code == "54001") return "百度翻译签名校验失败，请检查密钥是否有多余空格。";
+    return "百度翻译返回错误码：" + code;
+}
+
+std::string youdaoErrorExplain(const std::string& code) {
+    if (code == "108") return "有道智云 AppKey 无效，请在配置中核对。";
+    if (code == "202") return "有道智云签名校验失败，请检查应用密钥是否正确。";
+    if (code == "401") return "有道智云账户余额不足。";
+    if (code == "411") return "有道智云访问频率受限，请稍候再试。";
+    return "有道智云返回错误码：" + code;
+}
+
+#ifdef _WIN32
+std::wstring utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring ws(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), ws.data(), needed);
+    return ws;
+}
+
+bool isLoopbackHost(const std::wstring& host) {
+    std::wstring low = host;
+    std::transform(low.begin(), low.end(), low.begin(), ::towlower);
+    return low == L"localhost" || low == L"127.0.0.1" || low == L"::1" || low == L"[::1]";
+}
+
+struct ParsedUrl {
+    bool isHttps = true;
+    std::wstring host;
+    std::wstring pathAndQuery;
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+};
+
+bool crackUrl(const std::string& urlUtf8, ParsedUrl& out) {
+    std::wstring wurl = utf8ToWide(urlUtf8);
+    if (wurl.empty()) return false;
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[512]{};
+    wchar_t pathBuf[2048]{};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = static_cast<DWORD>(std::size(hostBuf));
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = static_cast<DWORD>(std::size(pathBuf));
+    uc.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) {
+        return false;
+    }
+    out.isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    out.host.assign(uc.lpszHostName, uc.dwHostNameLength);
+    out.port = uc.nPort;
+    out.pathAndQuery.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
+    if (uc.lpszExtraInfo && uc.dwExtraInfoLength > 0) {
+        out.pathAndQuery.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+    }
+    if (out.pathAndQuery.empty()) {
+        out.pathAndQuery = L"/";
+    }
+    return true;
+}
+
+bool runWinHttpPost(const std::string& url,
+                    const std::vector<std::wstring>& headers,
+                    const std::string& body,
+                    std::function<bool(const char*, size_t)> onChunk,
+                    std::function<void(HINTERNET)> setActiveHandle,
+                    std::function<bool()> isCancelled,
+                    DWORD& outStatusCode,
+                    std::string& outErrMsg) {
+    outStatusCode = 0;
+    ParsedUrl pu;
+    if (!crackUrl(url, pu)) {
+        outErrMsg = "无效的 API 地址：" + url;
+        return false;
+    }
+
+    const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET hSession = WinHttpOpen(L"XournalppStudio/1.3.8", accessType, WINHTTP_NO_PROXY_NAME,
+                                     WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        outErrMsg = "无法初始化 WinHTTP 会话。";
+        return false;
+    }
+    WinHttpSetTimeouts(hSession, 10000, 15000, 20000, 60000);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        outErrMsg = "无法连接翻译服务主机。";
+        return false;
+    }
+
+    const DWORD flags = pu.isHttps ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", pu.pathAndQuery.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        outErrMsg = "无法创建 HTTP 请求。";
+        return false;
+    }
+
+    setActiveHandle(hRequest);
+    if (isCancelled()) {
+        setActiveHandle(nullptr);
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    std::wstring hdrBlock;
+    for (const auto& h: headers) {
+        hdrBlock += h;
+        hdrBlock += L"\r\n";
+    }
+
+    BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
+                                 static_cast<DWORD>(hdrBlock.size()),
+                                 const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
+                                 static_cast<DWORD>(body.size()), 0);
+    if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
+        const DWORD err = GetLastError();
+        setActiveHandle(nullptr);
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        if (!isCancelled()) {
+            outErrMsg = "网络请求失败（WinHTTP 错误 " + std::to_string(err) + "），请检查网络或代理设置。";
+        }
+        return false;
+    }
+
+    DWORD statusSize = sizeof(outStatusCode);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                        &outStatusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+
+    char buf[4096];
+    DWORD bytesRead = 0;
+    while (!isCancelled()) {
+        if (!WinHttpReadData(hRequest, buf, sizeof(buf), &bytesRead)) {
+            if (!isCancelled()) {
+                outErrMsg = "读取翻译响应流中断。";
+            }
+            break;
+        }
+        if (bytesRead == 0) {
+            break;
+        }
+        if (!onChunk(buf, bytesRead)) {
+            break;
+        }
+    }
+
+    setActiveHandle(nullptr);
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    return outErrMsg.empty() && !isCancelled();
+}
+#endif
+
+}  // namespace
+
+const std::vector<ProviderPreset>& getProviderPresets() { return kPresets; }
+
+const ProviderPreset& findProviderPreset(const std::string& providerId) {
+    for (const auto& p: kPresets) {
+        if (providerId == p.id) {
+            return p;
+        }
+    }
+    return kPresets.front();
+}
+
+TranslationEngine::TranslationEngine(): state(std::make_shared<SharedState>()) {}
+
+TranslationEngine::~TranslationEngine() { cancel(); }
+
+void TranslationEngine::cancel() {
+    if (!this->state) {
+        return;
+    }
+    this->state->activeGen.fetch_add(1);
+#ifdef _WIN32
+    HINTERNET toClose = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(this->state->handleMu);
+        toClose = static_cast<HINTERNET>(this->state->activeHttpHandle);
+        this->state->activeHttpHandle = nullptr;
+    }
+    if (toClose) {
+        // Forcefully abort blocking WinHttpReadData
+        WinHttpCloseHandle(toClose);
+    }
+#endif
+    std::lock_guard<std::mutex> uiLk(this->state->uiMu);
+    this->state->pendingDelta.clear();
+    this->state->hasFinal = false;
+    this->state->hasError = false;
+}
+
+void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& st, uint64_t gen) {
+    struct Payload {
+        std::weak_ptr<SharedState> weak;
+        uint64_t gen;
+    };
+    {
+        std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->idleScheduled && st->pendingGen == gen) {
+            return;
+        }
+        st->idleScheduled = true;
+        st->pendingGen = gen;
+    }
+    auto* payload = new Payload{st, gen};
+    g_idle_add_full(
+            G_PRIORITY_DEFAULT_IDLE,
+            +[](gpointer ptr) -> gboolean {
+                auto* pl = static_cast<Payload*>(ptr);
+                auto s = pl->weak.lock();
+                if (!s) {
+                    return G_SOURCE_REMOVE;
+                }
+                std::string delta;
+                bool doDone = false;
+                std::string finalTxt;
+                bool usedCtx = false;
+                bool doErr = false;
+                std::string errMsg;
+                bool needsCfg = false;
+                TranslationCallbackBundle cbs;
+
+                {
+                    std::lock_guard<std::mutex> lk(s->uiMu);
+                    s->idleScheduled = false;
+                    if (s->activeGen.load() != pl->gen) {
+                        return G_SOURCE_REMOVE;
+                    }
+                    delta.swap(s->pendingDelta);
+                    if (s->hasFinal) {
+                        doDone = true;
+                        finalTxt.swap(s->finalText);
+                        usedCtx = s->finalUsedContext;
+                        s->hasFinal = false;
+                    }
+                    if (s->hasError) {
+                        doErr = true;
+                        errMsg.swap(s->errorMsg);
+                        needsCfg = s->errorNeedsConfig;
+                        s->hasError = false;
+                    }
+                    cbs = s->callbacks;
+                }
+
+                if (!delta.empty() && cbs.onDelta) {
+                    cbs.onDelta(delta);
+                }
+                if (doErr && cbs.onError) {
+                    cbs.onError(errMsg, needsCfg);
+                } else if (doDone && cbs.onDone) {
+                    cbs.onDone(finalTxt, usedCtx);
+                }
+                return G_SOURCE_REMOVE;
+            },
+            payload, [](gpointer ptr) { delete static_cast<Payload*>(ptr); });
+}
+
+void TranslationEngine::emitDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta) {
+    if (st->activeGen.load() != gen || utf8Delta.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->uiMu);
+        st->pendingDelta.append(utf8Delta);
+    }
+    scheduleFlushOnMain(st, gen);
+}
+
+void TranslationEngine::emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full,
+                                 bool usedCtx) {
+    if (st->activeGen.load() != gen) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->uiMu);
+        st->hasFinal = true;
+        st->finalText = full;
+        st->finalUsedContext = usedCtx;
+    }
+    scheduleFlushOnMain(st, gen);
+}
+
+void TranslationEngine::emitError(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& err,
+                                  bool needsCfg) {
+    if (st->activeGen.load() != gen) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->uiMu);
+        st->hasError = true;
+        st->errorMsg = err;
+        st->errorNeedsConfig = needsCfg;
+    }
+    scheduleFlushOnMain(st, gen);
+}
+
+void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle callbacks) {
+    cancel();
+    const uint64_t gen = this->state->activeGen.load();
+    {
+        std::lock_guard<std::mutex> lk(this->state->uiMu);
+        this->state->callbacks = std::move(callbacks);
+    }
+
+    auto st = this->state;
+    std::thread([st, gen, req = std::move(req)]() mutable {
+#ifndef _WIN32
+        emitError(st, gen, "当前构建环境暂未启用 WinHTTP 翻译传输。", false);
+        return;
+#else
+        const auto& preset = findProviderPreset(req.config.provider);
+        const std::string provider = preset.id;
+        auto isCancelled = [&]() { return st->activeGen.load() != gen; };
+        auto setHandle = [&](HINTERNET h) {
+            std::lock_guard<std::mutex> lk(st->handleMu);
+            if (isCancelled() && h != nullptr) {
+                WinHttpCloseHandle(h);
+                st->activeHttpHandle = nullptr;
+            } else {
+                st->activeHttpHandle = h;
+            }
+        };
+
+        // 1. Baidu Translate Open Platform (MD5 signed)
+        if (provider == "baidu") {
+            if (req.granularity == SelectionGranularity::VisionFormula && req.text.empty()) {
+                emitError(st, gen, "百度翻译不支持纯图片公式识别，请切换通义千问 / 硅基流动 / 本地 Ollama。", false);
+                return;
+            }
+            const std::string appId = req.config.baiduAppId;
+            std::string secret;
+            const bool decOk = TranslateCrypto::decryptSecret(req.config.baiduSecretEnc, secret);
+            if (appId.empty() || !decOk || secret.empty()) {
+                TranslateCrypto::secureZero(secret);
+                emitError(st, gen, decOk ? "请先填写百度翻译 AppID 和密钥。" : "当前设备无法解密百度密钥，请重新填写。",
+                          true);
+                return;
+            }
+            const std::string salt = randomSalt();
+            const std::string sign = TranslateCrypto::md5Hex(appId + req.text + salt + secret);
+            TranslateCrypto::secureZero(secret);
+
+            std::string form = "q=" + urlEncode(req.text) + "&from=auto&to=zh&appid=" + urlEncode(appId) +
+                               "&salt=" + urlEncode(salt) + "&sign=" + urlEncode(sign);
+            std::string resp;
+            DWORD status = 0;
+            std::string errMsg;
+            std::vector<std::wstring> hdrs = {L"Content-Type: application/x-www-form-urlencoded; charset=UTF-8"};
+            const std::string url = (req.config.customApiBase.find("127.0.0.1") != std::string::npos ||
+                                     req.config.customApiBase.find("localhost") != std::string::npos) &&
+                                                    req.config.customApiBase.find("baidu") != std::string::npos
+                                            ? req.config.customApiBase
+                                            : preset.defaultBaseUrl;
+            if (!runWinHttpPost(url, hdrs, form,
+                                [&](const char* d, size_t n) {
+                                    resp.append(d, n);
+                                    return true;
+                                },
+                                setHandle, isCancelled, status, errMsg)) {
+                if (!errMsg.empty()) emitError(st, gen, errMsg, false);
+                return;
+            }
+            std::string errCode;
+            if (findJsonStringField(resp, "error_code", errCode) && !errCode.empty() && errCode != "52000") {
+                emitError(st, gen, baiduErrorExplain(errCode), errCode == "52003" || errCode == "54001");
+                return;
+            }
+            std::string out;
+            size_t pos = 0;
+            while (true) {
+                std::string dst;
+                const size_t hit = resp.find("\"dst\"", pos);
+                if (hit == std::string::npos) break;
+                if (findJsonStringField(resp, "dst", dst, hit)) {
+                    if (!out.empty()) out += "\n";
+                    out += dst;
+                }
+                pos = hit + 5;
+            }
+            if (out.empty()) {
+                emitError(st, gen, "百度翻译未返回有效译文：" + resp.substr(0, 160), false);
+                return;
+            }
+            emitDone(st, gen, out, false);
+            return;
+        }
+
+        // 2. Youdao Zhiyun API v3 (SHA-256 signed + dictionary phonetics & explains)
+        if (provider == "youdao") {
+            if (req.granularity == SelectionGranularity::VisionFormula && req.text.empty()) {
+                emitError(st, gen, "有道智云文本接口不支持纯图片公式识别，请切换多模态大模型。", false);
+                return;
+            }
+            const std::string appKey = req.config.youdaoAppKey;
+            std::string secret;
+            const bool decOk = TranslateCrypto::decryptSecret(req.config.youdaoSecretEnc, secret);
+            if (appKey.empty() || !decOk || secret.empty()) {
+                TranslateCrypto::secureZero(secret);
+                emitError(st, gen, decOk ? "请先填写有道智云 AppKey 和应用密钥。" : "当前设备无法解密有道密钥，请重新填写。",
+                          true);
+                return;
+            }
+            const std::string salt = randomSalt();
+            const std::string curtime = std::to_string(static_cast<long long>(std::time(nullptr)));
+            const std::string trunc = youdaoTruncate(req.text);
+            const std::string sign = TranslateCrypto::sha256Hex(appKey + trunc + salt + curtime + secret);
+            TranslateCrypto::secureZero(secret);
+
+            std::string form = "q=" + urlEncode(req.text) + "&from=auto&to=zh-CHS&appKey=" + urlEncode(appKey) +
+                               "&salt=" + urlEncode(salt) + "&sign=" + urlEncode(sign) + "&signType=v3&curtime=" +
+                               urlEncode(curtime);
+            std::string resp;
+            DWORD status = 0;
+            std::string errMsg;
+            std::vector<std::wstring> hdrs = {L"Content-Type: application/x-www-form-urlencoded; charset=UTF-8"};
+            const std::string url = (req.config.customApiBase.find("127.0.0.1") != std::string::npos ||
+                                     req.config.customApiBase.find("localhost") != std::string::npos) &&
+                                                    req.config.customApiBase.find("youdao") != std::string::npos
+                                            ? req.config.customApiBase
+                                            : preset.defaultBaseUrl;
+            if (!runWinHttpPost(url, hdrs, form,
+                                [&](const char* d, size_t n) {
+                                    resp.append(d, n);
+                                    return true;
+                                },
+                                setHandle, isCancelled, status, errMsg)) {
+                if (!errMsg.empty()) emitError(st, gen, errMsg, false);
+                return;
+            }
+            std::string errCode;
+            if (findJsonStringField(resp, "errorCode", errCode) && !errCode.empty() && errCode != "0") {
+                emitError(st, gen, youdaoErrorExplain(errCode), errCode == "108" || errCode == "202");
+                return;
+            }
+            auto transArr = findJsonStringArray(resp, "translation");
+            std::ostringstream oss;
+            for (size_t i = 0; i < transArr.size(); ++i) {
+                if (i > 0) oss << "\n";
+                oss << transArr[i];
+            }
+            // Enrich dictionary info when available (phonetic + multi-POS explains)
+            std::string usPh, ukPh;
+            const bool hasUs = findJsonStringField(resp, "us-phonetic", usPh);
+            const bool hasUk = findJsonStringField(resp, "uk-phonetic", ukPh);
+            if (hasUs || hasUk) {
+                oss << "\n\n";
+                if (hasUs) oss << "US /" << usPh << "/  ";
+                if (hasUk) oss << "UK /" << ukPh << "/";
+            }
+            auto explains = findJsonStringArray(resp, "explains");
+            if (!explains.empty()) {
+                oss << "\n【词典释义】\n";
+                for (const auto& ex: explains) {
+                    oss << "• " << ex << "\n";
+                }
+            }
+            const std::string out = oss.str();
+            if (out.empty()) {
+                emitError(st, gen, "有道智云未返回有效译文：" + resp.substr(0, 160), false);
+                return;
+            }
+            emitDone(st, gen, out, false);
+            return;
+        }
+
+        // 3. OpenAI-Compatible SSE Streaming LLM (DeepSeek / Qwen / SiliconFlow / Ollama / Custom)
+        std::string apiKey;
+        const bool decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
+        if (preset.requiresKey && (!decOk || apiKey.empty())) {
+            TranslateCrypto::secureZero(apiKey);
+            emitError(st, gen,
+                      decOk ? (std::string("请先填写 ") + preset.displayName + " 的 API Key（或切到本地 Ollama / 百度 / 有道）。")
+                            : "当前设备无法解密 API Key，请重新填写。",
+                      true);
+            return;
+        }
+
+        const bool useVision = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
+        if (useVision && !preset.supportsVision && req.config.visionModel.empty()) {
+            TranslateCrypto::secureZero(apiKey);
+            emitError(st, gen, std::string(preset.displayName) + " 为纯文本模型，公式截图识别请切至通义千问 / 硅基流动 / 本地 Ollama。",
+                      false);
+            return;
+        }
+
+        const std::string url = (provider == "custom_openai" || !req.config.customApiBase.empty()) &&
+                                                provider == "custom_openai"
+                                        ? req.config.customApiBase
+                                        : (provider == "ollama" && !req.config.customApiBase.empty() &&
+                                                           (req.config.customApiBase.find("127.0.0.1") != std::string::npos ||
+                                                            req.config.customApiBase.find("localhost") != std::string::npos)
+                                                   ? req.config.customApiBase
+                                                   : preset.defaultBaseUrl);
+
+        std::string model = useVision ? (!req.config.visionModel.empty() ? req.config.visionModel
+                                                                         : preset.defaultVisionModel)
+                                      : (!req.config.textModel.empty() ? req.config.textModel
+                                                                       : preset.defaultTextModel);
+        if (model.empty()) {
+            model = preset.defaultTextModel;
+        }
+
+        const std::string sysPrompt = buildAcademicSystemPrompt(req);
+        const std::string userContent = buildAcademicUserContent(req);
+
+        std::ostringstream body;
+        body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":true,\"temperature\":0.2,\"messages\":[";
+        body << "{\"role\":\"system\",\"content\":\"" << jsonEscape(sysPrompt) << "\"},";
+        if (useVision) {
+            body << "{\"role\":\"user\",\"content\":[";
+            body << "{\"type\":\"text\",\"text\":\"" << jsonEscape("请识别并解析这张学术 PDF 截图中的公式/内容。") << "\"},";
+            body << "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64," << req.visionPngBase64
+                 << "\"}}]}]}";
+        } else {
+            body << "{\"role\":\"user\",\"content\":\"" << jsonEscape(userContent) << "\"}]}";
+        }
+
+        std::vector<std::wstring> headers = {L"Content-Type: application/json", L"Accept: text/event-stream"};
+        if (!apiKey.empty()) {
+            headers.push_back(L"Authorization: Bearer " + utf8ToWide(apiKey));
+        }
+        TranslateCrypto::secureZero(apiKey);
+
+        const bool usedCtx = !req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty();
+        std::string sseLineBuffer;
+        std::string utf8TailBuffer;
+        std::string fullResponse;
+        std::string rawErrorBody;
+        DWORD statusCode = 0;
+        std::string errMsg;
+
+        auto processLine = [&](const std::string& lineRaw) -> bool {
+            if (isCancelled()) return false;
+            std::string line = lineRaw;
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.rfind("data:", 0) == 0) {
+                std::string payload = line.substr(5);
+                if (!payload.empty() && payload.front() == ' ') {
+                    payload.erase(0, 1);
+                }
+                if (payload == "[DONE]") {
+                    return false;
+                }
+                std::string delta;
+                if (extractSseDeltaContent(payload, delta) && !delta.empty()) {
+                    fullResponse.append(delta);
+                    emitDelta(st, gen, delta);
+                }
+            }
+            return true;
+        };
+
+        const bool httpOk = runWinHttpPost(
+                url, headers, body.str(),
+                [&](const char* data, size_t len) -> bool {
+                    if (statusCode >= 400) {
+                        rawErrorBody.append(data, len);
+                        return rawErrorBody.size() < 2048;
+                    }
+                    std::string safeChunk = splitValidUtf8Chunk(utf8TailBuffer, std::string(data, len));
+                    sseLineBuffer.append(safeChunk);
+                    size_t nl = 0;
+                    while ((nl = sseLineBuffer.find('\n')) != std::string::npos) {
+                        std::string oneLine = sseLineBuffer.substr(0, nl);
+                        sseLineBuffer.erase(0, nl + 1);
+                        if (!processLine(oneLine)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+                setHandle, isCancelled, statusCode, errMsg);
+
+        if (isCancelled()) {
+            return;
+        }
+        if (statusCode >= 400) {
+            std::string apiErr;
+            findJsonStringField(rawErrorBody, "message", apiErr);
+            if (apiErr.empty()) apiErr = rawErrorBody.substr(0, 220);
+            emitError(st, gen, "接口返回 HTTP " + std::to_string(statusCode) + "：" + apiErr,
+                      statusCode == 401 || statusCode == 403);
+            return;
+        }
+        if (!httpOk && !errMsg.empty()) {
+            emitError(st, gen, errMsg, false);
+            return;
+        }
+        // Flush any remaining partial line (e.g. non-SSE JSON response)
+        if (!utf8TailBuffer.empty()) {
+            sseLineBuffer.append(splitValidUtf8Chunk(utf8TailBuffer, ""));
+        }
+        if (!sseLineBuffer.empty()) {
+            if (sseLineBuffer.rfind("data:", 0) == 0) {
+                processLine(sseLineBuffer);
+            } else if (fullResponse.empty()) {
+                std::string content;
+                if (extractSseDeltaContent(sseLineBuffer, content) && !content.empty()) {
+                    fullResponse = content;
+                    emitDelta(st, gen, content);
+                }
+            }
+        }
+        if (fullResponse.empty()) {
+            emitError(st, gen, "未收到有效译文内容，请检查模型名称与接口地址。", false);
+            return;
+        }
+        emitDone(st, gen, fullResponse, usedCtx);
+#endif
+    }).detach();
+}
+
+}  // namespace AcademicTranslate

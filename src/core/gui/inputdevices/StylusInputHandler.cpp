@@ -8,9 +8,11 @@
 
 #include <glib.h>  // for g_message
 
+#include "control/Control.h"
 #include "control/ToolHandler.h"                 // for ToolHandler
 #include "control/settings/Settings.h"           // for Settings
 #include "control/settings/SettingsEnums.h"      // for Button, BUTTON_ERASER
+#include "gui/MainWindow.h"
 #include "gui/PageView.h"                        // for XojPageView
 #include "gui/XournalView.h"                     // for XournalView
 #include "gui/XournalppCursor.h"                 // for XournalppCursor
@@ -34,15 +36,29 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
     // Determine the pressed states of devices and associate them to the current event
     setPressedState(event);
 
-    // Smart mouse/stylus separation: automatically restore last writing tool when stylus approaches in Hand mode
+    // Smart mouse/stylus separation:
+    // - Hovering (PROXIMITY_IN / MOTION) must NEVER wake Reader mode.
+    // - Only a physical stylus touch-down (BUTTON_PRESS with positive pressure) exits Reader mode into handwriting.
+    if (event.type == BUTTON_PRESS_EVENT && event.deviceClass == INPUT_DEVICE_PEN && event.button == 1 &&
+        !this->modifier2 && !this->modifier3 && event.pressure > 0.005) {
+        if (auto* ctrl = this->inputContext->getXournal()->view->getControl()) {
+            if (auto* win = ctrl->getWindow(); win && win->isReaderMode()) {
+                win->setReaderMode(false, /*fromStylusAutoWake=*/true);
+            }
+        }
+    }
+
     if ((event.type == PROXIMITY_IN_EVENT || event.type == BUTTON_PRESS_EVENT) &&
         event.deviceClass == INPUT_DEVICE_PEN && !this->modifier2 && !this->modifier3) {
         Settings* settings = this->inputContext->getSettings();
         ToolHandler* toolHandler = this->inputContext->getToolHandler();
         if (settings && settings->getMousePanStylusWrite() && toolHandler &&
             toolHandler->getToolbarToolType() == TOOL_HAND) {
-            toolHandler->selectTool(toolHandler->getLastWritingToolType());
-            toolHandler->fireToolChanged();
+            if (auto* ctrl = this->inputContext->getXournal()->view->getControl();
+                !ctrl || !ctrl->getWindow() || !ctrl->getWindow()->isReaderMode()) {
+                toolHandler->selectTool(toolHandler->getLastWritingToolType());
+                toolHandler->fireToolChanged();
+            }
         }
     }
 

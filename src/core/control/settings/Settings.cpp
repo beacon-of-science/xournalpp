@@ -519,6 +519,28 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->reduceMotion = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("mousePanStylusWrite")) == 0) {
         this->mousePanStylusWrite = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateProvider")) == 0) {
+        this->translateConfig.provider = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateTargetLang")) == 0) {
+        this->translateConfig.targetLang = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateAutoOnSelect")) == 0) {
+        this->translateConfig.autoTranslateOnSelect = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateCustomApiBase")) == 0) {
+        this->translateConfig.customApiBase = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateTextModel")) == 0) {
+        this->translateConfig.textModel = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateVisionModel")) == 0) {
+        this->translateConfig.visionModel = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateLlmApiKeyEnc")) == 0) {
+        this->translateConfig.llmApiKeyEnc = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateBaiduAppId")) == 0) {
+        this->translateConfig.baiduAppId = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateBaiduSecretEnc")) == 0) {
+        this->translateConfig.baiduSecretEnc = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateYoudaoAppKey")) == 0) {
+        this->translateConfig.youdaoAppKey = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateYoudaoSecretEnc")) == 0) {
+        this->translateConfig.youdaoSecretEnc = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlightPosition")) == 0) {
         this->highlightPosition = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("cursorHighlightColor")) == 0) {
@@ -1197,6 +1219,18 @@ void Settings::save() {
     SAVE_BOOL_PROP(useStockIcons);
     SAVE_BOOL_PROP(reduceMotion);
     SAVE_BOOL_PROP(mousePanStylusWrite);
+
+    saveProperty("translateProvider", this->translateConfig.provider.c_str(), root);
+    saveProperty("translateTargetLang", this->translateConfig.targetLang.c_str(), root);
+    saveProperty("translateAutoOnSelect", this->translateConfig.autoTranslateOnSelect ? "true" : "false", root);
+    saveProperty("translateCustomApiBase", this->translateConfig.customApiBase.c_str(), root);
+    saveProperty("translateTextModel", this->translateConfig.textModel.c_str(), root);
+    saveProperty("translateVisionModel", this->translateConfig.visionModel.c_str(), root);
+    saveProperty("translateLlmApiKeyEnc", this->translateConfig.llmApiKeyEnc.c_str(), root);
+    saveProperty("translateBaiduAppId", this->translateConfig.baiduAppId.c_str(), root);
+    saveProperty("translateBaiduSecretEnc", this->translateConfig.baiduSecretEnc.c_str(), root);
+    saveProperty("translateYoudaoAppKey", this->translateConfig.youdaoAppKey.c_str(), root);
+    saveProperty("translateYoudaoSecretEnc", this->translateConfig.youdaoSecretEnc.c_str(), root);
 
     SAVE_BOOL_PROP(disableScrollbarFadeout);
     SAVE_BOOL_PROP(disableAudio);
@@ -2134,6 +2168,13 @@ void Settings::setMousePanStylusWrite(bool enable) {
         return;
     }
     this->mousePanStylusWrite = enable;
+    save();
+}
+
+const Settings::TranslateConfig& Settings::getTranslateConfig() const { return this->translateConfig; }
+
+void Settings::setTranslateConfig(const TranslateConfig& cfg) {
+    this->translateConfig = cfg;
     save();
 }
 

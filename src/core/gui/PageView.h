@@ -310,4 +310,20 @@ private:
      * The Link Editor
      */
     std::unique_ptr<LinkHandler> linkHandler;
+
+    // Alt+drag vision formula capture state
+    bool altVisionSelecting = false;
+    double altSelX1 = 0.0;
+    double altSelY1 = 0.0;
+    double altSelX2 = 0.0;
+    double altSelY2 = 0.0;
+
+    // Reader mode click-vs-drag disambiguation (prevents links from blocking text selection)
+    bool readerPressPending = false;
+    double readerPressX = 0.0;
+    double readerPressY = 0.0;
+
+    bool tryOpenStickyNoteAt(double pageX, double pageY);
+    bool tryDirectJumpLinkAt(double pageX, double pageY);
+    void paintStickyNotesAndAltOverlay(cairo_t* cr) const;
 };

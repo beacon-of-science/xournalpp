@@ -34,7 +34,8 @@ XojPage::XojPage(XojPage const& page):
         currentLayer(page.currentLayer),
         bgType(page.bgType),
         pdfBackgroundPage(page.pdfBackgroundPage),
-        backgroundColor(page.backgroundColor) {
+        backgroundColor(page.backgroundColor),
+        stickyNotes(page.stickyNotes) {
     this->layer.reserve(page.layer.size());
     std::transform(begin(page.layer), end(page.layer), std::back_inserter(this->layer),
                    [](auto* layer) { return layer->clone(); });
@@ -136,12 +137,49 @@ auto XojPage::getHeight() const -> double { return this->height; }
 auto XojPage::getPdfPageNr() const -> size_t { return this->pdfBackgroundPage; }
 
 auto XojPage::isAnnotated() const -> bool {
+    if (!this->stickyNotes.empty()) {
+        return true;
+    }
     for (Layer* l: this->layer) {
         if (l->isAnnotated()) {
             return true;
         }
     }
     return false;
+}
+
+const std::vector<PdfStickyNote>& XojPage::getStickyNotes() const { return this->stickyNotes; }
+
+std::vector<PdfStickyNote>& XojPage::getStickyNotesMutable() { return this->stickyNotes; }
+
+void XojPage::addOrUpdateStickyNote(const PdfStickyNote& note) {
+    if (!note.id.empty()) {
+        for (auto& existing: this->stickyNotes) {
+            if (existing.id == note.id) {
+                existing = note;
+                return;
+            }
+        }
+    }
+    this->stickyNotes.push_back(note);
+}
+
+bool XojPage::removeStickyNote(const std::string& id) {
+    const auto oldSize = this->stickyNotes.size();
+    this->stickyNotes.erase(
+            std::remove_if(this->stickyNotes.begin(), this->stickyNotes.end(),
+                           [&](const PdfStickyNote& n) { return n.id == id; }),
+            this->stickyNotes.end());
+    return this->stickyNotes.size() != oldSize;
+}
+
+const PdfStickyNote* XojPage::findStickyNoteById(const std::string& id) const {
+    for (const auto& n: this->stickyNotes) {
+        if (n.id == id) {
+            return &n;
+        }
+    }
+    return nullptr;
 }
 
 void XojPage::setBackgroundType(const PageType& bgType) {

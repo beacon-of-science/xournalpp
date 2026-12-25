@@ -4,6 +4,7 @@
 
 #include "MouseInputHandler.h"
 
+#include "control/Control.h"
 #include "control/ToolHandler.h"               // for ToolHandler
 #include "control/settings/ButtonConfig.h"     // for ButtonConfig
 #include "control/settings/Settings.h"         // for Settings
@@ -11,6 +12,7 @@
 #include "control/tools/CursorSelectionType.h" // for CURSOR_SELECTION_NONE
 #include "control/tools/EditSelection.h"       // for EditSelection
 #include "gui/Layout.h"                        // for Layout
+#include "gui/MainWindow.h"
 #include "gui/XournalView.h"                   // for XournalView
 #include "gui/XournalppCursor.h"               // for XournalppCursor
 #include "gui/inputdevices/InputEvents.h"      // for InputEvent, BUTTON_PRE...
@@ -241,6 +243,23 @@ auto MouseInputHandler::changeTool(InputEvent const& event) -> bool {
 }
 
 bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
+    GtkXournal* xournal = this->inputContext->getXournal();
+    if (!xournal || !xournal->view) {
+        return false;
+    }
+    // Tier 0: Alt+Left-Drag is strictly reserved for VLM formula/figure vision capture.
+    if ((event.state & GDK_MOD1_MASK) != 0) {
+        return false;
+    }
+    // Space+Drag pans the viewport globally in both modes.
+    MainWindow* win = xournal->view->getControl() ? xournal->view->getControl()->getWindow() : nullptr;
+    if (win && win->isSpacePanHeld()) {
+        return true;
+    }
+    // In Reader mode, left-drag selects text / clicks links / views notes (never hijacked by smart-pan).
+    if (win && win->isReaderMode()) {
+        return false;
+    }
     Settings* settings = this->inputContext->getSettings();
     if (!settings || !settings->getMousePanStylusWrite()) {
         return false;
@@ -250,10 +269,6 @@ bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
     }
     if (ButtonConfig* leftCfg = settings->getButtonConfig(Button::BUTTON_MOUSE_LEFT);
         leftCfg && leftCfg->getAction() != TOOL_NONE) {
-        return false;
-    }
-    GtkXournal* xournal = this->inputContext->getXournal();
-    if (!xournal || !xournal->view) {
         return false;
     }
     if (EditSelection* selection = xournal->selection) {

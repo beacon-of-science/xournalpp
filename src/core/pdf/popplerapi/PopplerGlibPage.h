@@ -24,7 +24,7 @@
 
 class PopplerGlibPage: public XojPdfPage {
 public:
-    PopplerGlibPage(PopplerPage* page, PopplerDocument* doc, std::shared_ptr<std::mutex> mutex);
+    PopplerGlibPage(PopplerPage* page, PopplerDocument* doc, std::shared_ptr<std::recursive_mutex> mutex);
     PopplerGlibPage(const PopplerGlibPage& other);
     ~PopplerGlibPage() override;
     PopplerGlibPage& operator=(const PopplerGlibPage& other);
@@ -46,6 +46,9 @@ public:
 
     auto getLinks() -> std::vector<Link> override;
 
+    std::vector<GlyphLayoutItem> getTextLayout() override;
+    std::string getFullPageText() override;
+
     int getPageId() const override;
 
     std::string getPageLabel() const override;
@@ -53,5 +56,5 @@ public:
 private:
     PopplerPage* page;
     PopplerDocument* document;
-    std::shared_ptr<std::mutex> mutex;  ///< Poppler doesn't support parallel renderings. Lock this mutex when rendering
+    std::shared_ptr<std::recursive_mutex> mutex;  ///< Document-wide lock: Poppler is not thread-safe across pages
 };

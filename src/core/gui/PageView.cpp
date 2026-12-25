@@ -20,6 +20,7 @@
 #include "control/AudioController.h"                // for AudioController
 #include "control/Control.h"                        // for Control
 #include "control/LatexController.h"                // for LatexController
+#include "control/NavigationHistory.h"
 #include "control/ScrollHandler.h"                  // for ScrollHandler
 #include "control/SearchControl.h"                  // for SearchControl
 #include "control/Tool.h"                           // for Tool
@@ -50,6 +51,10 @@
 #include "gui/MainWindow.h"                         // for MainWindow
 #include "gui/PdfFloatingToolbox.h"                 // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                          // for SearchBar
+#include "gui/translate/AcademicTranslatePopover.h"
+#include "translate/Win32DpapiSecret.h"
+#include "undo/StickyNoteUndoAction.h"
+#include "undo/UndoRedoHandler.h"
 #include "gui/inputdevices/PositionInputData.h"     // for PositionInputData
 #include "gui/scroll/ScrollHandling.h"              // for ScrollHandling
 #include "model/Document.h"                         // for Document
@@ -254,6 +259,26 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
     double zoom = xournal->getZoom();
     x /= zoom;
     y /= zoom;
+
+    // Tier 0: Alt+Left-Drag captures a rectangular formula/figure snapshot for VLM translation in both modes.
+    if (pos.isAltDown()) {
+        this->altVisionSelecting = true;
+        this->altSelX1 = x;
+        this->altSelY1 = y;
+        this->altSelX2 = x;
+        this->altSelY2 = y;
+        repaintPage();
+        return true;
+    }
+
+    // In Reader mode, record press point for click-vs-drag disambiguation (note badges / links vs text selection).
+    if (MainWindow* win = control->getWindow(); win && win->isReaderMode()) {
+        this->readerPressPending = true;
+        this->readerPressX = x;
+        this->readerPressY = y;
+    } else {
+        this->readerPressPending = false;
+    }
 
     XournalppCursor* cursor = xournal->getCursor();
     cursor->setMouseDown(true);
@@ -557,6 +582,13 @@ auto XojPageView::onMotionNotifyEvent(const PositionInputData& pos) -> bool {
     double x = pos.x / zoom;
     double y = pos.y / zoom;
 
+    if (this->altVisionSelecting) {
+        this->altSelX2 = x;
+        this->altSelY2 = y;
+        repaintPage();
+        return true;
+    }
+
     ToolHandler* h = xournal->getControl()->getToolHandler();
     auto* pdfToolbox = this->xournal->getControl()->getWindow()->getPdfToolbox();
 
@@ -693,6 +725,60 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
 
     Control* control = xournal->getControl();
 
+    // Finish Alt+Drag vision capture (2.5x Cairo PNG rasterization -> VLM translation popover)
+    if (this->altVisionSelecting) {
+        this->altVisionSelecting = false;
+        const double rx1 = std::min(this->altSelX1, this->altSelX2);
+        const double ry1 = std::min(this->altSelY1, this->altSelY2);
+        const double rx2 = std::max(this->altSelX1, this->altSelX2);
+        const double ry2 = std::max(this->altSelY1, this->altSelY2);
+        repaintPage();
+        if ((rx2 - rx1) >= 12.0 && (ry2 - ry1) >= 12.0 && this->page->getPdfPageNr() != npos) {
+            Document* doc = control->getDocument();
+            doc->lock_shared();
+            auto pdfPg = doc->getPdfPage(this->page->getPdfPageNr());
+            doc->unlock_shared();
+            if (pdfPg) {
+                constexpr double kScale = 2.5;
+                const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 16, 2048);
+                const int imgH = std::clamp(static_cast<int>(std::ceil((ry2 - ry1) * kScale)), 16, 2048);
+                cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+                cairo_t* cr = cairo_create(surf);
+                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                cairo_paint(cr);
+                cairo_scale(cr, kScale, kScale);
+                cairo_translate(cr, -rx1, -ry1);
+                pdfPg->render(cr);
+                cairo_destroy(cr);
+
+                std::string pngBytes;
+                cairo_surface_write_to_png_stream(
+                        surf,
+                        +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                            static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                            return CAIRO_STATUS_SUCCESS;
+                        },
+                        &pngBytes);
+                cairo_surface_destroy(surf);
+
+                const std::string b64 = TranslateCrypto::base64Encode(pngBytes);
+                const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
+                const std::string fallbackText = pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area);
+
+                size_t pageIdx = 0;
+                doc->lock_shared();
+                pageIdx = doc->indexOf(this->page);
+                doc->unlock_shared();
+                if (auto* pop = control->getWindow()->getTranslatePopover()) {
+                    auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
+                    auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
+                    pop->showVisionSelection(pageIdx, this->page->getPdfPageNr(), b64, fallbackText, rect, q.x, q.y);
+                }
+            }
+        }
+        return true;
+    }
+
     if (this->inputHandler) {
         double zoom = xournal->getZoom();
         this->inputHandler->onButtonReleaseEvent(pos, zoom);
@@ -739,25 +825,53 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
     }
 
     auto* pdfToolbox = control->getWindow()->getPdfToolbox();
+    bool madeTextSelection = false;
     if (auto* selection = pdfToolbox->getSelection()) {
         if (!selection->isFinalized() && selection->finalizeSelectionAndRepaint(pdfToolbox->selectionStyle)) {
-            // Selection was created, so reposition the toolbox and display.
-            showPdfToolbox(pos);
+            madeTextSelection = !selection->getSelectedText().empty();
+            if (madeTextSelection) {
+                const auto& tcfg = control->getSettings()->getTranslateConfig();
+                if (tcfg.autoTranslateOnSelect && control->getWindow()->isReaderMode()) {
+                    auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
+                    auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
+                    pdfToolbox->setPosition(q.x, q.y);
+                    pdfToolbox->triggerTranslate();
+                } else {
+                    showPdfToolbox(pos);
+                }
+            }
+        }
+    }
+
+    const bool wasReaderClick = this->readerPressPending &&
+                                std::hypot((pos.x / xournal->getZoom()) - this->readerPressX,
+                                           (pos.y / xournal->getZoom()) - this->readerPressY) < 6.0;
+    this->readerPressPending = false;
+
+    if (wasReaderClick && !madeTextSelection) {
+        const double px = pos.x / xournal->getZoom();
+        const double py = pos.y / xournal->getZoom();
+        if (tryOpenStickyNoteAt(px, py)) {
+            pdfToolbox->userCancelSelection();
+            return true;
+        }
+        if (tryDirectJumpLinkAt(px, py)) {
+            pdfToolbox->userCancelSelection();
+            return true;
         }
     }
 
     ToolType toolType = control->getToolHandler()->getActiveTool()->getToolType();
-    if (xoj::tool::isPdfSelectionTool(toolType)) {
+    if (xoj::tool::isPdfSelectionTool(toolType) && !madeTextSelection) {
         const double zoom = xournal->getZoom();
-        // Attempt PDF selection
         auto& pdfDoc = this->xournal->getDocument()->getPdfDocument();
         if (this->getPage()->getPdfPageNr() != npos) {
-            auto page = pdfDoc.getPage(this->getPage()->getPdfPageNr());
-
-            const double pageX = pos.x / zoom;
-            const double pageY = pos.y / zoom;
-
-            displayLinkPopover(page, pageX, pageY);
+            if (control->getWindow()->isReaderMode()) {
+                tryDirectJumpLinkAt(pos.x / zoom, pos.y / zoom);
+            } else {
+                auto page = pdfDoc.getPage(this->getPage()->getPdfPageNr());
+                displayLinkPopover(page, pos.x / zoom, pos.y / zoom);
+            }
         }
     }
 
@@ -1132,7 +1246,235 @@ auto XojPageView::paintPage(cairo_t* cr, GdkRectangle* rect) -> bool {
         v->draw(cr);
     }
 
+    paintStickyNotesAndAltOverlay(cr);
+
     return true;
+}
+
+void XojPageView::paintStickyNotesAndAltOverlay(cairo_t* cr) const {
+    // 1. Sticky / translation note badges
+    const auto& notes = this->page->getStickyNotes();
+    for (const auto& n: notes) {
+        const double x = n.x;
+        const double y = n.y;
+        const double sz = 18.0;
+        const double r = 4.2;
+
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 0.08, 0.12, 0.20, 0.18);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, x + sz - r + 0.8, y + r + 1.2, r, -M_PI * 0.5, 0.0);
+        cairo_arc(cr, x + sz - r + 0.8, y + sz - r + 1.2, r, 0.0, M_PI * 0.5);
+        cairo_arc(cr, x + r + 0.8, y + sz - r + 1.2, r, M_PI * 0.5, M_PI);
+        cairo_arc(cr, x + r + 0.8, y + r + 1.2, r, M_PI, M_PI * 1.5);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+
+        cairo_set_source_rgba(cr, n.color.red / 255.0, n.color.green / 255.0, n.color.blue / 255.0, 0.96);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, x + sz - r, y + r, r, -M_PI * 0.5, 0.0);
+        cairo_arc(cr, x + sz - r, y + sz - r, r, 0.0, M_PI * 0.5);
+        cairo_arc(cr, x + r, y + sz - r, r, M_PI * 0.5, M_PI);
+        cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+        cairo_close_path(cr);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.65, 0.45, 0.06, 0.55);
+        cairo_set_line_width(cr, 0.85);
+        cairo_stroke(cr);
+
+        cairo_set_source_rgba(cr, 0.25, 0.19, 0.05, 0.85);
+        cairo_set_line_width(cr, 1.2);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_move_to(cr, x + 4.5, y + 6.0);
+        cairo_line_to(cr, x + sz - 4.5, y + 6.0);
+        cairo_move_to(cr, x + 4.5, y + 9.4);
+        cairo_line_to(cr, x + sz - 4.5, y + 9.4);
+        cairo_move_to(cr, x + 4.5, y + 12.8);
+        cairo_line_to(cr, x + sz - 7.5, y + 12.8);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+    }
+
+    // 2. Alt+Drag vision capture marquee
+    if (this->altVisionSelecting) {
+        const double rx = std::min(this->altSelX1, this->altSelX2);
+        const double ry = std::min(this->altSelY1, this->altSelY2);
+        const double rw = std::abs(this->altSelX2 - this->altSelX1);
+        const double rh = std::abs(this->altSelY2 - this->altSelY1);
+        cairo_save(cr);
+        cairo_rectangle(cr, rx, ry, rw, rh);
+        cairo_set_source_rgba(cr, 0.16, 0.37, 0.81, 0.12);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.16, 0.37, 0.81, 0.88);
+        cairo_set_line_width(cr, 1.5);
+        const double dash[] = {5.0, 3.0};
+        cairo_set_dash(cr, dash, 2, 0.0);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+    }
+}
+
+bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
+    for (const auto& n: this->page->getStickyNotes()) {
+        if (pageX >= n.x - 4.0 && pageX <= n.x + 22.0 && pageY >= n.y - 4.0 && pageY <= n.y + 22.0) {
+            GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+            gtk_widget_set_margin_start(box, 14);
+            gtk_widget_set_margin_end(box, 14);
+            gtk_widget_set_margin_top(box, 14);
+            gtk_widget_set_margin_bottom(box, 14);
+            gtk_widget_set_size_request(box, 460, -1);
+
+            if (!n.quoteText.empty()) {
+                GtkWidget* q = gtk_label_new(n.quoteText.c_str());
+                gtk_label_set_line_wrap(GTK_LABEL(q), TRUE);
+                gtk_label_set_xalign(GTK_LABEL(q), 0.0f);
+                gtk_style_context_add_class(gtk_widget_get_style_context(q), "sidebar-annot-quote");
+                gtk_box_pack_start(GTK_BOX(box), q, FALSE, FALSE, 0);
+            }
+
+            GtkWidget* tv = gtk_text_view_new();
+            gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
+            gtk_text_view_set_editable(GTK_TEXT_VIEW(tv), TRUE);
+            gtk_text_view_set_pixels_above_lines(GTK_TEXT_VIEW(tv), 3);
+            gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(tv), 3);
+            gtk_text_view_set_left_margin(GTK_TEXT_VIEW(tv), 10);
+            gtk_text_view_set_right_margin(GTK_TEXT_VIEW(tv), 10);
+            gtk_text_view_set_top_margin(GTK_TEXT_VIEW(tv), 10);
+            gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 10);
+            gtk_style_context_add_class(gtk_widget_get_style_context(tv), "translate-result-view");
+            GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv));
+            gtk_text_buffer_set_text(buf, n.noteText.c_str(), static_cast<gint>(n.noteText.size()));
+            GtkWidget* sc = gtk_scrolled_window_new(nullptr, nullptr);
+            gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sc), 280);
+            gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sc), TRUE);
+            gtk_container_add(GTK_CONTAINER(sc), tv);
+            gtk_box_pack_start(GTK_BOX(box), sc, TRUE, TRUE, 0);
+
+            XojPdfRectangle rect{n.x, n.y, n.x + 18.0, n.y + 18.0};
+            GtkWidget* popover = makePopover(rect, box);
+
+            GtkWidget* btnRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+            GtkWidget* btnDel = gtk_button_new_with_label("删除便签");
+            gtk_style_context_add_class(gtk_widget_get_style_context(btnDel), "translate-footer-btn");
+            GtkWidget* btnSave = gtk_button_new_with_label("更新内容");
+            gtk_style_context_add_class(gtk_widget_get_style_context(btnSave), "translate-primary-btn");
+
+            struct NoteCtx {
+                XojPageView* view;
+                std::string noteId;
+                GtkTextBuffer* buf;
+                GtkWidget* popover;
+            };
+            auto* ctx = new NoteCtx{this, n.id, buf, popover};
+            auto onDelNote = +[](GtkButton*, gpointer p) {
+                auto* c = static_cast<NoteCtx*>(p);
+                Document* doc = c->view->xournal->getControl()->getDocument();
+                std::optional<PdfStickyNote> prevNote;
+                doc->lock();
+                if (const auto* existing = c->view->page->findStickyNoteById(c->noteId)) {
+                    prevNote = *existing;
+                }
+                c->view->page->removeStickyNote(c->noteId);
+                doc->unlock();
+                if (prevNote) {
+                    c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
+                            std::make_unique<StickyNoteUndoAction>(c->view->page, prevNote, std::nullopt,
+                                                                   "删除页内便签"));
+                }
+                if (auto* win = c->view->xournal->getControl()->getWindow()) {
+                    win->refreshAnnotationsSidebar();
+                }
+                c->view->repaintPage();
+                gtk_popover_popdown(GTK_POPOVER(c->popover));
+            };
+            auto onSaveNote = +[](GtkButton*, gpointer p) {
+                auto* c = static_cast<NoteCtx*>(p);
+                GtkTextIter st, en;
+                gtk_text_buffer_get_bounds(c->buf, &st, &en);
+                gchar* txt = gtk_text_buffer_get_text(c->buf, &st, &en, FALSE);
+                Document* doc = c->view->xournal->getControl()->getDocument();
+                std::optional<PdfStickyNote> prevNote;
+                std::optional<PdfStickyNote> updNote;
+                doc->lock();
+                if (const auto* old = c->view->page->findStickyNoteById(c->noteId)) {
+                    prevNote = *old;
+                    PdfStickyNote upd = *old;
+                    upd.noteText = txt ? txt : "";
+                    c->view->page->addOrUpdateStickyNote(upd);
+                    updNote = upd;
+                }
+                doc->unlock();
+                g_free(txt);
+                if (prevNote && updNote) {
+                    c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
+                            std::make_unique<StickyNoteUndoAction>(c->view->page, prevNote, updNote, "修改页内便签"));
+                }
+                if (auto* win = c->view->xournal->getControl()->getWindow()) {
+                    win->refreshAnnotationsSidebar();
+                }
+                gtk_popover_popdown(GTK_POPOVER(c->popover));
+            };
+            g_signal_connect(btnDel, "clicked", G_CALLBACK(onDelNote), ctx);
+            g_signal_connect_data(btnSave, "clicked", G_CALLBACK(onSaveNote), ctx,
+                                  [](gpointer p, GClosure*) { delete static_cast<NoteCtx*>(p); }, GConnectFlags(0));
+
+            gtk_box_pack_start(GTK_BOX(btnRow), btnDel, FALSE, FALSE, 0);
+            gtk_box_pack_end(GTK_BOX(btnRow), btnSave, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(box), btnRow, FALSE, FALSE, 0);
+
+            gtk_widget_show_all(popover);
+            gtk_popover_popup(GTK_POPOVER(popover));
+            return true;
+        }
+    }
+    return false;
+}
+
+bool XojPageView::tryDirectJumpLinkAt(double pageX, double pageY) {
+    if (this->page->getPdfPageNr() == npos) {
+        return false;
+    }
+    auto& pdfDoc = this->xournal->getDocument()->getPdfDocument();
+    auto pdfPg = pdfDoc.getPage(this->page->getPdfPageNr());
+    if (!pdfPg) {
+        return false;
+    }
+    const auto links = pdfPg->getLinks();
+    for (auto&& [rect, action]: links) {
+        if (!(rect.x1 <= pageX && pageX <= rect.x2 && rect.y1 <= pageY && pageY <= rect.y2)) {
+            continue;
+        }
+        std::shared_ptr<const LinkDestination> dest = action->getDestination();
+        if (!dest) {
+            continue;
+        }
+        if (auto uriOpt = dest->getURI()) {
+            GError* err = nullptr;
+            gtk_show_uri_on_window(GTK_WINDOW(this->xournal->getControl()->getGtkWindow()), uriOpt->c_str(),
+                                   GDK_CURRENT_TIME, &err);
+            if (err) g_error_free(err);
+            return true;
+        }
+        Control* ctrl = this->xournal->getControl();
+        size_t fromIdx = 0;
+        Document* doc = ctrl->getDocument();
+        doc->lock_shared();
+        fromIdx = doc->indexOf(this->page);
+        const size_t targetId = doc->findPdfPage(dest->getPdfPage());
+        doc->unlock_shared();
+        if (targetId != npos) {
+            if (auto* nav = ctrl->getNavigationHistory()) {
+                nav->recordNavPoint();
+            }
+            ctrl->getScrollHandler()->scrollToLinkDest(*dest);
+            if (auto* win = ctrl->getWindow()) {
+                win->showJumpBackChip(fromIdx);
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 /**

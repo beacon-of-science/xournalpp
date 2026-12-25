@@ -17,7 +17,7 @@ target_link_libraries(xournalpp-core
         PUBLIC xoj::defaults xoj::external_modules
         )
 if(WIN32)
-    target_link_libraries(xournalpp-core PRIVATE imm32)
+    target_link_libraries(xournalpp-core PRIVATE imm32 winhttp crypt32 bcrypt)
 endif()
 target_include_directories(xournalpp-core PUBLIC ${xournalpp_include_dirs})
 add_library(xoj::core ALIAS xournalpp-core)

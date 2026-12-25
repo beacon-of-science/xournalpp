@@ -429,6 +429,23 @@ public:
     bool getMousePanStylusWrite() const;
     void setMousePanStylusWrite(bool enable);
 
+    struct TranslateConfig {
+        std::string provider = "deepseek";  // deepseek|qwen|siliconflow|baidu|youdao|ollama|custom_openai
+        std::string targetLang = "简体中文";
+        bool autoTranslateOnSelect = false;
+        std::string customApiBase = "https://api.deepseek.com/chat/completions";
+        std::string textModel;
+        std::string visionModel;
+        std::string llmApiKeyEnc;
+        std::string baiduAppId;
+        std::string baiduSecretEnc;
+        std::string youdaoAppKey;
+        std::string youdaoSecretEnc;
+    };
+
+    const TranslateConfig& getTranslateConfig() const;
+    void setTranslateConfig(const TranslateConfig& cfg);
+
     unsigned int getPreloadPagesBefore() const;
     void setPreloadPagesBefore(unsigned int n);
 
@@ -1231,4 +1248,6 @@ private:
     unsigned int numberOfSpacesForTab{};
 
     unsigned int laserPointerFadeOutTime{};  ///< Time in ms before the laser pointer strokes start fading out
+
+    TranslateConfig translateConfig;
 };

@@ -45,6 +45,7 @@ class PdfFloatingToolbox;
 class FloatingToolbox;
 class FloatingHud;
 class ModernToolbarAnimator;
+class AcademicTranslatePopover;
 class GladeSearchpath;
 class StatusBar;
 
@@ -100,6 +101,14 @@ public:
     PdfFloatingToolbox* getPdfToolbox() const;
     FloatingToolbox* getFloatingToolbox() const;
     FloatingHud* getFloatingHud() const;
+    AcademicTranslatePopover* getTranslatePopover() const;
+
+    void setReaderMode(bool enabled, bool fromStylusAutoWake = false);
+    void toggleReaderMode();
+    bool isReaderMode() const { return readerMode; }
+    void showJumpBackChip(size_t fromPageIdx);
+    void refreshAnnotationsSidebar();
+    bool isSpacePanHeld() const { return spacePanHeld; }
 
     void toggleStudioMode();
     void toggleDarkTheme();
@@ -390,6 +399,19 @@ private:
     bool drawModeBadgeIsHl = false;
     int lastSyncedPaletteMode = -1;  // -1=unset, 0=pen, 1=highlighter
     int lastSyncedHideSizes = -1;    // -1=unset, 0=shown, 1=hidden
+
+    // Dual mode (Handwriting <-> Reader), translation popover & jump-back chip
+    bool readerMode = false;
+    bool syncingReaderModeBtns = false;
+    bool spacePanHeld = false;
+    int toolBeforeReaderMode = 0;
+    GtkWidget* btnModeWrite = nullptr;
+    GtkWidget* btnModeRead = nullptr;
+    GtkWidget* btnHeaderTranslate = nullptr;
+    std::unique_ptr<AcademicTranslatePopover> translatePopover;
+    GtkWidget* jumpBackChipBtn = nullptr;
+    guint jumpBackHideTimerId = 0;
+    size_t jumpBackTargetPage = 0;
 
     // Native borderless in-window modal sheet state
     GtkWidget* modalScrimEventBox = nullptr;
