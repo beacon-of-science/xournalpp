@@ -138,12 +138,17 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
             const bool isPhysEraser = (event.deviceClass == INPUT_DEVICE_ERASER);
             ButtonConfig* b1 = settings ? settings->getButtonConfig(Button::BUTTON_STYLUS_ONE) : nullptr;
             ButtonConfig* b2 = settings ? settings->getButtonConfig(Button::BUTTON_STYLUS_TWO) : nullptr;
+            const auto act1 = b1 ? b1->getAction() : TOOL_NONE;
+            const auto act2 = b2 ? b2->getAction() : TOOL_NONE;
+            const bool sideSelect =
+                    ((this->modifier2 || event.button == 2) &&
+                     (act1 == TOOL_SELECT_PDF_TEXT_LINEAR || act1 == TOOL_SELECT_PDF_TEXT_RECT)) ||
+                    ((this->modifier3 || event.button == 3) &&
+                     (act2 == TOOL_SELECT_PDF_TEXT_LINEAR || act2 == TOOL_SELECT_PDF_TEXT_RECT)) ||
+                    ((event.state & GDK_CONTROL_MASK) != 0);
             const bool sideErase =
-                    this->modifier2 && (!b1 || b1->getAction() == TOOL_NONE || b1->getAction() == TOOL_ERASER);
-            const bool sideSelect = (this->modifier3 && (!b2 || b2->getAction() == TOOL_NONE ||
-                                                         b2->getAction() == TOOL_SELECT_PDF_TEXT_LINEAR ||
-                                                         b2->getAction() == TOOL_SELECT_PDF_TEXT_RECT)) ||
-                                    ((event.state & GDK_CONTROL_MASK) != 0);
+                    ((this->modifier2 || event.button == 2) && (act1 == TOOL_NONE || act1 == TOOL_ERASER)) ||
+                    ((this->modifier3 || event.button == 3) && (act2 == TOOL_NONE || act2 == TOOL_ERASER));
 
             if (sideSelect || behavior == ReaderPenBehavior::ReadOnly) {
                 this->lockedRole = LockedStylusRole::ReaderTextSelect;
@@ -161,7 +166,8 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
                     win->notifySmartInkStrokeStart();
                 }
             } else if (event.button == 1 && event.deviceClass == INPUT_DEVICE_PEN) {
-                if (hitReaderInteractiveTarget(event)) {
+                const bool smartEraserSelected = (win->getSmartInkToolType() == TOOL_ERASER);
+                if (!smartEraserSelected && hitReaderInteractiveTarget(event)) {
                     this->readerPressHitInteractive = true;
                     this->lockedRole = LockedStylusRole::InteractiveTarget;
                     win->setInputIntent(InputIntent::LinkInteraction);
@@ -172,13 +178,13 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
                 } else if (behavior == ReaderPenBehavior::SwitchToHandwriting) {
                     win->setWorkspaceMode(WorkspaceMode::Handwriting, /*fromStylusAutoWake=*/true);
                 } else {
-                    // SmartInk: stay in Reading UI, write immediately with mini floating bar
+                    // SmartInk: stay in Reading UI, write/erase immediately with mini floating bar
                     if (win->getPdfToolbox()) {
                         win->getPdfToolbox()->userCancelSelection();
                     }
-                    const bool isEr = (win->getSmartInkToolType() == TOOL_ERASER);
-                    this->lockedRole = isEr ? LockedStylusRole::SmartInkErase : LockedStylusRole::SmartInkWrite;
-                    win->setInputIntent(isEr ? InputIntent::Erasing : InputIntent::Writing);
+                    this->lockedRole = smartEraserSelected ? LockedStylusRole::SmartInkErase
+                                                           : LockedStylusRole::SmartInkWrite;
+                    win->setInputIntent(smartEraserSelected ? InputIntent::Erasing : InputIntent::Writing);
                     win->notifySmartInkStrokeStart();
                 }
             }
@@ -365,9 +371,16 @@ void StylusInputHandler::setPressedState(InputEvent const& event) {
                 break;
             case 2:
                 this->modifier2 = true;
+                if (this->inputContext->getSettings()->getInputSystemTPCButtonEnabled()) {
+                    this->deviceClassPressed = true;
+                }
                 break;
             case 3:
                 this->modifier3 = true;
+                if (this->inputContext->getSettings()->getInputSystemTPCButtonEnabled()) {
+                    this->deviceClassPressed = true;
+                }
+                break;
             default:
                 break;
         }
@@ -428,9 +441,14 @@ auto StylusInputHandler::changeTool(InputEvent const& event) -> bool {
         } else {
             toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_STYLUS_ONE);
         }
-    } else if (event.deviceClass == INPUT_DEVICE_PEN && this->modifier3)
-        toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_STYLUS_TWO);
-    else if (event.deviceClass == INPUT_DEVICE_ERASER)
+    } else if (event.deviceClass == INPUT_DEVICE_PEN && this->modifier3) {
+        ButtonConfig* b2 = settings ? settings->getButtonConfig(Button::BUTTON_STYLUS_TWO) : nullptr;
+        if (!b2 || b2->getAction() == TOOL_NONE) {
+            toolChanged = toolHandler->pointActiveToolToToolType(TOOL_ERASER);
+        } else {
+            toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_STYLUS_TWO);
+        }
+    } else if (event.deviceClass == INPUT_DEVICE_ERASER)
         toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_ERASER);
     else if (settings && settings->getMousePanStylusWrite() && event.deviceClass == INPUT_DEVICE_PEN &&
              toolHandler->getToolbarToolType() == TOOL_HAND) {

@@ -1076,6 +1076,17 @@ auto Settings::load() -> bool {
         save();
     }
 
+    // One-time v6 live translation migration: switch stale offline_local configs back to smart_free online mode
+    bool v6TransMigrated = false;
+    if (!ms.getBool("studioV6LiveTranslateMigrated", v6TransMigrated) || !v6TransMigrated) {
+        if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free") {
+            this->translateConfig.provider = "smart_free";
+        }
+        this->translateConfig.domainGlossary = "all_science";
+        ms.setBool("studioV6LiveTranslateMigrated", true);
+        save();
+    }
+
     int zMode = 0;
     if (ms.getInt("PdfOpenZoomMode", zMode)) {
         this->pdfOpenZoomMode = std::clamp(zMode, 0, 3);

@@ -57,6 +57,7 @@ public:
     // --- Built-in & external TSV dictionary / domain term matching ---
     static std::string stripOuterPunct(const std::string& raw);
     std::optional<DictionaryEntry> lookupDictionaryEntry(const std::string& wordOrPhrase, const std::string& domain);
+    std::optional<DictionaryEntry> lookupChineseEntry(const std::string& zhWordOrPhrase, const std::string& domain);
     std::string extractCleanTermMeaning(const std::string& wordOrPhrase, const std::string& domain,
                                         const std::string& fallbackRenderedText);
     std::vector<std::pair<std::string, std::string>> matchDomainTermsInText(
@@ -78,6 +79,7 @@ private:
 
     void ensureInitializedLocked();
     void loadExternalTsvLocked();
+    void buildReverseZhIndexLocked();
 
     std::mutex mu;
     bool initialized = false;
@@ -85,6 +87,7 @@ private:
     sqlite3* db = nullptr;
     std::vector<DictionaryEntry> externalDictEntries;
     std::unordered_map<std::string, size_t> externalDictIndex;
+    std::unordered_map<std::string, std::string> zhToEnIndex;
 };
 
 /// On-demand offline MT worker process manager (auto-terminates after 120s idle to return 100% RAM to Windows).

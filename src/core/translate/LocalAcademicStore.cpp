@@ -4,9 +4,11 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <unordered_set>
 
+#include <glib.h>
 #include <sqlite3.h>
 
 #include "Win32DpapiSecret.h"
@@ -465,23 +467,82 @@ bool containsWholePhraseCaseInsensitive(const std::string& haystackLower, const 
 
 std::vector<std::string> candidateLemmas(const std::string& lowerWord) {
     std::vector<std::string> cands;
-    cands.push_back(lowerWord);
-    if (lowerWord.size() > 4 && lowerWord.ends_with("ies")) {
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 3) + "y");
+    auto pushUniq = [&](std::string s) {
+        if (!s.empty() && std::find(cands.begin(), cands.end(), s) == cands.end()) {
+            cands.push_back(std::move(s));
+        }
+    };
+    pushUniq(lowerWord);
+
+    const size_t n = lowerWord.size();
+    // Plural / 3rd-person singular forms
+    if (n > 4 && lowerWord.ends_with("ies")) {
+        pushUniq(lowerWord.substr(0, n - 3) + "y");
     }
-    if (lowerWord.size() > 3 && lowerWord.ends_with("es")) {
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 2));
+    if (n > 4 && lowerWord.ends_with("ves")) {
+        pushUniq(lowerWord.substr(0, n - 3) + "f");
+        pushUniq(lowerWord.substr(0, n - 3) + "fe");
     }
-    if (lowerWord.size() > 2 && lowerWord.ends_with("s") && !lowerWord.ends_with("ss")) {
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 1));
+    // Latin/Greek scientific plurals
+    if (n > 5 && lowerWord.ends_with("ices")) {
+        pushUniq(lowerWord.substr(0, n - 4) + "ix");
+        pushUniq(lowerWord.substr(0, n - 4) + "ex");
     }
-    if (lowerWord.size() > 4 && lowerWord.ends_with("ed")) {
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 2));
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 1));
+    if (n > 6 && lowerWord.ends_with("omena")) {
+        pushUniq(lowerWord.substr(0, n - 5) + "omenon");
     }
-    if (lowerWord.size() > 5 && lowerWord.ends_with("ing")) {
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 3));
-        cands.push_back(lowerWord.substr(0, lowerWord.size() - 3) + "e");
+    if (n > 5 && lowerWord.ends_with("eria")) {
+        pushUniq(lowerWord.substr(0, n - 4) + "erion");
+    }
+    if (n > 4 && lowerWord.ends_with("tra")) {
+        pushUniq(lowerWord.substr(0, n - 3) + "trum");
+    }
+    if (n > 4 && lowerWord.ends_with("ra")) {
+        pushUniq(lowerWord.substr(0, n - 2) + "rum");
+    }
+    if (n > 5 && lowerWord.ends_with("lei")) {
+        pushUniq(lowerWord.substr(0, n - 3) + "leus");
+    }
+    if (n > 4 && lowerWord.ends_with("li")) {
+        pushUniq(lowerWord.substr(0, n - 2) + "lus");
+    }
+    if (n > 3 && lowerWord.ends_with("es")) {
+        pushUniq(lowerWord.substr(0, n - 2));
+        pushUniq(lowerWord.substr(0, n - 1));
+    }
+    if (n > 2 && lowerWord.ends_with("s") && !lowerWord.ends_with("ss")) {
+        pushUniq(lowerWord.substr(0, n - 1));
+    }
+    // Past tense / participle
+    if (n > 4 && lowerWord.ends_with("ied")) {
+        pushUniq(lowerWord.substr(0, n - 3) + "y");
+    }
+    if (n > 4 && lowerWord.ends_with("ed")) {
+        const std::string stem = lowerWord.substr(0, n - 2);
+        pushUniq(stem);
+        pushUniq(lowerWord.substr(0, n - 1));
+        if (stem.size() >= 3 && stem[stem.size() - 1] == stem[stem.size() - 2] &&
+            std::isalpha(static_cast<unsigned char>(stem.back()))) {
+            pushUniq(stem.substr(0, stem.size() - 1));
+        }
+    }
+    // Progressive / gerund
+    if (n > 5 && lowerWord.ends_with("ing")) {
+        const std::string stem = lowerWord.substr(0, n - 3);
+        pushUniq(stem);
+        pushUniq(stem + "e");
+        if (stem.size() >= 3 && stem[stem.size() - 1] == stem[stem.size() - 2] &&
+            std::isalpha(static_cast<unsigned char>(stem.back()))) {
+            pushUniq(stem.substr(0, stem.size() - 1));
+        }
+    }
+    // Adverb -> adjective
+    if (n > 5 && lowerWord.ends_with("ily")) {
+        pushUniq(lowerWord.substr(0, n - 3) + "y");
+    }
+    if (n > 5 && lowerWord.ends_with("ly")) {
+        pushUniq(lowerWord.substr(0, n - 2));
+        pushUniq(lowerWord.substr(0, n - 2) + "e");
     }
     return cands;
 }
@@ -533,22 +594,248 @@ void collectMatchesFromTable(const TermSpec (&table)[N], const std::string& text
     }
 }
 
-std::string getInstallRelativePath(const char* relSubPath) {
+fs::path findInstallRelativeFile(std::initializer_list<const char*> relCandidates) {
 #ifdef _WIN32
     wchar_t exeBuf[MAX_PATH]{};
-    DWORD len = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+    const DWORD len = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
     if (len > 0) {
-        fs::path exePath(exeBuf);
-        fs::path candidate = exePath.parent_path().parent_path() / relSubPath;
-        if (fs::exists(candidate)) {
-            const auto u8 = candidate.u8string();
-            return std::string(char_cast(u8));
+        const fs::path exeDir = fs::path(exeBuf).parent_path();
+        for (const fs::path& base: {exeDir.parent_path(), exeDir.parent_path().parent_path(), exeDir}) {
+            if (base.empty()) continue;
+            for (const char* rel: relCandidates) {
+                const fs::path candidate = base / rel;
+                if (fs::exists(candidate)) {
+                    return candidate;
+                }
+            }
         }
     }
 #else
-    (void)relSubPath;
+    (void)relCandidates;
 #endif
     return {};
+}
+
+std::string getInstallRelativePath(const char* relSubPath) {
+    const fs::path p = findInstallRelativeFile({relSubPath});
+    if (p.empty()) {
+        return {};
+    }
+    const auto u8 = p.u8string();
+    return std::string(char_cast(u8));
+}
+
+bool isMostlyChineseText(const std::string& utf8) {
+    size_t cjk = 0;
+    size_t latin = 0;
+    const char* p = utf8.c_str();
+    const char* end = p + utf8.size();
+    while (p < end) {
+        const gunichar ch = g_utf8_get_char(p);
+        if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF)) {
+            ++cjk;
+        } else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            ++latin;
+        }
+        const char* next = g_utf8_next_char(p);
+        if (!next || next <= p) break;
+        p = next;
+    }
+    return cjk >= 2 && cjk * 2 >= latin;
+}
+
+bool isPureCjkString(const std::string& utf8, size_t& outCharLen) {
+    outCharLen = 0;
+    const char* p = utf8.c_str();
+    const char* end = p + utf8.size();
+    while (p < end) {
+        const gunichar ch = g_utf8_get_char(p);
+        if (!((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF))) {
+            return false;
+        }
+        ++outCharLen;
+        const char* next = g_utf8_next_char(p);
+        if (!next || next <= p) break;
+        p = next;
+    }
+    return outCharLen > 0;
+}
+
+/// Strips `[医]`/`[计]` tags, parenthetical notes, and POS prefixes, returning a concise first gloss.
+std::string compactFirstChineseGloss(const std::string& rawMeaning) {
+    std::string cleaned;
+    cleaned.reserve(rawMeaning.size());
+    size_t i = 0;
+    while (i < rawMeaning.size()) {
+        if (rawMeaning[i] == '[') {
+            const size_t close = rawMeaning.find(']', i + 1);
+            if (close != std::string::npos) {
+                i = close + 1;
+                continue;
+            }
+        }
+        if (rawMeaning[i] == '(') {
+            const size_t close = rawMeaning.find(')', i + 1);
+            if (close != std::string::npos) {
+                i = close + 1;
+                continue;
+            }
+        }
+        if (rawMeaning.compare(i, 3, "\xef\xbc\x88") == 0) {  // （
+            const size_t close = rawMeaning.find("\xef\xbc\x89", i + 3);
+            if (close != std::string::npos) {
+                i = close + 3;
+                continue;
+            }
+        }
+        cleaned.push_back(rawMeaning[i++]);
+    }
+    // Strip leading POS like "n." / "adj." / "v."
+    size_t s = 0;
+    while (s < cleaned.size() && std::isspace(static_cast<unsigned char>(cleaned[s]))) ++s;
+    const size_t dot = cleaned.find('.', s);
+    if (dot != std::string::npos && dot - s <= 5) {
+        bool allAlpha = true;
+        for (size_t k = s; k < dot; ++k) {
+            if (!std::isalpha(static_cast<unsigned char>(cleaned[k])) && cleaned[k] != '/') {
+                allAlpha = false;
+                break;
+            }
+        }
+        if (allAlpha) s = dot + 1;
+    }
+    while (s < cleaned.size() && std::isspace(static_cast<unsigned char>(cleaned[s]))) ++s;
+    // Cut at first delimiter (, / ; / ， / ； / 、 / /)
+    size_t bestEnd = cleaned.size();
+    for (const char* sep: {",", ";", "/", "\xef\xbc\x8c", "\xef\xbc\x9b", "\xe3\x80\x81"}) {
+        const size_t p = cleaned.find(sep, s);
+        if (p != std::string::npos && p < bestEnd) {
+            bestEnd = p;
+        }
+    }
+    std::string piece = cleaned.substr(s, bestEnd - s);
+    while (!piece.empty() && (piece.back() == ' ' || piece.back() == '\t' || piece.back() == '\r')) piece.pop_back();
+    return piece.empty() ? rawMeaning : piece;
+}
+
+void indexZhTermsFromMeaning(std::unordered_map<std::string, std::string>& idx,
+                             const std::string& rawMeaning,
+                             const std::string& enTerm,
+                             bool overwrite) {
+    if (enTerm.empty() || rawMeaning.empty()) return;
+    // Remove [...] and (...) / （...） blocks before splitting
+    std::string cleaned;
+    cleaned.reserve(rawMeaning.size());
+    size_t i = 0;
+    while (i < rawMeaning.size()) {
+        if (rawMeaning[i] == '[') {
+            const size_t c = rawMeaning.find(']', i + 1);
+            if (c != std::string::npos) {
+                i = c + 1;
+                cleaned.push_back(';');
+                continue;
+            }
+        }
+        if (rawMeaning[i] == '(') {
+            const size_t c = rawMeaning.find(')', i + 1);
+            if (c != std::string::npos) {
+                i = c + 1;
+                continue;
+            }
+        }
+        if (rawMeaning.compare(i, 3, "\xef\xbc\x88") == 0) {
+            const size_t c = rawMeaning.find("\xef\xbc\x89", i + 3);
+            if (c != std::string::npos) {
+                i = c + 3;
+                continue;
+            }
+        }
+        // Normalize delimiters to '\n'
+        if (rawMeaning[i] == ',' || rawMeaning[i] == ';' || rawMeaning[i] == '/') {
+            cleaned.push_back('\n');
+            ++i;
+            continue;
+        }
+        if (i + 3 <= rawMeaning.size() &&
+            (rawMeaning.compare(i, 3, "\xef\xbc\x8c") == 0 ||  // ，
+             rawMeaning.compare(i, 3, "\xef\xbc\x9b") == 0 ||  // ；
+             rawMeaning.compare(i, 3, "\xe3\x80\x81") == 0)) {  // 、
+            cleaned.push_back('\n');
+            i += 3;
+            continue;
+        }
+        cleaned.push_back(rawMeaning[i++]);
+    }
+    std::istringstream iss(cleaned);
+    std::string tok;
+    while (std::getline(iss, tok)) {
+        size_t a = 0;
+        while (a < tok.size() && std::isspace(static_cast<unsigned char>(tok[a]))) ++a;
+        size_t b = tok.size();
+        while (b > a && std::isspace(static_cast<unsigned char>(tok[b - 1]))) --b;
+        tok = tok.substr(a, b - a);
+        // Strip trailing 的
+        if (tok.size() >= 6 && tok.compare(tok.size() - 3, 3, "\xe7\x9a\x84") == 0) {
+            tok.erase(tok.size() - 3);
+        }
+        size_t charLen = 0;
+        if (isPureCjkString(tok, charLen) && charLen >= 2 && charLen <= 10) {
+            if (overwrite) {
+                idx[tok] = enTerm;
+            } else {
+                idx.try_emplace(tok, enTerm);
+            }
+        }
+    }
+}
+
+const char* lookupEnFunctionGloss(const std::string& lowerWord) {
+    static const std::unordered_map<std::string, const char*> kFunc = {
+            {"a", ""},          {"an", ""},         {"the", ""},        {"in", "在"},       {"on", "在"},
+            {"of", "的"},       {"for", "用于"},    {"to", "至"},       {"by", "通过"},     {"with", "与"},
+            {"without", "不带"}, {"from", "从"},    {"across", "跨"},   {"under", "在…下"}, {"between", "之间"},
+            {"into", "进入"},   {"through", "通过"}, {"via", "经由"},   {"as", "作为"},     {"at", "在"},
+            {"is", "是"},       {"are", "是"},      {"was", "是"},      {"were", "是"},     {"be", "为"},
+            {"been", "已"},     {"can", "能够"},    {"may", "可能"},    {"must", "必须"},   {"will", "将"},
+            {"not", "不"},      {"no", "无"},       {"never", "从不"},  {"non", "非"},      {"and", "和"},
+            {"or", "或"},       {"but", "但"},      {"while", "而"},    {"whereas", "然而"}, {"which", "其"},
+            {"that", "该"},     {"this", "这"},     {"these", "这些"},  {"those", "那些"},  {"enable", "使能"},
+            {"enables", "使得"}, {"enabled", "使能"}, {"exhibit", "表现"}, {"exhibits", "表现出"},
+            {"limit", "限制"},  {"limits", "限制"}, {"show", "表明"},   {"shows", "表明"},  {"provide", "提供"},
+            {"provides", "提供"}, {"require", "需要"}, {"requires", "需要"}, {"reduce", "降低"}, {"reduces", "降低"},
+            {"allow", "允许"},  {"allows", "允许"}, {"have", "具有"},   {"has", "具有"},    {"had", "具有"},
+            {"robust", "稳健的"}, {"fault-tolerant", "容错"}, {"superconducting", "超导"},
+            {"qubit", "量子比特"}, {"qubits", "量子比特"}, {"coherence", "相干性"},
+            {"decoherence", "退相干"}, {"computation", "计算"}, {"topological", "拓扑"},
+            {"boundary", "边界"}, {"excitation", "激发"}, {"excitations", "激发"},
+            {"condensed", "凝聚"}, {"matter", "物质"}, {"quantum", "量子"}, {"phase", "相"},
+            {"phases", "相"}, {"fidelity", "保真度"}, {"gate", "门"}, {"gates", "门"},
+    };
+    if (auto it = kFunc.find(lowerWord); it != kFunc.end()) {
+        return it->second;
+    }
+    return nullptr;
+}
+
+const char* lookupZhConnectorEn(const std::string& zhSlice) {
+    static const std::unordered_map<std::string, const char*> kConn = {
+            {"中的", "in"},      {"的", "of"},        {"与", "and"},      {"和", "and"},
+            {"及", "and"},       {"或", "or"},        {"限制了", "limits"}, {"限制", "limit"},
+            {"实现了", "enables"}, {"能够", "can"},   {"用于", "for"},    {"基于", "based on"},
+            {"通过", "via"},     {"没有", "without"}, {"不", "not"},      {"非", "non"},
+            {"导致", "causes"},  {"影响", "affects"}, {"提高", "improves"}, {"降低", "reduces"},
+            {"是", "is"},        {"在", "in"},        {"量子逻辑门", "quantum logic gate"},
+            {"逻辑门", "logic gate"}, {"量子比特", "qubit"}, {"超导量子比特", "superconducting qubit"},
+            {"超导", "superconducting"}, {"退相干效应", "decoherence effect"},
+            {"退相干", "decoherence"}, {"相干性", "coherence"}, {"保真度", "fidelity"},
+            {"拓扑相", "topological phase"}, {"边界激发", "boundary excitation"},
+            {"凝聚态", "condensed matter"}, {"效应", "effect"}, {"量子", "quantum"},
+            {"误差缓解", "error mitigation"}, {"表面码", "surface code"}, {"纠缠熵", "entanglement entropy"},
+    };
+    if (auto it = kConn.find(zhSlice); it != kConn.end()) {
+        return it->second;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -583,6 +870,7 @@ void LocalAcademicStore::ensureInitializedLocked() {
     }
     this->initialized = true;
     loadExternalTsvLocked();
+    buildReverseZhIndexLocked();
 
     const fs::path dbPath = Util::getConfigFile("academic_translate_cache.sqlite3");
     const auto u8 = dbPath.u8string();
@@ -637,14 +925,15 @@ void LocalAcademicStore::ensureInitializedLocked() {
 }
 
 void LocalAcademicStore::loadExternalTsvLocked() {
-    std::string tsvPath = getInstallRelativePath("share/xournalpp/dict/academic_dict.tsv");
-    if (tsvPath.empty()) {
-        tsvPath = getInstallRelativePath("share/xournalpp/ui/dict/academic_dict.tsv");
-    }
+    const fs::path tsvPath = findInstallRelativeFile({
+            "share/xournalpp/dict/academic_dict.tsv",
+            "share/xournalpp/ui/dict/academic_dict.tsv",
+            "ui/dict/academic_dict.tsv",
+    });
     if (tsvPath.empty()) {
         return;
     }
-    std::ifstream ifs(tsvPath);
+    std::ifstream ifs(tsvPath, std::ios::binary);
     if (!ifs.is_open()) {
         return;
     }
@@ -656,6 +945,9 @@ void LocalAcademicStore::loadExternalTsvLocked() {
     std::string line;
     size_t loaded = 0;
     while (std::getline(ifs, line) && loaded < 150000) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> cols;
         size_t start = 0;
@@ -686,6 +978,51 @@ void LocalAcademicStore::loadExternalTsvLocked() {
             }
         }
     }
+}
+
+void LocalAcademicStore::buildReverseZhIndexLocked() {
+    this->zhToEnIndex.clear();
+    this->zhToEnIndex.reserve(60000);
+    // 1) Scan external 70k science dictionary first (lower priority)
+    for (const auto& e: this->externalDictEntries) {
+        if (e.term.size() < 2 || e.term.size() > 42) continue;
+        indexZhTermsFromMeaning(this->zhToEnIndex, e.meaning, e.term, /*overwrite=*/false);
+    }
+    // 2) Curated domain & academic tables overwrite generic entries with higher precision
+    auto scanTable = [&](auto const& table) {
+        for (const auto& t: table) {
+            indexZhTermsFromMeaning(this->zhToEnIndex, t.zh, t.en, /*overwrite=*/true);
+        }
+    };
+    scanTable(kGeneralAcademicDict);
+    scanTable(kCsAiTerms);
+    scanTable(kMedBioTerms);
+    scanTable(kEegBciTerms);
+    scanTable(kMathPhysTerms);
+}
+
+std::optional<DictionaryEntry> LocalAcademicStore::lookupChineseEntry(const std::string& zhWordOrPhrase,
+                                                                      const std::string& domain) {
+    const std::string key = stripOuterPunctImpl(zhWordOrPhrase);
+    if (key.empty()) {
+        return std::nullopt;
+    }
+    // Persistent user glossary reverse match first
+    const auto userTerms = getPersistentTerms(domain);
+    for (const auto& [en, zh]: userTerms) {
+        if (zh == key || zh.find(key) != std::string::npos) {
+            return DictionaryEntry{key, "", "术语", en, "已固定的个人术语", true};
+        }
+    }
+    if (const char* hit = lookupZhConnectorEn(key); hit && *hit) {
+        return DictionaryEntry{key, "", "术语", hit, "", true};
+    }
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (auto it = this->zhToEnIndex.find(key); it != this->zhToEnIndex.end()) {
+        return DictionaryEntry{key, "", "", it->second, "", false};
+    }
+    return std::nullopt;
 }
 
 std::string LocalAcademicStore::stripOuterPunct(const std::string& raw) { return stripOuterPunctImpl(raw); }
@@ -1017,45 +1354,278 @@ std::vector<std::pair<std::string, std::string>> LocalAcademicStore::matchDomain
 std::string LocalAcademicStore::buildOfflineFallbackText(
         const std::string& text, const std::string& domain,
         const std::vector<std::pair<std::string, std::string>>& sessionGlossary) {
-    std::ostringstream oss;
-    oss << "【离线词典 · 仅提供术语释义】\n（未加载离线整句翻译模型，仅列出术语参考，不表达否定或整句逻辑）\n\n";
-    const auto matched = matchDomainTermsInText(text, domain == "off" ? "general" : domain, sessionGlossary);
-    if (!matched.empty()) {
-        oss << "【命中的专业术语】\n";
-        for (const auto& [en, zh]: matched) {
-            oss << "• " << en << " → " << zh << "\n";
-        }
-        oss << "\n";
+    const std::string effDomain = (domain == "off") ? "general" : domain;
+    const std::string trimmed = stripOuterPunctImpl(text);
+    if (trimmed.empty()) {
+        return "离线翻译仅供参考";
     }
 
-    // Tokenize words and lookup in local dictionary for dry offline comprehension
-    std::vector<std::string> glossLines;
-    std::unordered_set<std::string> seen;
+    // --- Branch A: Chinese -> English offline dictionary/phrase translation ---
+    if (isMostlyChineseText(text)) {
+        size_t pureLen = 0;
+        if (isPureCjkString(trimmed, pureLen) && pureLen <= 8) {
+            if (auto hit = lookupChineseEntry(trimmed, effDomain)) {
+                return hit->meaning + "\n\n离线翻译仅供参考";
+            }
+        }
+        // Build reverse user session map
+        std::unordered_map<std::string, std::string> revUser;
+        for (const auto& [en, zh]: sessionGlossary) {
+            if (!zh.empty() && !en.empty()) revUser[zh] = en;
+        }
+        for (const auto& [en, zh]: getPersistentTerms(effDomain)) {
+            if (!zh.empty() && !en.empty()) revUser.try_emplace(zh, en);
+        }
+
+        std::lock_guard<std::mutex> lk(this->mu);
+        ensureInitializedLocked();
+
+        // Split into UTF-8 codepoint slices
+        std::vector<std::string> chars;
+        const char* p = text.c_str();
+        const char* end = p + text.size();
+        while (p < end) {
+            const char* next = g_utf8_next_char(p);
+            if (!next || next <= p) break;
+            chars.emplace_back(p, static_cast<size_t>(next - p));
+            p = next;
+        }
+
+        std::ostringstream draft;
+        std::vector<std::pair<std::string, std::string>> termNotes;
+        std::unordered_set<std::string> seenZh;
+        size_t idx = 0;
+        bool needSpace = false;
+        auto emitPiece = [&](const std::string& piece, bool spaceAfter) {
+            if (piece.empty()) return;
+            if (needSpace && !piece.empty() && piece != "," && piece != "." && piece != ";" && piece != ":") {
+                draft << ' ';
+            }
+            draft << piece;
+            needSpace = spaceAfter;
+        };
+
+        while (idx < chars.size()) {
+            const std::string& ch = chars[idx];
+            if (ch == "\xe3\x80\x82") {
+                draft << ".";
+                needSpace = true;
+                ++idx;
+                continue;
+            }
+            if (ch == "\xef\xbc\x8c") {
+                draft << ",";
+                needSpace = true;
+                ++idx;
+                continue;
+            }
+            if (ch == "\xef\xbc\x9b") {
+                draft << ";";
+                needSpace = true;
+                ++idx;
+                continue;
+            }
+            if (ch == "\xef\xbc\x9a") {
+                draft << ":";
+                needSpace = true;
+                ++idx;
+                continue;
+            }
+            if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") {
+                ++idx;
+                continue;
+            }
+            bool matched = false;
+            const size_t maxL = std::min<size_t>(8, chars.size() - idx);
+            for (size_t L = maxL; L >= 2; --L) {
+                std::string cand;
+                for (size_t k = 0; k < L; ++k) cand += chars[idx + k];
+                if (auto it = revUser.find(cand); it != revUser.end()) {
+                    emitPiece(it->second, true);
+                    if (seenZh.insert(cand).second && termNotes.size() < 8) termNotes.emplace_back(cand, it->second);
+                    idx += L;
+                    matched = true;
+                    break;
+                }
+                if (const char* conn = lookupZhConnectorEn(cand)) {
+                    emitPiece(conn, true);
+                    if (L >= 2 && cand != "\xe4\xb8\xad\xe7\x9a\x84" && cand != "\xe9\x99\x90\xe5\x88\xb6\xe4\xba\x86" &&
+                        cand != "\xe5\xae\x9e\xe7\x8e\xb0\xe4\xba\x86" && seenZh.insert(cand).second &&
+                        termNotes.size() < 8) {
+                        termNotes.emplace_back(cand, conn);
+                    }
+                    idx += L;
+                    matched = true;
+                    break;
+                }
+                if (auto it = this->zhToEnIndex.find(cand); it != this->zhToEnIndex.end()) {
+                    emitPiece(it->second, true);
+                    if (seenZh.insert(cand).second && termNotes.size() < 8) termNotes.emplace_back(cand, it->second);
+                    idx += L;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                if (const char* conn = lookupZhConnectorEn(ch)) {
+                    emitPiece(conn, true);
+                } else {
+                    emitPiece(ch, false);
+                }
+                ++idx;
+            }
+        }
+
+        std::ostringstream out;
+        const std::string draftStr = draft.str();
+        if (!draftStr.empty()) {
+            out << draftStr << "\n";
+        }
+        if (!termNotes.empty()) {
+            out << "\n";
+            for (const auto& [zh, en]: termNotes) {
+                out << "• " << zh << " → " << en << "\n";
+            }
+        }
+        out << "\n离线翻译仅供参考";
+        return out.str();
+    }
+
+    // --- Branch B: English -> Chinese greedy n-gram (4..1) phrase translation ---
+    const auto matched = matchDomainTermsInText(text, effDomain, sessionGlossary);
+    std::unordered_map<std::string, std::string> domainExact;
+    for (const auto& [en, zh]: matched) {
+        domainExact[toLowerTrim(en)] = compactFirstChineseGloss(zh);
+    }
+
+    struct Tok {
+        std::string raw;
+        std::string low;
+        bool isWord;
+    };
+    std::vector<Tok> toks;
     size_t i = 0;
     while (i < text.size()) {
-        while (i < text.size() && !std::isalpha(static_cast<unsigned char>(text[i]))) ++i;
-        size_t s = i;
-        while (i < text.size() && (std::isalpha(static_cast<unsigned char>(text[i])) || text[i] == '-')) ++i;
-        if (i <= s) break;
-        std::string w = toLowerTrim(text.substr(s, i - s));
-        if (w.size() <= 2 || seen.count(w)) continue;
-        seen.insert(w);
-        if (auto entry = lookupDictionaryEntry(w, domain == "off" ? "general" : domain)) {
-            glossLines.push_back("• " + w + (entry->phonetic.empty() ? "" : " " + entry->phonetic) + "：" +
-                                 entry->meaning);
+        if (std::isspace(static_cast<unsigned char>(text[i]))) {
+            ++i;
+            continue;
         }
-        if (glossLines.size() >= 12) break;
+        if (std::isalpha(static_cast<unsigned char>(text[i])) || text[i] == '-') {
+            size_t s = i;
+            while (i < text.size() && (std::isalpha(static_cast<unsigned char>(text[i])) ||
+                                       std::isdigit(static_cast<unsigned char>(text[i])) || text[i] == '-')) {
+                ++i;
+            }
+            std::string raw = text.substr(s, i - s);
+            toks.push_back({raw, toLowerTrim(raw), true});
+        } else {
+            toks.push_back({text.substr(i, 1), text.substr(i, 1), false});
+            ++i;
+        }
     }
 
-    if (!glossLines.empty()) {
-        oss << "【本地词典词汇参考】\n";
-        for (const auto& ln: glossLines) {
-            oss << ln << "\n";
+    std::string draftLine;
+    std::vector<std::string> glossLines;
+    std::unordered_set<std::string> seenGloss;
+    size_t tIdx = 0;
+    while (tIdx < toks.size()) {
+        if (!toks[tIdx].isWord) {
+            const std::string& p = toks[tIdx].raw;
+            if (p == ".") draftLine += "。";
+            else if (p == ",") draftLine += "，";
+            else if (p == ";") draftLine += "；";
+            else if (p == ":") draftLine += "：";
+            else draftLine += p;
+            ++tIdx;
+            continue;
         }
-    } else if (matched.empty()) {
-        oss << "未在本机内置词典中匹配到词条。\n";
+        bool hit = false;
+        const size_t maxN = std::min<size_t>(4, toks.size() - tIdx);
+        for (size_t N = maxN; N >= 1; --N) {
+            bool allWords = true;
+            std::string phraseLow;
+            std::string phraseRaw;
+            for (size_t k = 0; k < N; ++k) {
+                if (!toks[tIdx + k].isWord) {
+                    allWords = false;
+                    break;
+                }
+                if (k > 0) {
+                    phraseLow.push_back(' ');
+                    phraseRaw.push_back(' ');
+                }
+                phraseLow += toks[tIdx + k].low;
+                phraseRaw += toks[tIdx + k].raw;
+            }
+            if (!allWords || phraseLow.empty()) continue;
+
+            if (auto it = domainExact.find(phraseLow); it != domainExact.end()) {
+                draftLine += it->second;
+                tIdx += N;
+                hit = true;
+                break;
+            }
+            if (N >= 2) {
+                // Multi-word lookup across 70k dict (including 25k academic phrases)
+                std::lock_guard<std::mutex> lk(this->mu);
+                ensureInitializedLocked();
+                if (auto it = this->externalDictIndex.find(phraseLow); it != this->externalDictIndex.end()) {
+                    const auto& e = this->externalDictEntries[it->second];
+                    const std::string shortZh = compactFirstChineseGloss(e.meaning);
+                    draftLine += shortZh;
+                    if (seenGloss.insert(phraseLow).second && glossLines.size() < 8) {
+                        glossLines.push_back("• " + phraseLow + " → " + shortZh);
+                    }
+                    tIdx += N;
+                    hit = true;
+                    break;
+                }
+                continue;
+            }
+            // Single word: curated function/negation table first (preserves not/no/without!)
+            if (const char* fn = lookupEnFunctionGloss(phraseLow)) {
+                draftLine += fn;
+                tIdx += 1;
+                hit = true;
+                break;
+            }
+            if (auto entry = lookupDictionaryEntry(phraseLow, effDomain)) {
+                const std::string shortZh = compactFirstChineseGloss(entry->meaning);
+                draftLine += shortZh;
+                if (phraseLow.size() > 3 && seenGloss.insert(phraseLow).second && glossLines.size() < 8) {
+                    glossLines.push_back("• " + phraseLow +
+                                         (entry->phonetic.empty() ? "" : " " + entry->phonetic) + " → " + shortZh);
+                }
+                tIdx += 1;
+                hit = true;
+                break;
+            }
+        }
+        if (!hit) {
+            draftLine += toks[tIdx].raw;
+            ++tIdx;
+        }
     }
-    oss << "\n（联网后将自动使用免 Key 通道翻译整句。）";
+
+    std::ostringstream oss;
+    if (!draftLine.empty()) {
+        oss << draftLine << "\n";
+    }
+    if (!matched.empty() || !glossLines.empty()) {
+        oss << "\n";
+    }
+    for (const auto& [en, zh]: matched) {
+        if (seenGloss.insert(toLowerTrim(en)).second) {
+            oss << "• " << en << " → " << zh << "\n";
+        }
+    }
+    for (const auto& ln: glossLines) {
+        oss << ln << "\n";
+    }
+    if (draftLine.empty() && matched.empty() && glossLines.empty()) {
+        return "离线翻译仅供参考";
+    }
+    oss << "\n离线翻译仅供参考";
     return oss.str();
 }
 

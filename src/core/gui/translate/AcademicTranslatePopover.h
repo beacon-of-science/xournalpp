@@ -36,6 +36,9 @@ public:
     void hide();
     bool isVisible() const;
 
+    /// Refreshes card spacing and scroll limits after a DPI/monitor change.
+    void refreshDpiMetrics();
+
     /// Invoked whenever a user clicks "存为便签" so UI/sidebar refreshes immediately.
     void setOnNoteSaved(std::function<void()> cb);
 
@@ -65,6 +68,7 @@ private:
     std::function<void()> onNoteSaved;
 
     GtkWidget* card = nullptr;
+    GtkWidget* headerRow = nullptr;
     GtkWidget* headerTitleLabel = nullptr;
     GtkWidget* btnModeChip = nullptr;
     GtkWidget* btnPin = nullptr;

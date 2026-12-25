@@ -73,7 +73,13 @@ public:
     void setPosition(int x, int y) { this->position = {x, y}; }
 
     /// Triggers AcademicTranslatePopover for the current active PDF text selection (returns true if handled).
-    bool triggerTranslate();
+    bool triggerTranslate(bool hideToolbox = true);
+
+    /// Refreshes button icon & spacing metrics after a DPI/monitor change.
+    void refreshDpiMetrics();
+
+    /// Returns true if the toolbox pill is currently visible and fills `outRect` in overlay coordinates.
+    bool getOverlayAllocation(GdkRectangle& outRect) const;
 
 private:
     void show();

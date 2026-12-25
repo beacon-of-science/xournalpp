@@ -113,7 +113,9 @@ public:
     void setInputIntent(InputIntent intent) { currentInputIntent = intent; }
 
     ToolType getSmartInkToolType() const { return smartInkToolType; }
+    ToolType getLastSmartInkDrawTool() const { return lastSmartInkDrawTool; }
     void setSmartInkToolType(ToolType type);
+    void revealMiniInkBarBriefly();
     void notifySmartInkStrokeStart();
     void notifySmartInkStrokeEnd();
     void hideMiniInkBar(bool immediate = false);

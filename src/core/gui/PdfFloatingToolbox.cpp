@@ -17,6 +17,8 @@
 #include "control/ToolEnums.h"    // for ToolType, TOOL_SELECT_PDF_TEXT_LI...
 #include "control/ToolHandler.h"  // for ToolHandler
 #include "control/tools/PdfElemSelection.h"
+#include "gui/DpiScale.h"
+#include "gui/FloatingHud.h"
 #include "gui/PageView.h"
 #include "gui/scroll/ScrollHandling.h"           // for XojPageView
 #include "gui/XournalView.h"        // for XournalView
@@ -204,10 +206,64 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
         gtk_container_add(GTK_CONTAINER(this->floatingToolbox), this->pillBox);
     }
     applyPillOrder();
+    refreshDpiMetrics();
     gtk_widget_show_all(this->pillBox);
 
     this->clearSelection();
     this->hide();
+}
+
+void PdfFloatingToolbox::refreshDpiMetrics() {
+    GtkWidget* refWin = this->theMainWindow ? this->theMainWindow->getWindow() : nullptr;
+    if (this->pillBox) {
+        gtk_box_set_spacing(GTK_BOX(this->pillBox), StudioDpi::dp(5.0, refWin));
+    }
+    if (this->pillSep) {
+        const int m = StudioDpi::dp(4.0, refWin);
+        gtk_widget_set_margin_top(this->pillSep, m);
+        gtk_widget_set_margin_bottom(this->pillSep, m);
+    }
+    const int iconSz = StudioDpi::dp(20.0, refWin);
+    for (GtkWidget* btn: {this->btnCopy, this->btnHl, this->btnUl, this->btnSt, this->btnChg}) {
+        if (!btn) continue;
+        GtkWidget* img = gtk_button_get_image(GTK_BUTTON(btn));
+        if (!img && GTK_IS_BIN(btn)) {
+            GtkWidget* child = gtk_bin_get_child(GTK_BIN(btn));
+            if (GTK_IS_IMAGE(child)) {
+                img = child;
+            } else if (GTK_IS_CONTAINER(child)) {
+                GList* kids = gtk_container_get_children(GTK_CONTAINER(child));
+                for (GList* it = kids; it != nullptr; it = it->next) {
+                    if (GTK_IS_IMAGE(it->data)) {
+                        img = GTK_WIDGET(it->data);
+                        break;
+                    }
+                }
+                g_list_free(kids);
+            }
+        }
+        if (img && GTK_IS_IMAGE(img)) {
+            gtk_image_set_pixel_size(GTK_IMAGE(img), iconSz);
+        }
+    }
+    if (this->hlColorDot) {
+        const int dotSz = StudioDpi::dp(12.0, refWin);
+        gtk_widget_set_size_request(this->hlColorDot, dotSz, dotSz);
+    }
+}
+
+bool PdfFloatingToolbox::getOverlayAllocation(GdkRectangle& outRect) const {
+    if (!this->floatingToolbox || !gtk_widget_get_visible(this->floatingToolbox) ||
+        !gtk_widget_get_mapped(this->floatingToolbox)) {
+        return false;
+    }
+    GtkAllocation alloc{};
+    gtk_widget_get_allocation(this->floatingToolbox, &alloc);
+    if (alloc.width <= 1 || alloc.height <= 1) {
+        return false;
+    }
+    outRect = alloc;
+    return true;
 }
 
 void PdfFloatingToolbox::refreshHighlightColorDot() {
@@ -296,7 +352,7 @@ void PdfFloatingToolbox::show(int x, int y) {
     this->show();
 }
 
-bool PdfFloatingToolbox::triggerTranslate() {
+bool PdfFloatingToolbox::triggerTranslate(bool hideToolbox) {
     if (!this->pdfElemSelection) {
         return false;
     }
@@ -328,7 +384,9 @@ bool PdfFloatingToolbox::triggerTranslate() {
     if (scrolledWindow) {
         gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(this->overlay.get()), wx, wy, &wx, &wy);
     }
-    this->hide();
+    if (hideToolbox) {
+        this->hide();
+    }
     pop->showForSelection(pageIdx, pdfPageNr, text, anchor, wx, wy);
     return true;
 }
@@ -353,16 +411,21 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
     if (widget != self->floatingToolbox) {
         return false;
     }
-    GtkRequisition natural{};
-    gtk_widget_get_preferred_size(widget, nullptr, &natural);
-    allocation->width = natural.width;
-    allocation->height = natural.height;
-
+    GtkWidget* refWin = self->theMainWindow ? self->theMainWindow->getWindow() : nullptr;
     GtkWidget* scrolledWindow =
             gtk_widget_get_ancestor(self->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
     const int swW = scrolledWindow ? gtk_widget_get_allocated_width(scrolledWindow) : 1200;
     const int swH = scrolledWindow ? gtk_widget_get_allocated_height(scrolledWindow) : 800;
-    const int gap = 16;
+    const int gap = StudioDpi::dp(14.0, refWin);
+    const int sidePad = StudioDpi::dp(10.0, refWin);
+    const int topPad = StudioDpi::dp(8.0, refWin);
+    const int botPad = StudioDpi::dp(12.0, refWin);
+    const int sideGap = StudioDpi::dp(14.0, refWin);
+
+    GtkRequisition natural{};
+    gtk_widget_get_preferred_size(widget, nullptr, &natural);
+    allocation->width = std::min(natural.width, std::max(StudioDpi::dp(160.0, refWin), swW - sidePad * 2));
+    allocation->height = natural.height;
 
     // Prefer blank space centered above the FULL selection bounding box so we never cover
     // the adjacent column in two-column papers (fixes ReaderQA report issue).
@@ -418,13 +481,18 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
             for (const auto& nt: pg->getStickyNotes()) {
                 obstacles.push_back(toVpRect(nt.x, nt.y, nt.x + 24.0, nt.y + 24.0));
             }
+            if (self->theMainWindow && self->theMainWindow->getFloatingHud()) {
+                const int hudW = std::min(swW, StudioDpi::dp(420.0, refWin));
+                const int hudH = StudioDpi::dp(68.0, refWin);
+                obstacles.push_back({swW - hudW, swH - hudH, hudW, hudH});
+            }
 
             const int pw = allocation->width;
             const int ph = allocation->height;
-            const int minX = 10;
-            const int maxX = std::max(minX, swW - pw - 10);
-            const int minY = 8;
-            const int maxY = std::max(minY, swH - ph - 12);
+            const int minX = sidePad;
+            const int maxX = std::max(minX, swW - pw - sidePad);
+            const int minY = topPad;
+            const int maxY = std::max(minY, swH - ph - botPad);
 
             auto overlapArea = [&](int cx, int cy) -> long long {
                 long long sum = 0;
@@ -451,8 +519,8 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
                     {vx2 - pw, belowY},
                     {vx1, aboveY},
                     {vx2 - pw, aboveY},
-                    {vx1 - pw - 14, vy1},
-                    {vx2 + 14, vy1},
+                    {vx1 - pw - sideGap, vy1},
+                    {vx2 + sideGap, vy1},
             };
 
             bool foundZero = false;
@@ -487,8 +555,8 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
 
     if (!usedBbox) {
         bool rightOK = self->position.x + allocation->width + gap <= swW;
-        bool bottomOK = self->position.y - allocation->height - gap >= 8;
-        sx = rightOK ? self->position.x : std::max(10, self->position.x - allocation->width);
+        bool bottomOK = self->position.y - allocation->height - gap >= topPad;
+        sx = rightOK ? self->position.x : std::max(sidePad, self->position.x - allocation->width);
         sy = bottomOK ? self->position.y - allocation->height - gap : self->position.y + gap;
     }
 

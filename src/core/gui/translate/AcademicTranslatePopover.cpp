@@ -12,6 +12,7 @@
 #include "gui/DpiScale.h"
 #include "gui/MainWindow.h"
 #include "gui/PageView.h"
+#include "gui/PdfFloatingToolbox.h"
 #include "gui/XournalView.h"
 #include "gui/scroll/ScrollHandling.h"
 #include "model/Document.h"
@@ -75,6 +76,7 @@ void AcademicTranslatePopover::buildUi() {
     g_signal_connect(dragHandle, "button-release-event", G_CALLBACK(onDragRelease), this);
 
     GtkWidget* header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4, refWin));
+    this->headerRow = header;
 
     this->headerTitleLabel = gtk_label_new("学术速查");
     gtk_label_set_xalign(GTK_LABEL(this->headerTitleLabel), 0.0f);
@@ -84,7 +86,7 @@ void AcademicTranslatePopover::buildUi() {
     this->btnModeChip = gtk_button_new_with_label("联网");
     gtk_button_set_relief(GTK_BUTTON(this->btnModeChip), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->btnModeChip, FALSE);
-    gtk_widget_set_tooltip_text(this->btnModeChip, "点击切换：Edge 在线 + 全学科词库 ↔ 仅本地（小模型/词库）");
+    gtk_widget_set_tooltip_text(this->btnModeChip, "点击切换：在线翻译 + 全学科词库 ↔ 仅本地（词块直译/词库）");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnModeChip), "translate-mode-chip");
     auto onModeChipClick = +[](GtkButton*, gpointer selfPtr) {
         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
@@ -99,7 +101,7 @@ void AcademicTranslatePopover::buildUi() {
         if (!self->currentCleanedText.empty()) {
             self->executeCurrentTranslation(/*bypassCache=*/false, /*fetchOnlineDictExtra=*/false);
         } else {
-            self->setHeaderBadge(toOffline ? "仅本地模式" : "Edge + 全学科词库", false, true);
+            self->setHeaderBadge(toOffline ? "仅本地模式" : "在线翻译 + 全学科词库", false, true);
         }
     };
     g_signal_connect(this->btnModeChip, "clicked", G_CALLBACK(onModeChipClick), this);
@@ -197,7 +199,7 @@ void AcademicTranslatePopover::buildUi() {
             return;
         }
         self->lookupDebounceId = g_timeout_add(
-                220,
+                360,
                 +[](gpointer sp) -> gboolean {
                     auto* s = static_cast<AcademicTranslatePopover*>(sp);
                     s->lookupDebounceId = 0;
@@ -209,10 +211,7 @@ void AcademicTranslatePopover::buildUi() {
                         return G_SOURCE_REMOVE;
                     }
                     auto cleaned = AcademicTranslate::cleanAcademicText(curRaw);
-                    if (cleaned.granularity == AcademicTranslate::SelectionGranularity::WordOrTerm &&
-                        AcademicTranslate::LocalAcademicStore::instance()
-                                .lookupDictionaryEntry(cleaned.cleanedText, "all_science")
-                                .has_value()) {
+                    if (!cleaned.cleanedText.empty()) {
                         s->currentRawText = curRaw;
                         s->currentCleanedText = cleaned.cleanedText;
                         s->currentGranularity = cleaned.granularity;
@@ -578,17 +577,26 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
 
     const bool isWord = (self->currentGranularity == AcademicTranslate::SelectionGranularity::WordOrTerm) &&
                         !self->lastWasLookupOnly;
-    const int targetW = StudioDpi::dp(isWord ? 268.0 : 326.0, wref);
-    const int minAllowedW = StudioDpi::dp(230.0, wref);
-    const int maxAllowedW = std::max(minAllowedW, static_cast<int>(vp.width * 0.48));
+    const int pad = StudioDpi::dp(12.0, wref);
+    const int gap = StudioDpi::dp(12.0, wref);
+    const int hudH = StudioDpi::dp(56.0, wref);
+
+    // Dynamically clamp scroll height so card + footer actions stay fully inside low-res / short viewports
+    if (self->resultScroll) {
+        const int dynMaxScrollH = std::clamp(vp.height - StudioDpi::dp(148.0, wref),
+                                             StudioDpi::dp(84.0, wref), StudioDpi::dp(260.0, wref));
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(self->resultScroll), dynMaxScrollH);
+        gtk_widget_get_preferred_size(widget, nullptr, &nat);
+    }
+
+    const int targetW = StudioDpi::dp(isWord ? 300.0 : 372.0, wref);
+    const int minAllowedW = std::min(StudioDpi::dp(236.0, wref), std::max(180, vp.width - 2 * pad));
+    const int maxAllowedW = std::max(minAllowedW, std::min(vp.width - 2 * pad, static_cast<int>(vp.width * 0.62)));
     const int w = std::clamp(targetW, minAllowedW, maxAllowedW);
     const bool hasResult = self->resultScroll && gtk_widget_get_visible(self->resultScroll);
     const int minH = StudioDpi::dp(hasResult ? 96.0 : 56.0, wref);
     const int h = std::max(minH, std::min(nat.height, std::max(minH + 20, vp.height - StudioDpi::dp(28.0, wref))));
 
-    const int pad = StudioDpi::dp(12.0, wref);
-    const int gap = StudioDpi::dp(12.0, wref);
-    const int hudH = StudioDpi::dp(52.0, wref);
     const int minX = vp.x + pad;
     const int maxX = std::max(minX, vp.x + vp.width - w - pad);
     const int minY = vp.y + pad;
@@ -614,22 +622,45 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
         return TRUE;
     }
     if (hasSelRect) {
+        GdkRectangle tbRect{};
+        const bool hasTb = self->mainWindow && self->mainWindow->getPdfToolbox() &&
+                           self->mainWindow->getPdfToolbox()->getOverlayAllocation(tbRect);
+        auto overlapsRect = [](int x, int y, int rw, int rh, const GdkRectangle& o) {
+            return x < o.x + o.width && x + rw > o.x && y < o.y + o.height && y + rh > o.y;
+        };
+
         const int spaceRight = (vp.x + vp.width - pad) - (sel.x + sel.width + gap);
         const int spaceLeft = (sel.x - gap) - (vp.x + pad);
         const int spaceBelow = (vp.y + vp.height - pad) - (sel.y + sel.height + gap);
         const int spaceAbove = (sel.y - gap) - (vp.y + pad);
 
-        if (spaceRight >= w) {
-            alloc->x = sel.x + sel.width + gap;
-            alloc->y = std::clamp(sel.y - StudioDpi::dp(4.0, wref), minY, maxYSafeHud);
-            return TRUE;
+        struct Cand {
+            int x;
+            int y;
+            bool fits;
+        };
+        const Cand cands[4] = {
+                {sel.x + sel.width + gap, std::clamp(sel.y - StudioDpi::dp(4.0, wref), minY, maxYSafeHud),
+                 spaceRight >= w},
+                {sel.x - gap - w, std::clamp(sel.y - StudioDpi::dp(4.0, wref), minY, maxYSafeHud), spaceLeft >= w},
+                {std::clamp(sel.x, minX, maxX), std::clamp(sel.y + sel.height + gap, minY, maxY), spaceBelow >= h},
+                {std::clamp(sel.x, minX, maxX), std::clamp(sel.y - gap - h, minY, maxY), spaceAbove >= h},
+        };
+        for (const auto& c: cands) {
+            if (c.fits && (!hasTb || !overlapsRect(c.x, c.y, w, h, tbRect))) {
+                alloc->x = std::clamp(c.x, minX, maxX);
+                alloc->y = std::clamp(c.y, minY, maxY);
+                return TRUE;
+            }
         }
-        if (spaceLeft >= w) {
-            alloc->x = sel.x - gap - w;
-            alloc->y = std::clamp(sel.y - StudioDpi::dp(4.0, wref), minY, maxYSafeHud);
-            return TRUE;
+        for (const auto& c: cands) {
+            if (c.fits) {
+                alloc->x = std::clamp(c.x, minX, maxX);
+                alloc->y = std::clamp(c.y, minY, maxY);
+                return TRUE;
+            }
         }
-        if (spaceBelow >= h || spaceBelow >= spaceAbove) {
+        if (spaceBelow >= spaceAbove) {
             alloc->x = std::clamp(sel.x, minX, maxX);
             alloc->y = std::clamp(sel.y + sel.height + gap, minY, maxY);
             return TRUE;
@@ -643,13 +674,35 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
     return TRUE;
 }
 
+void AcademicTranslatePopover::refreshDpiMetrics() {
+    GtkWidget* wref = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    if (this->card) {
+        gtk_box_set_spacing(GTK_BOX(this->card), StudioDpi::dp(6.0, wref));
+    }
+    if (this->headerRow) {
+        gtk_box_set_spacing(GTK_BOX(this->headerRow), StudioDpi::dp(4.0, wref));
+    }
+    if (this->lookupBox) {
+        gtk_box_set_spacing(GTK_BOX(this->lookupBox), StudioDpi::dp(5.0, wref));
+    }
+    if (this->footerBox) {
+        gtk_box_set_spacing(GTK_BOX(this->footerBox), StudioDpi::dp(4.0, wref));
+        gtk_widget_set_margin_top(this->footerBox, StudioDpi::dp(2.0, wref));
+    }
+    if (this->resultTextView) {
+        const int p2 = StudioDpi::dp(2.0, wref);
+        gtk_text_view_set_pixels_above_lines(GTK_TEXT_VIEW(this->resultTextView), p2);
+        gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(this->resultTextView), p2);
+        gtk_text_view_set_left_margin(GTK_TEXT_VIEW(this->resultTextView), p2);
+        gtk_text_view_set_right_margin(GTK_TEXT_VIEW(this->resultTextView), StudioDpi::dp(4.0, wref));
+        gtk_text_view_set_top_margin(GTK_TEXT_VIEW(this->resultTextView), p2);
+        gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(this->resultTextView), p2);
+    }
+    updateOverlayPlacement();
+}
+
 void AcademicTranslatePopover::updateOverlayPlacement() {
     if (this->overlay && this->visible) {
-        GtkWidget* wref = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
-        if (this->resultScroll) {
-            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->resultScroll),
-                                                       StudioDpi::dp(220.0, wref));
-        }
         gtk_widget_queue_allocate(GTK_WIDGET(this->overlay));
     }
 }
@@ -717,12 +770,19 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
 
     const bool isWordTerm = (this->currentGranularity == AcademicTranslate::SelectionGranularity::WordOrTerm &&
                              !this->currentCleanedText.empty());
+    bool hasAsciiLetter = false;
+    for (unsigned char ch: this->currentCleanedText) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            hasAsciiLetter = true;
+            break;
+        }
+    }
     gtk_widget_show(this->resultScroll);
     gtk_widget_show(this->footerBox);
     setResultText("");
     setHeaderBadge(isWordTerm ? this->currentCleanedText
                               : (cfg.provider == "offline_local" ? "本地查词…" : "翻译中…"));
-    gtk_widget_set_visible(this->btnPinTerm, isWordTerm);
+    gtk_widget_set_visible(this->btnPinTerm, isWordTerm && hasAsciiLetter);
     gtk_widget_set_visible(this->btnCopy, true);
     gtk_widget_set_visible(this->btnSaveNote, !this->lastWasLookupOnly);
     if (this->btnMoreOnlineDict) {
@@ -743,8 +803,12 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
         if (this->currentResultText != full) {
             setResultText(full);
         }
-        const std::string title = isWordTerm ? this->currentCleanedText
-                                             : (sourceTagHolder->empty() ? "Edge 翻译" : *sourceTagHolder);
+        std::string title = isWordTerm ? this->currentCleanedText
+                                       : (sourceTagHolder->empty() ? "在线翻译" : *sourceTagHolder);
+        if (!isWordTerm && title == "离线翻译仅供参考" &&
+            full.find("离线翻译仅供参考") != std::string::npos) {
+            title = "离线翻译";
+        }
         setHeaderBadge(title, false, false);
         if (this->btnMoreOnlineDict && isWordTerm && !fetchOnlineDictExtra && prov != "offline_local") {
             const bool pureLocal = (sourceTagHolder->find("本地") != std::string::npos) &&

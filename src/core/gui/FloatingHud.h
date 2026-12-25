@@ -39,6 +39,7 @@ public:
     void setSearchNavigating(bool navigating);
     void setModeIsDock(bool isDock);
     void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
+    void refreshForDpiAndWidth(int viewportWidth = -1);
 
     void zoomChanged() override;
 
@@ -66,10 +67,22 @@ private:
     std::function<void()> onToggleMode;
 
     GtkWidget* container = nullptr;
+    GtkWidget* innerBox = nullptr;
+    GtkWidget* btnPrev = nullptr;
+    GtkWidget* btnNext = nullptr;
+    GtkWidget* btnZoomOut = nullptr;
+    GtkWidget* btnZoomIn = nullptr;
+    GtkWidget* prevArea = nullptr;
+    GtkWidget* nextArea = nullptr;
+    GtkWidget* zoomOutArea = nullptr;
+    GtkWidget* zoomInArea = nullptr;
+    GtkWidget* sepNavZoom = nullptr;
+    GtkWidget* sepZoomFit = nullptr;
     GtkWidget* jumpBackBtn = nullptr;
     GtkWidget* jumpBackSep = nullptr;
     GtkWidget* fitWidthBtn = nullptr;
     GtkWidget* zoom100Btn = nullptr;
+    int lastViewportWidth = -1;
     bool syncingFitWidth = false;
     bool syncingZoom100 = false;
     guint jumpBackTimerId = 0;

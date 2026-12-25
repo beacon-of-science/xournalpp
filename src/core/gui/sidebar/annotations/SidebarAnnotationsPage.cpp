@@ -12,6 +12,7 @@
 #include "control/Control.h"
 #include "control/NavigationHistory.h"
 #include "control/ScrollHandler.h"
+#include "gui/DpiScale.h"
 #include "gui/MainWindow.h"
 #include "gui/PageView.h"
 #include "gui/XournalView.h"
@@ -65,6 +66,36 @@ std::string formatLocalNow() {
     return "";
 }
 
+GtkWidget* makeColorAccentStrip(uint32_t rgb, int widthPx) {
+    GtkWidget* da = gtk_drawing_area_new();
+    gtk_widget_set_size_request(da, widthPx, -1);
+    gtk_widget_set_vexpand(da, TRUE);
+    gtk_widget_set_valign(da, GTK_ALIGN_FILL);
+    gtk_widget_set_margin_end(da, widthPx);
+    g_object_set_data(G_OBJECT(da), "strip-rgb", GUINT_TO_POINTER(rgb & 0x00FFFFFFU));
+    g_signal_connect(da, "draw",
+                     G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                         const uint32_t c = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "strip-rgb"));
+                         const double r = ((c >> 16) & 0xFFU) / 255.0;
+                         const double g = ((c >> 8) & 0xFFU) / 255.0;
+                         const double b = (c & 0xFFU) / 255.0;
+                         const double ww = std::max(2.0, static_cast<double>(gtk_widget_get_allocated_width(w)));
+                         const double hh = std::max(6.0, static_cast<double>(gtk_widget_get_allocated_height(w)));
+                         const double rad = std::min(ww * 0.5, 3.0);
+                         cairo_new_sub_path(cr);
+                         cairo_arc(cr, ww - rad, rad, rad, -M_PI * 0.5, 0.0);
+                         cairo_arc(cr, ww - rad, hh - rad, rad, 0.0, M_PI * 0.5);
+                         cairo_arc(cr, rad, hh - rad, rad, M_PI * 0.5, M_PI);
+                         cairo_arc(cr, rad, rad, rad, M_PI, M_PI * 1.5);
+                         cairo_close_path(cr);
+                         cairo_set_source_rgb(cr, r, g, b);
+                         cairo_fill(cr);
+                         return FALSE;
+                     }),
+                     nullptr);
+    return da;
+}
+
 GtkWidget* makeColorDot(uint32_t rgb, int px) {
     GtkWidget* da = gtk_drawing_area_new();
     gtk_widget_set_size_request(da, px, px);
@@ -116,30 +147,29 @@ struct UnifiedItem {
 }  // namespace
 
 SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSidebarPage(control) {
-    this->rootBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    gtk_widget_set_margin_start(this->rootBox, 8);
-    gtk_widget_set_margin_end(this->rootBox, 8);
-    gtk_widget_set_margin_top(this->rootBox, 8);
-    gtk_widget_set_margin_bottom(this->rootBox, 8);
+    GtkWidget* refWin = (control && control->getWindow()) ? control->getWindow()->getWindow() : nullptr;
+    this->rootBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(8.0, refWin));
+    const int padSide = StudioDpi::dp(10.0, refWin);
+    gtk_widget_set_margin_start(this->rootBox, padSide);
+    gtk_widget_set_margin_end(this->rootBox, padSide);
+    gtk_widget_set_margin_top(this->rootBox, padSide);
+    gtk_widget_set_margin_bottom(this->rootBox, padSide);
 
-    // Row 1: Short placeholder search + count + "⋯" menu (sort, author filter, export MD)
-    GtkWidget* topRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    // Row 1: Drawboard-style prominent search box + rounded "⋯" menu button
+    GtkWidget* topRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6.0, refWin));
     this->searchEntry = gtk_search_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(this->searchEntry), "搜索批注");
     gtk_widget_set_tooltip_text(this->searchEntry, "搜索批注原文、备注、作者或页码");
     gtk_widget_set_hexpand(this->searchEntry, TRUE);
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->searchEntry), "modern-toc-search");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->searchEntry), "sidebar-annot-search");
     g_signal_connect(this->searchEntry, "search-changed",
                      G_CALLBACK(+[](GtkSearchEntry*, gpointer selfPtr) {
                          static_cast<SidebarAnnotationsPage*>(selfPtr)->rebuildList();
                      }),
                      this);
 
-    this->countLabel = gtk_label_new("0 条");
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->countLabel), "sidebar-annot-count");
-
     this->moreBtn = gtk_button_new_with_label("⋯");
-    gtk_button_set_relief(GTK_BUTTON(this->moreBtn), GTK_RELIEF_NONE);
+    gtk_button_set_relief(GTK_BUTTON(this->moreBtn), GTK_RELIEF_NORMAL);
     gtk_widget_set_can_focus(this->moreBtn, FALSE);
     gtk_widget_set_tooltip_text(this->moreBtn, "排序方式、作者筛选与导出 Markdown");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->moreBtn), "sidebar-annot-menu-btn");
@@ -150,16 +180,14 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
                      this);
 
     gtk_box_pack_start(GTK_BOX(topRow), this->searchEntry, TRUE, TRUE, 0);
-    gtk_box_pack_start(GTK_BOX(topRow), this->countLabel, FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(topRow), this->moreBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->rootBox), topRow, FALSE, FALSE, 0);
 
-    // Row 2: Type filter chips
-    this->typeRow = gtk_flow_box_new();
-    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(this->typeRow), GTK_SELECTION_NONE);
-    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(this->typeRow), 4);
-    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(this->typeRow), 4);
-    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(this->typeRow), 6);
+    // Row 2: Drawboard-style 3x2 uniform rounded pill grid (no orphan 5+1 wrap)
+    this->typeRow = gtk_grid_new();
+    gtk_grid_set_column_homogeneous(GTK_GRID(this->typeRow), TRUE);
+    gtk_grid_set_row_spacing(GTK_GRID(this->typeRow), StudioDpi::dp(6.0, refWin));
+    gtk_grid_set_column_spacing(GTK_GRID(this->typeRow), StudioDpi::dp(6.0, refWin));
     gtk_style_context_add_class(gtk_widget_get_style_context(this->typeRow), "sidebar-annot-filter-bar");
 
     static const char* kTypeLabels[6] = {"全部", "高亮", "下划线", "便签", "译注", "手写"};
@@ -169,8 +197,9 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     };
     for (int i = 0; i < 6; ++i) {
         GtkWidget* btn = gtk_button_new_with_label(kTypeLabels[i]);
-        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NORMAL);
         gtk_widget_set_can_focus(btn, FALSE);
+        gtk_widget_set_hexpand(btn, TRUE);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "sidebar-annot-chip");
         g_signal_connect_data(
                 btn, "clicked",
@@ -182,16 +211,27 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
                 }),
                 new TypeCtx{this, static_cast<FilterKind>(i)},
                 [](gpointer p, GClosure*) { delete static_cast<TypeCtx*>(p); }, GConnectFlags(0));
-        gtk_flow_box_insert(GTK_FLOW_BOX(this->typeRow), btn, -1);
+        gtk_grid_attach(GTK_GRID(this->typeRow), btn, i % 3, i / 3, 1, 1);
         this->typeBtns[i] = btn;
     }
     gtk_box_pack_start(GTK_BOX(this->rootBox), this->typeRow, FALSE, FALSE, 0);
     updateTypeChipStyles();
 
-    // Row 3: Dynamic color filter row
-    this->colorRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    gtk_widget_set_margin_bottom(this->colorRow, 2);
-    gtk_box_pack_start(GTK_BOX(this->rootBox), this->colorRow, FALSE, FALSE, 0);
+    // Row 3: Dynamic color filter dots on left + clear right-aligned count label
+    GtkWidget* metaRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6.0, refWin));
+    gtk_widget_set_margin_top(metaRow, StudioDpi::dp(1.0, refWin));
+    gtk_widget_set_margin_bottom(metaRow, StudioDpi::dp(2.0, refWin));
+
+    this->colorRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5.0, refWin));
+    gtk_widget_set_hexpand(this->colorRow, TRUE);
+
+    this->countLabel = gtk_label_new("共 0 条");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->countLabel), "sidebar-annot-count");
+    gtk_widget_set_valign(this->countLabel, GTK_ALIGN_CENTER);
+
+    gtk_box_pack_start(GTK_BOX(metaRow), this->colorRow, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(metaRow), this->countLabel, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->rootBox), metaRow, FALSE, FALSE, 0);
 
     // Inline undo banner shown after deleting an annotation card
     this->undoRevealer = gtk_revealer_new();
@@ -199,7 +239,7 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_revealer_set_transition_duration(GTK_REVEALER(this->undoRevealer), 150);
     gtk_revealer_set_reveal_child(GTK_REVEALER(this->undoRevealer), FALSE);
 
-    GtkWidget* undoBar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* undoBar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6.0, refWin));
     gtk_style_context_add_class(gtk_widget_get_style_context(undoBar), "sidebar-annot-undo-bar");
     this->undoLabel = gtk_label_new("已删除 1 条批注");
     gtk_label_set_xalign(GTK_LABEL(this->undoLabel), 0.0f);
@@ -227,7 +267,7 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(this->scrollWin), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_vexpand(this->scrollWin, TRUE);
 
-    this->listBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    this->listBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(8.0, refWin));
     gtk_container_add(GTK_CONTAINER(this->scrollWin), this->listBox);
     gtk_box_pack_start(GTK_BOX(this->rootBox), this->scrollWin, TRUE, TRUE, 0);
     gtk_widget_show_all(this->rootBox);
@@ -407,8 +447,8 @@ void SidebarAnnotationsPage::rebuildColorFilterRow(const std::vector<uint32_t>& 
         std::optional<uint32_t> rgb;
     };
 
-    GtkWidget* allBtn = gtk_button_new_with_label("全部色");
-    gtk_button_set_relief(GTK_BUTTON(allBtn), GTK_RELIEF_NONE);
+    GtkWidget* allBtn = gtk_button_new_with_label("全部颜色");
+    gtk_button_set_relief(GTK_BUTTON(allBtn), GTK_RELIEF_NORMAL);
     gtk_widget_set_can_focus(allBtn, FALSE);
     gtk_style_context_add_class(gtk_widget_get_style_context(allBtn), "sidebar-annot-color-all");
     if (!this->activeColorRgb.has_value()) {
@@ -425,6 +465,7 @@ void SidebarAnnotationsPage::rebuildColorFilterRow(const std::vector<uint32_t>& 
             [](gpointer p, GClosure*) { delete static_cast<ColorCtx*>(p); }, GConnectFlags(0));
     gtk_box_pack_start(GTK_BOX(this->colorRow), allBtn, FALSE, FALSE, 0);
 
+    const int dotPx = StudioDpi::dp(15.0, this->rootBox);
     for (uint32_t rgb: colors) {
         GtkWidget* cBtn = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(cBtn), GTK_RELIEF_NONE);
@@ -434,7 +475,7 @@ void SidebarAnnotationsPage::rebuildColorFilterRow(const std::vector<uint32_t>& 
         if (this->activeColorRgb.has_value() && *this->activeColorRgb == rgb) {
             gtk_style_context_add_class(gtk_widget_get_style_context(cBtn), "active");
         }
-        gtk_container_add(GTK_CONTAINER(cBtn), makeColorDot(rgb, 16));
+        gtk_container_add(GTK_CONTAINER(cBtn), makeColorDot(rgb, dotPx));
         g_signal_connect_data(
                 cBtn, "clicked",
                 G_CALLBACK(+[](GtkButton*, gpointer p) {
@@ -821,14 +862,15 @@ void SidebarAnnotationsPage::rebuildList() {
                 ay = (m.quads.front().y1 + m.quads.front().y2) * 0.5;
             }
 
-            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+            const int stripW = StudioDpi::dp(4.0, this->rootBox);
+            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4.0, this->rootBox));
             gtk_style_context_add_class(gtk_widget_get_style_context(outerRow), "sidebar-annot-card");
+            gtk_box_pack_start(GTK_BOX(outerRow), makeColorAccentStrip(colRgb, stripW), FALSE, FALSE, 0);
 
-            GtkWidget* cardBody = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+            GtkWidget* cardBody = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(4.0, this->rootBox));
             gtk_widget_set_hexpand(cardBody, TRUE);
 
-            GtkWidget* hdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-            gtk_box_pack_start(GTK_BOX(hdrRow), makeColorDot(colRgb, 12), FALSE, FALSE, 0);
+            GtkWidget* hdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5.0, this->rootBox));
             std::string badgeTxt = "第 " + std::to_string(u.pageIdx + 1) + " 页 · " + kLbl;
             if (!m.author.empty()) {
                 badgeTxt += " · " + m.author;
@@ -903,14 +945,15 @@ void SidebarAnnotationsPage::rebuildList() {
             ++shownItems;
 
             const XojPdfRectangle pr{note.x, note.y, note.x + 22.0, note.y + 22.0};
-            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+            const int stripW = StudioDpi::dp(4.0, this->rootBox);
+            GtkWidget* outerRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4.0, this->rootBox));
             gtk_style_context_add_class(gtk_widget_get_style_context(outerRow), "sidebar-annot-card");
+            gtk_box_pack_start(GTK_BOX(outerRow), makeColorAccentStrip(colRgb, stripW), FALSE, FALSE, 0);
 
-            GtkWidget* cardBody = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+            GtkWidget* cardBody = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(4.0, this->rootBox));
             gtk_widget_set_hexpand(cardBody, TRUE);
 
-            GtkWidget* hdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-            gtk_box_pack_start(GTK_BOX(hdrRow), makeColorDot(colRgb, 12), FALSE, FALSE, 0);
+            GtkWidget* hdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5.0, this->rootBox));
             std::string badgeTxt = "第 " + std::to_string(u.pageIdx + 1) + " 页 · " + roleLbl;
             if (!note.author.empty()) {
                 badgeTxt += " · " + note.author;
@@ -1009,8 +1052,8 @@ void SidebarAnnotationsPage::rebuildList() {
     }
 
     std::string cntTxt = (shownItems == totalAllItems)
-                                 ? (std::to_string(totalAllItems) + " 条")
-                                 : (std::to_string(shownItems) + "/" + std::to_string(totalAllItems));
+                                 ? ("共 " + std::to_string(totalAllItems) + " 条")
+                                 : ("筛选 " + std::to_string(shownItems) + " / " + std::to_string(totalAllItems) + " 条");
     gtk_label_set_text(GTK_LABEL(this->countLabel), cntTxt.c_str());
     gtk_widget_show_all(this->listBox);
 }

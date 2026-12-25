@@ -289,6 +289,33 @@ SelectionGranularity detectGranularity(const std::string& cleanedText) {
     if (trimmed.find('\n') != std::string::npos) {
         return SelectionGranularity::SentenceOrParagraph;
     }
+    // Check CJK sentence markers & length (Chinese sentences have no spaces)
+    size_t cjkCount = 0;
+    for (size_t i = 0; i < trimmed.size();) {
+        const auto b = static_cast<unsigned char>(trimmed[i]);
+        if (b < 0x80) {
+            ++i;
+        } else if (i + 2 < trimmed.size()) {
+            const std::string_view sv(trimmed.data() + i, 3);
+            if (sv == "\xe3\x80\x82" || sv == "\xef\xbc\x8c" || sv == "\xef\xbc\x81" ||  // 。，！
+                sv == "\xef\xbc\x9f" || sv == "\xef\xbc\x9b" || sv == "\xef\xbc\x9a" ||  // ？；：
+                sv == "\xe3\x80\x81") {                                                  // 、
+                return SelectionGranularity::SentenceOrParagraph;
+            }
+            if (b >= 0xE3 && b <= 0xE9) {
+                ++cjkCount;
+            }
+            i += 3;
+        } else {
+            ++i;
+        }
+    }
+    if (cjkCount > 4) {
+        return SelectionGranularity::SentenceOrParagraph;
+    }
+    if (cjkCount > 0) {
+        return SelectionGranularity::WordOrTerm;
+    }
     // Check for sentence-ending punctuation inside or at end
     if (trimmed.size() > 38) {
         return SelectionGranularity::SentenceOrParagraph;
@@ -297,7 +324,7 @@ SelectionGranularity detectGranularity(const std::string& cleanedText) {
         trimmed.find(';') != std::string::npos) {
         return SelectionGranularity::SentenceOrParagraph;
     }
-    // Count whitespace-separated words after stripping outer punctuation
+    // Count whitespace-separated words
     size_t words = 0;
     bool inWord = false;
     for (char ch: trimmed) {
@@ -308,7 +335,7 @@ SelectionGranularity detectGranularity(const std::string& cleanedText) {
             ++words;
         }
     }
-    if (words == 1 || (words <= 3 && (trimmed.back() != '.' || trimmed.size() <= 24))) {
+    if (words == 1 || (words == 2 && trimmed.size() <= 22 && trimmed.back() != '.')) {
         return SelectionGranularity::WordOrTerm;
     }
     return SelectionGranularity::SentenceOrParagraph;

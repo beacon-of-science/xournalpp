@@ -19,7 +19,7 @@ namespace {
 constexpr int FADE_IN_MS = 140;
 constexpr int FADE_OUT_MS = 280;
 constexpr int PEN_DOWN_FADE_OUT_MS = 140;
-constexpr int HUD_BASE_MARGIN_BOTTOM = 24;
+constexpr int HUD_BASE_MARGIN_BOTTOM = 16;
 constexpr int HUD_SEARCH_GAP = 14;
 constexpr guint AUTO_HIDE_DELAY_MS = 2800;
 
@@ -118,11 +118,12 @@ GtkWidget* makeHudButton(MainWindow* win, HudGlyph glyph, const char* tooltip, b
     return btn;
 }
 
-GtkWidget* makeHudSeparator() {
+GtkWidget* makeHudSeparator(GtkWidget* refWin = nullptr) {
     GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
     gtk_style_context_add_class(gtk_widget_get_style_context(sep), "hud-sep");
-    gtk_widget_set_margin_top(sep, 6);
-    gtk_widget_set_margin_bottom(sep, 6);
+    const int m = StudioDpi::dp(6.0, refWin);
+    gtk_widget_set_margin_top(sep, m);
+    gtk_widget_set_margin_bottom(sep, m);
     return sep;
 }
 
@@ -143,13 +144,15 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     g_signal_connect(eventBox, "enter-notify-event", G_CALLBACK(onHoverEnter), this);
     g_signal_connect(eventBox, "leave-notify-event", G_CALLBACK(onHoverLeave), this);
 
-    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* refWin = mainWindow ? mainWindow->getWindow() : nullptr;
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6.0, refWin));
+    this->innerBox = box;
     gtk_style_context_add_class(gtk_widget_get_style_context(box), "floating-hud");
     gtk_container_add(GTK_CONTAINER(eventBox), box);
 
     // Page navigation cluster
-    GtkWidget* btnPrev = makeHudButton(mainWindow, HudGlyph::Prev, "上一页");
-    g_signal_connect(btnPrev, "clicked",
+    this->btnPrev = makeHudButton(mainWindow, HudGlyph::Prev, "上一页", nullptr, &this->prevArea);
+    g_signal_connect(this->btnPrev, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
                          self->control->getScrollHandler()->goToPreviousPage();
@@ -237,8 +240,8 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
-    GtkWidget* btnNext = makeHudButton(mainWindow, HudGlyph::Next, "下一页");
-    g_signal_connect(btnNext, "clicked",
+    this->btnNext = makeHudButton(mainWindow, HudGlyph::Next, "下一页", nullptr, &this->nextArea);
+    g_signal_connect(this->btnNext, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
                          self->control->getScrollHandler()->goToNextPage();
@@ -247,8 +250,8 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      this);
 
     // Zoom cluster
-    GtkWidget* btnZoomOut = makeHudButton(mainWindow, HudGlyph::ZoomOut, "缩小");
-    g_signal_connect(btnZoomOut, "clicked",
+    this->btnZoomOut = makeHudButton(mainWindow, HudGlyph::ZoomOut, "缩小", nullptr, &this->zoomOutArea);
+    g_signal_connect(this->btnZoomOut, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
                          self->control->getZoomControl()->zoomOneStep(ZOOM_OUT);
@@ -275,8 +278,8 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
-    GtkWidget* btnZoomIn = makeHudButton(mainWindow, HudGlyph::ZoomIn, "放大");
-    g_signal_connect(btnZoomIn, "clicked",
+    this->btnZoomIn = makeHudButton(mainWindow, HudGlyph::ZoomIn, "放大", nullptr, &this->zoomInArea);
+    g_signal_connect(this->btnZoomIn, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
                          self->control->getZoomControl()->zoomOneStep(ZOOM_IN);
@@ -304,7 +307,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                          self->notifyActivity();
                      }),
                      this);
-    this->jumpBackSep = makeHudSeparator();
+    this->jumpBackSep = makeHudSeparator(refWin);
     gtk_widget_set_no_show_all(this->jumpBackBtn, TRUE);
     gtk_widget_set_no_show_all(this->jumpBackSep, TRUE);
     gtk_widget_hide(this->jumpBackBtn);
@@ -312,7 +315,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
 
     // Prominent Drawboard-style quick zoom buttons: "自适应" & "100% 原大"
     this->fitWidthBtn = gtk_toggle_button_new_with_label("自适应");
-    gtk_button_set_relief(GTK_BUTTON(this->fitWidthBtn), GTK_RELIEF_NONE);
+    gtk_button_set_relief(GTK_BUTTON(this->fitWidthBtn), GTK_RELIEF_NORMAL);
     gtk_widget_set_can_focus(this->fitWidthBtn, FALSE);
     gtk_widget_set_tooltip_text(this->fitWidthBtn, "自适应页面宽度缩放（随窗口/侧栏自动适配最佳阅读宽度）");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->fitWidthBtn), "hud-fit-btn");
@@ -333,7 +336,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     g_signal_connect(this->fitWidthBtn, "toggled", G_CALLBACK(onFitToggled), this);
 
     this->zoom100Btn = gtk_toggle_button_new_with_label("100% 原大");
-    gtk_button_set_relief(GTK_BUTTON(this->zoom100Btn), GTK_RELIEF_NONE);
+    gtk_button_set_relief(GTK_BUTTON(this->zoom100Btn), GTK_RELIEF_NORMAL);
     gtk_widget_set_can_focus(this->zoom100Btn, FALSE);
     gtk_widget_set_tooltip_text(this->zoom100Btn, "按文章 100% 原大小缩放（严格跟随系统显示器 DPI）");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->zoom100Btn), "hud-fit-btn");
@@ -351,25 +354,26 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     };
     g_signal_connect(this->zoom100Btn, "toggled", G_CALLBACK(on100Toggled), this);
 
+    this->sepNavZoom = makeHudSeparator(refWin);
+    this->sepZoomFit = makeHudSeparator(refWin);
     gtk_box_pack_start(GTK_BOX(box), this->jumpBackBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), this->jumpBackSep, FALSE, FALSE, 2);
-    gtk_box_pack_start(GTK_BOX(box), btnPrev, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), this->btnPrev, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), this->pageStack, FALSE, FALSE, 2);
-    gtk_box_pack_start(GTK_BOX(box), btnNext, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 4);
-    gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), this->btnNext, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), this->sepNavZoom, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(box), this->btnZoomOut, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomMenu, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), btnZoomIn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 3);
+    gtk_box_pack_start(GTK_BOX(box), this->btnZoomIn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), this->sepZoomFit, FALSE, FALSE, 3);
     gtk_box_pack_start(GTK_BOX(box), this->fitWidthBtn, FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), this->zoom100Btn, FALSE, FALSE, 2);
 
     this->container = eventBox;
     gtk_widget_set_halign(this->container, GTK_ALIGN_END);
     gtk_widget_set_valign(this->container, GTK_ALIGN_END);
-    GtkWidget* refWin = mainWindow ? mainWindow->getWindow() : nullptr;
     gtk_widget_set_margin_end(this->container, StudioDpi::dp(16.0, refWin));
-    gtk_widget_set_margin_bottom(this->container, StudioDpi::dp(16.0, refWin));
+    gtk_widget_set_margin_bottom(this->container, StudioDpi::dp(HUD_BASE_MARGIN_BOTTOM, refWin));
     gtk_widget_set_opacity(this->container, this->currOpacity);
 
     gtk_overlay_add_overlay(this->overlay, this->container);
@@ -406,7 +410,8 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
                      }),
                      this);
 
-    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(10.0, refWin));
     gtk_container_add(GTK_CONTAINER(this->zoomPopover), root);
 
     // Quick zoom presets for current view
@@ -416,8 +421,8 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
     gtk_box_pack_start(GTK_BOX(root), quickTitle, FALSE, FALSE, 0);
 
     GtkWidget* quickGrid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(quickGrid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(quickGrid), 8);
+    gtk_grid_set_row_spacing(GTK_GRID(quickGrid), StudioDpi::dp(8.0, refWin));
+    gtk_grid_set_column_spacing(GTK_GRID(quickGrid), StudioDpi::dp(8.0, refWin));
     gtk_grid_set_column_homogeneous(GTK_GRID(quickGrid), TRUE);
 
     auto attachQuick = [&](GtkWidget* b, int col, int row) { gtk_grid_attach(GTK_GRID(quickGrid), b, col, row, 1, 1); };
@@ -507,8 +512,8 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
     gtk_box_pack_start(GTK_BOX(root), defTitle, FALSE, FALSE, 0);
 
     GtkWidget* modeGrid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(modeGrid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(modeGrid), 8);
+    gtk_grid_set_row_spacing(GTK_GRID(modeGrid), StudioDpi::dp(8.0, refWin));
+    gtk_grid_set_column_spacing(GTK_GRID(modeGrid), StudioDpi::dp(8.0, refWin));
     gtk_grid_set_column_homogeneous(GTK_GRID(modeGrid), TRUE);
 
     const char* modeLabels[4] = {"舒适页宽 (推荐)", "撑满页宽", "适应整页", "自定义比例"};
@@ -534,7 +539,7 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
     gtk_box_pack_start(GTK_BOX(root), modeGrid, FALSE, FALSE, 0);
 
     // Custom percentage stepper row
-    GtkWidget* customRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* customRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6.0, refWin));
     GtkWidget* btnMinus = makeChipButton("−");
     GtkWidget* btnPlus = makeChipButton("+");
     this->customPctLabel = gtk_label_new("115%");
@@ -590,7 +595,7 @@ void FloatingHud::buildZoomPopover(GtkWidget* relativeBtn) {
     gtk_style_context_add_class(gtk_widget_get_style_context(layoutTitle), "hud-popover-title");
     gtk_box_pack_start(GTK_BOX(root), layoutTitle, FALSE, FALSE, 0);
 
-    GtkWidget* layoutRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget* layoutRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(8.0, refWin));
     gtk_box_set_homogeneous(GTK_BOX(layoutRow), TRUE);
     this->layoutSingleBtn = makeChipButton("单页连续");
     this->layoutPairedBtn = makeChipButton("双页书籍并排");
@@ -697,15 +702,55 @@ void FloatingHud::updateBottomMargin() {
     if (!this->container) {
         return;
     }
-    int bottomMargin = HUD_BASE_MARGIN_BOTTOM;
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    int bottomMargin = StudioDpi::dp(HUD_BASE_MARGIN_BOTTOM, refWin);
     if (this->searchBarVisible) {
-        const int barH = this->searchBarHeight > 20 ? this->searchBarHeight : 58;
-        bottomMargin = HUD_BASE_MARGIN_BOTTOM + barH + HUD_SEARCH_GAP;
+        const int barH = this->searchBarHeight > 20 ? this->searchBarHeight : StudioDpi::dp(58.0, refWin);
+        bottomMargin = StudioDpi::dp(HUD_BASE_MARGIN_BOTTOM, refWin) + barH + StudioDpi::dp(HUD_SEARCH_GAP, refWin);
     }
     gtk_widget_set_margin_bottom(this->container, bottomMargin);
     if (this->overlay) {
         gtk_widget_queue_resize(GTK_WIDGET(this->overlay));
     }
+}
+
+void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
+    if (viewportWidth > 80) {
+        this->lastViewportWidth = viewportWidth;
+    } else if (this->lastViewportWidth > 80) {
+        viewportWidth = this->lastViewportWidth;
+    }
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    const int glyphSz = StudioDpi::dp(18.0, refWin);
+    for (GtkWidget* a: {this->prevArea, this->nextArea, this->zoomOutArea, this->zoomInArea, this->modeIconArea}) {
+        if (a) {
+            gtk_widget_set_size_request(a, glyphSz, glyphSz);
+            gtk_widget_queue_draw(a);
+        }
+    }
+    if (this->innerBox) {
+        gtk_box_set_spacing(GTK_BOX(this->innerBox), StudioDpi::dp(6.0, refWin));
+    }
+    if (this->container) {
+        gtk_widget_set_margin_end(this->container, StudioDpi::dp(16.0, refWin));
+    }
+    const int sepMargin = StudioDpi::dp(6.0, refWin);
+    for (GtkWidget* sep: {this->jumpBackSep, this->sepNavZoom, this->sepZoomFit}) {
+        if (sep) {
+            gtk_widget_set_margin_top(sep, sepMargin);
+            gtk_widget_set_margin_bottom(sep, sepMargin);
+        }
+    }
+    if (viewportWidth > 80) {
+        const bool show100 = (viewportWidth >= StudioDpi::dp(540.0, refWin));
+        const bool showFitAndStep = (viewportWidth >= StudioDpi::dp(420.0, refWin));
+        if (this->zoom100Btn) gtk_widget_set_visible(this->zoom100Btn, show100);
+        if (this->fitWidthBtn) gtk_widget_set_visible(this->fitWidthBtn, showFitAndStep);
+        if (this->sepZoomFit) gtk_widget_set_visible(this->sepZoomFit, showFitAndStep);
+        if (this->btnZoomOut) gtk_widget_set_visible(this->btnZoomOut, showFitAndStep);
+        if (this->btnZoomIn) gtk_widget_set_visible(this->btnZoomIn, showFitAndStep);
+    }
+    updateBottomMargin();
 }
 
 void FloatingHud::setSearchBarVisible(bool visible, int barHeight) {
@@ -976,8 +1021,8 @@ gboolean FloatingHud::onAutoHideTimeout(gpointer userData) {
     auto* self = static_cast<FloatingHud*>(userData);
     self->hideTimerId = 0;
     if (!self->pointerInside && !self->popoverOpen && !self->suppressed) {
-        // Stay persistently visible at crisp 92% opacity so "自适应" and "100% 原大" stay clear and one click away
-        self->fadeTo(0.92, FADE_OUT_MS);
+        // Stay persistently visible at crisp 100% opacity so underlying page text never bleeds through
+        self->fadeTo(1.0, FADE_OUT_MS);
     }
     return G_SOURCE_REMOVE;
 }

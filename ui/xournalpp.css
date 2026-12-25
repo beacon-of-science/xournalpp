@@ -1238,7 +1238,7 @@ window.darkMode #searchTextField {
     color: @studio_text_dark;
 }
 
-togglebutton.floating-search-case-btn {
+button.floating-search-case-btn {
     min-width: 38px;
     min-height: 36px;
     padding: 2px 8px;
@@ -1252,17 +1252,17 @@ togglebutton.floating-search-case-btn {
     box-shadow: none;
 }
 
-togglebutton.floating-search-case-btn:checked {
+button.floating-search-case-btn:checked {
     color: #295FCF;
     background-color: #E7EFFF;
     border-color: rgba(41, 95, 207, 0.35);
 }
 
-window.darkMode togglebutton.floating-search-case-btn {
+window.darkMode button.floating-search-case-btn {
     color: #94A3B8;
 }
 
-window.darkMode togglebutton.floating-search-case-btn:checked {
+window.darkMode button.floating-search-case-btn:checked {
     color: #9EC0FF;
     background-color: rgba(41, 95, 207, 0.28);
     border-color: rgba(130, 173, 255, 0.35);
@@ -2141,19 +2141,19 @@ window.modern-studio-dialog viewport {
 }
 
 /* Paper template popover cards */
-popover grid togglebutton {
+popover grid button.toggle {
     border-radius: 10px;
     border: 2px solid transparent;
     background-color: transparent;
     padding: 3px;
 }
 
-popover grid togglebutton:checked {
+popover grid button.toggle:checked {
     background-color: @studio_accent_soft;
     border-color: @studio_accent;
 }
 
-window.darkMode popover grid togglebutton:checked {
+window.darkMode popover grid button.toggle:checked {
     background-color: rgba(122, 167, 255, 0.22);
     border-color: @studio_accent_dark;
 }
@@ -2491,7 +2491,7 @@ window.darkMode button.pdf-sel-action-btn:hover {
 }
 
 .translate-popover-card {
-    background-color: rgba(255, 255, 255, 0.99);
+    background-color: #FFFFFF;
     border: 1px solid #DFE4EB;
     border-radius: 16px;
     padding: 14px 16px 12px 16px;
@@ -2499,7 +2499,7 @@ window.darkMode button.pdf-sel-action-btn:hover {
 }
 
 window.darkMode .translate-popover-card {
-    background-color: rgba(30, 36, 46, 0.98);
+    background-color: #1E242E;
     border-color: rgba(255, 255, 255, 0.12);
     box-shadow: 0 16px 44px rgba(0, 0, 0, 0.48);
 }
@@ -2732,14 +2732,14 @@ button.translate-close-btn {
 
 .sidebar-annot-card {
     background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
+    border: 1px solid #D8E1EE;
     border-radius: 12px;
-    padding: 12px 14px;
+    padding: 13px 14px;
 }
 
 window.darkMode .sidebar-annot-card {
     background-color: #262C38;
-    border-color: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.10);
 }
 
 button.sidebar-annot-jump {
@@ -2751,7 +2751,7 @@ button.sidebar-annot-jump {
 }
 
 label.sidebar-annot-badge {
-    font-size: 14.5px;
+    font-size: 16px;
     font-weight: 700;
     color: #295FCF;
 }
@@ -2761,7 +2761,7 @@ window.darkMode label.sidebar-annot-badge {
 }
 
 label.sidebar-annot-badge-trans {
-    font-size: 14.5px;
+    font-size: 16px;
     font-weight: 700;
     color: #B45309;
 }
@@ -2770,90 +2770,140 @@ window.darkMode label.sidebar-annot-badge-trans {
     color: #FBBF24;
 }
 
-button.sidebar-annot-export {
-    padding: 4px 11px;
-    min-height: 32px;
+entry.sidebar-annot-search {
+    min-height: 40px;
+    padding: 4px 10px;
+    border-radius: 10px;
+    font-size: 16.5px;
+    background-color: #FFFFFF;
+    background-image: none;
+    border: 1px solid #CBD5E1;
+    color: #1E293B;
+    box-shadow: none;
+}
+
+entry.sidebar-annot-search:focus {
+    border-color: #295FCF;
+    box-shadow: 0 0 0 2px rgba(41, 95, 207, 0.16);
+}
+
+window.darkMode entry.sidebar-annot-search {
+    background-color: #262C38;
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #E2E8F0;
+}
+
+#sidebar button.sidebar-annot-export {
+    padding: 4px 12px;
+    min-height: 34px;
     border-radius: 9px;
-    font-size: 14.5px;
+    font-size: 15px;
     font-weight: 600;
     color: #295FCF;
     background-image: none;
     background-color: #E7EFFF;
-    border: 1px solid rgba(41, 95, 207, 0.22);
+    border: 1px solid rgba(41, 95, 207, 0.25);
     box-shadow: none;
 }
 
-button.sidebar-annot-export:hover {
+#sidebar button.sidebar-annot-export:hover {
     background-color: #D6E6FF;
 }
 
-window.darkMode button.sidebar-annot-export {
+window.darkMode #sidebar button.sidebar-annot-export {
     color: #A8C7FF;
     background-color: rgba(41, 95, 207, 0.24);
     border-color: rgba(130, 173, 255, 0.30);
 }
 
-button.sidebar-annot-chip {
-    padding: 4px 11px;
-    min-height: 32px;
+#sidebar button.sidebar-annot-chip,
+#sidebar button.flat.sidebar-annot-chip {
+    padding: 5px 8px;
+    min-height: 38px;
+    border-radius: 10px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #334155;
+    background-image: none;
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    box-shadow: none;
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+#sidebar button.sidebar-annot-chip:hover,
+#sidebar button.flat.sidebar-annot-chip:hover {
+    background-color: #F1F5FB;
+    border-color: #94A3B8;
+}
+
+#sidebar button.sidebar-annot-chip.active,
+#sidebar button.flat.sidebar-annot-chip.active,
+#sidebar button.sidebar-annot-chip.active:hover,
+#sidebar button.flat.sidebar-annot-chip.active:hover {
+    color: #FFFFFF;
+    background-color: #295FCF;
+    border-color: #295FCF;
+}
+
+window.darkMode #sidebar button.sidebar-annot-chip,
+window.darkMode #sidebar button.flat.sidebar-annot-chip {
+    color: #E2E8F0;
+    background-color: #262C38;
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+window.darkMode #sidebar button.sidebar-annot-chip:hover,
+window.darkMode #sidebar button.flat.sidebar-annot-chip:hover {
+    background-color: #323A4A;
+}
+
+window.darkMode #sidebar button.sidebar-annot-chip.active,
+window.darkMode #sidebar button.flat.sidebar-annot-chip.active {
+    color: #FFFFFF;
+    background-color: #3B76F6;
+    border-color: #3B76F6;
+}
+
+#sidebar button.sidebar-annot-color-all,
+#sidebar button.flat.sidebar-annot-color-all {
+    padding: 3px 10px;
+    min-height: 30px;
     border-radius: 999px;
     font-size: 14.5px;
     font-weight: 600;
-    color: #475569;
+    color: #334155;
     background-image: none;
-    background-color: #EEF2F7;
-    border: 1px solid transparent;
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
     box-shadow: none;
 }
 
-button.sidebar-annot-chip:hover {
-    background-color: #E2E8F0;
-}
-
-button.sidebar-annot-chip.active {
+#sidebar button.sidebar-annot-color-all.active,
+#sidebar button.flat.sidebar-annot-color-all.active {
     color: #295FCF;
     background-color: #E7EFFF;
-    border-color: rgba(41, 95, 207, 0.35);
+    border-color: rgba(41, 95, 207, 0.40);
 }
 
-window.darkMode button.sidebar-annot-chip {
+window.darkMode #sidebar button.sidebar-annot-color-all,
+window.darkMode #sidebar button.flat.sidebar-annot-color-all {
     color: #CBD5E1;
-    background-color: #2A3140;
+    background-color: #262C38;
+    border-color: rgba(255, 255, 255, 0.12);
 }
 
-window.darkMode button.sidebar-annot-chip.active {
+window.darkMode #sidebar button.sidebar-annot-color-all.active,
+window.darkMode #sidebar button.flat.sidebar-annot-color-all.active {
     color: #A8C7FF;
     background-color: rgba(41, 95, 207, 0.28);
-    border-color: rgba(130, 173, 255, 0.38);
+    border-color: rgba(130, 173, 255, 0.40);
 }
 
-button.sidebar-annot-color-all {
-    padding: 2px 7px;
-    min-height: 24px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    color: #475569;
-    background-image: none;
-    background-color: #EEF2F7;
-    border: 1px solid transparent;
-    box-shadow: none;
-}
-
-button.sidebar-annot-color-all.active {
-    color: #295FCF;
-    background-color: #E7EFFF;
-    border-color: rgba(41, 95, 207, 0.35);
-}
-
-window.darkMode button.sidebar-annot-color-all {
-    color: #CBD5E1;
-    background-color: #2A3140;
-}
-
-button.sidebar-annot-color-dot {
-    padding: 2px;
-    min-width: 24px;
-    min-height: 24px;
+#sidebar button.sidebar-annot-color-dot {
+    padding: 3px;
+    min-width: 30px;
+    min-height: 30px;
     border-radius: 999px;
     background-image: none;
     background-color: transparent;
@@ -2861,19 +2911,19 @@ button.sidebar-annot-color-dot {
     box-shadow: none;
 }
 
-button.sidebar-annot-color-dot.active {
+#sidebar button.sidebar-annot-color-dot.active {
     border-color: #295FCF;
     background-color: #E7EFFF;
 }
 
 label.sidebar-annot-quote {
-    font-size: 14.5px;
+    font-size: 15.5px;
     color: #64748B;
     font-style: italic;
 }
 
 label.sidebar-annot-body {
-    font-size: 16px;
+    font-size: 17px;
     color: #1E293B;
 }
 
@@ -2883,10 +2933,10 @@ window.darkMode label.sidebar-annot-body {
 
 button.sidebar-annot-del {
     padding: 0 5px;
-    min-width: 30px;
-    min-height: 30px;
-    font-size: 18px;
-    border-radius: 7px;
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 19px;
+    border-radius: 9px;
     color: #94A3B8;
     background-image: none;
     background-color: transparent;
@@ -2899,27 +2949,28 @@ button.sidebar-annot-del:hover {
     background-color: rgba(214, 73, 66, 0.10);
 }
 
-button.sidebar-annot-summary {
-    background-color: #F4F7FC;
+#sidebar button.sidebar-annot-summary {
+    background-color: #FFFFFF;
     background-image: none;
-    border: 1px solid #E2E8F0;
+    border: 1px solid #D8E1EE;
     border-radius: 10px;
-    padding: 10px 12px;
-    font-size: 16px;
+    padding: 11px 14px;
+    font-size: 16.5px;
     font-weight: 600;
     color: #334155;
     box-shadow: none;
 }
 
-window.darkMode button.sidebar-annot-summary {
+window.darkMode #sidebar button.sidebar-annot-summary {
     background-color: #262D3B;
-    border-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.10);
     color: #CBD5E1;
 }
 
 label.sidebar-annot-count,
 label.sidebar-annot-empty {
-    font-size: 15px;
+    font-size: 15.5px;
+    font-weight: 600;
     color: #64748B;
 }
 
@@ -3081,35 +3132,46 @@ window.darkMode button.hud-jump-back-btn {
     border-color: rgba(130, 173, 255, 0.35);
 }
 
-togglebutton.hud-fit-btn {
+button.hud-fit-btn,
+button.flat.hud-fit-btn {
     padding: 4px 12px;
     min-height: 38px;
     border-radius: 10px;
-    font-size: 15.5px;
+    font-size: 16px;
     font-weight: 600;
     color: #41536A;
     background-image: none;
-    background-color: rgba(36, 52, 74, 0.05);
-    border: 1px solid rgba(36, 52, 74, 0.08);
+    background-color: rgba(36, 52, 74, 0.06);
+    border: 1px solid rgba(36, 52, 74, 0.10);
     box-shadow: none;
 }
 
-togglebutton.hud-fit-btn:hover {
+button.hud-fit-btn label,
+button.flat.hud-fit-btn label {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+button.hud-fit-btn:hover,
+button.flat.hud-fit-btn:hover {
     background-color: rgba(41, 95, 207, 0.10);
     color: #1956C3;
 }
 
-togglebutton.hud-fit-btn:checked {
+button.hud-fit-btn:checked,
+button.flat.hud-fit-btn:checked {
     color: #1956C3;
     background-color: #E7EFFF;
     border-color: rgba(41, 95, 207, 0.35);
 }
 
-window.darkMode togglebutton.hud-fit-btn {
+window.darkMode button.hud-fit-btn,
+window.darkMode button.flat.hud-fit-btn {
     color: #CBD5E1;
 }
 
-window.darkMode togglebutton.hud-fit-btn:checked {
+window.darkMode button.hud-fit-btn:checked,
+window.darkMode button.flat.hud-fit-btn:checked {
     color: #A8C7FF;
     background-color: rgba(41, 95, 207, 0.30);
     border-color: rgba(130, 173, 255, 0.42);
@@ -3133,34 +3195,40 @@ window.darkMode button.pdf-sel-translate-btn.pdf-sel-translate-secondary {
     border-color: rgba(255, 255, 255, 0.14);
 }
 
-button.sidebar-annot-menu-btn {
-    min-width: 30px;
-    min-height: 30px;
-    padding: 0 6px;
-    border-radius: 8px;
-    font-size: 17px;
+#sidebar button.sidebar-annot-menu-btn,
+#sidebar button.flat.sidebar-annot-menu-btn {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+    border-radius: 10px;
+    font-size: 20px;
     font-weight: 700;
-    color: #475569;
+    color: #334155;
     background-image: none;
-    background-color: transparent;
-    border: none;
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
     box-shadow: none;
 }
 
-button.sidebar-annot-menu-btn:hover {
-    background-color: rgba(36, 52, 74, 0.08);
+#sidebar button.sidebar-annot-menu-btn:hover,
+#sidebar button.flat.sidebar-annot-menu-btn:hover {
+    background-color: #F1F5FB;
+    border-color: #94A3B8;
 }
 
-window.darkMode button.sidebar-annot-menu-btn {
-    color: #CBD5E1;
+window.darkMode #sidebar button.sidebar-annot-menu-btn,
+window.darkMode #sidebar button.flat.sidebar-annot-menu-btn {
+    color: #E2E8F0;
+    background-color: #262C38;
+    border-color: rgba(255, 255, 255, 0.14);
 }
 
 .sidebar-annot-undo-bar {
     background-color: #F4F7FC;
     border: 1px solid rgba(41, 95, 207, 0.25);
-    border-radius: 9px;
-    padding: 5px 10px;
-    font-size: 13px;
+    border-radius: 10px;
+    padding: 7px 12px;
+    font-size: 15px;
     color: #24344A;
 }
 

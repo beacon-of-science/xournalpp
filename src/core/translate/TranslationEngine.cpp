@@ -29,9 +29,9 @@ namespace AcademicTranslate {
 namespace {
 
 const std::vector<ProviderPreset> kPresets = {
-        {"smart_free", "Edge + 本地词库", "", "", "", true, false, false},
+        {"smart_free", "在线翻译 + 本地词库", "", "", "", true, false, false},
         {"edge_free", "Edge 在线翻译", "", "", "", true, false, false},
-        {"offline_local", "仅本地（小模型/词库）", "", "", "", true, false, false},
+        {"offline_local", "仅本地（词块直译/词库）", "", "", "", true, false, false},
         {"deepseek", "DeepSeek 学术", "https://api.deepseek.com/chat/completions", "deepseek-chat", "", false, false,
          true},
         {"qwen", "通义千问 (百炼)", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus",
@@ -509,6 +509,10 @@ bool crackUrl(const std::string& urlUtf8, ParsedUrl& out) {
     return true;
 }
 
+constexpr const wchar_t* kModernBrowserUa =
+        L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        L"Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+
 bool runWinHttpPost(const std::string& url,
                     const std::vector<std::wstring>& headers,
                     const std::string& body,
@@ -516,7 +520,9 @@ bool runWinHttpPost(const std::string& url,
                     std::function<void(HINTERNET)> setActiveHandle,
                     std::function<bool()> isCancelled,
                     DWORD& outStatusCode,
-                    std::string& outErrMsg) {
+                    std::string& outErrMsg,
+                    int timeoutMs = 0,
+                    const wchar_t* customUa = nullptr) {
     outStatusCode = 0;
     ParsedUrl pu;
     if (!crackUrl(url, pu)) {
@@ -525,13 +531,17 @@ bool runWinHttpPost(const std::string& url,
     }
 
     const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET hSession = WinHttpOpen(L"XournalppStudio/1.3.8", accessType, WINHTTP_NO_PROXY_NAME,
-                                     WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSession = WinHttpOpen(customUa ? customUa : L"XournalppStudio/1.3.8", accessType,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
         outErrMsg = "无法初始化 WinHTTP 会话。";
         return false;
     }
-    WinHttpSetTimeouts(hSession, 10000, 15000, 20000, 60000);
+    if (timeoutMs > 0) {
+        WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs * 2);
+    } else {
+        WinHttpSetTimeouts(hSession, 10000, 15000, 20000, 60000);
+    }
 
     HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
     if (!hConnect) {
@@ -627,8 +637,7 @@ bool runWinHttpGet(const std::string& url,
         return false;
     }
     const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET hSession = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/131.0", accessType,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSession = WinHttpOpen(kModernBrowserUa, accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
         outErrMsg = "无法初始化 WinHTTP 会话。";
         return false;
@@ -695,6 +704,27 @@ bool runWinHttpGet(const std::string& url,
     return outStatusCode >= 200 && outStatusCode < 300 && !isCancelled();
 }
 
+std::string detectAutoTargetLang(const std::string& utf8) {
+    size_t cjkCount = 0;
+    size_t latinCount = 0;
+    const char* p = utf8.c_str();
+    const char* end = p + utf8.size();
+    while (p < end) {
+        const gunichar ch = g_utf8_get_char(p);
+        if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF)) {
+            ++cjkCount;
+        } else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            ++latinCount;
+        }
+        const char* next = g_utf8_next_char(p);
+        if (!next || next <= p) {
+            break;
+        }
+        p = next;
+    }
+    return (cjkCount >= 2 && cjkCount * 2 >= latinCount) ? "en" : "zh-CN";
+}
+
 /// Fetches & caches Microsoft Edge anonymous translation JWT token (valid ~10 min; cached for 7 min).
 bool getEdgeFreeToken(std::string& outToken,
                       std::function<void(HINTERNET)> setActiveHandle,
@@ -716,7 +746,7 @@ bool getEdgeFreeToken(std::string& outToken,
     DWORD status = 0;
     std::string err;
     std::vector<std::wstring> hdrs = {L"Accept: text/plain, */*"};
-    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 3500, body, setActiveHandle, isCancelled,
+    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 1800, body, setActiveHandle, isCancelled,
                        status, err)) {
         return false;
     }
@@ -738,8 +768,31 @@ bool getEdgeFreeToken(std::string& outToken,
     return true;
 }
 
+bool isUntranslatedEcho(const std::string& src, const std::string& dst) {
+    auto norm = [](const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (unsigned char c: s) {
+            if (std::isspace(c)) continue;
+            out.push_back(static_cast<char>(std::tolower(c)));
+        }
+        return out;
+    };
+    const std::string ns = norm(src);
+    if (ns.empty()) return false;
+    bool hasLetterOrCjk = false;
+    for (unsigned char c: ns) {
+        if ((c >= 'a' && c <= 'z') || c >= 0x80) {
+            hasLetterOrCjk = true;
+            break;
+        }
+    }
+    return hasLetterOrCjk && (ns == norm(dst));
+}
+
 bool translateViaEdgeFree(const std::string& text,
-                          std::string& outZh,
+                          const std::string& targetLang,
+                          std::string& outTranslated,
                           std::function<void(HINTERNET)> setActiveHandle,
                           std::function<bool()> isCancelled) {
     std::string tok;
@@ -754,14 +807,15 @@ bool translateViaEdgeFree(const std::string& text,
     std::string resp;
     DWORD status = 0;
     std::string err;
+    const std::string edgeTo = (targetLang == "en") ? "en" : "zh-Hans";
     const std::string url =
-            "https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&to=zh-Hans";
+            "https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&to=" + edgeTo;
     if (!runWinHttpPost(url, hdrs, body,
                         [&](const char* d, size_t n) {
                             resp.append(d, n);
                             return true;
                         },
-                        setActiveHandle, isCancelled, status, err) ||
+                        setActiveHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
         status < 200 || status >= 300) {
         return false;
     }
@@ -769,23 +823,12 @@ bool translateViaEdgeFree(const std::string& text,
     if (tpos == std::string::npos) {
         return false;
     }
-    return findJsonStringField(resp, "text", outZh, tpos) && !outZh.empty();
+    return findJsonStringField(resp, "text", outTranslated, tpos) && !outTranslated.empty();
 }
 
-bool translateViaGoogleGtx(const std::string& text,
-                           std::string& outZh,
-                           std::function<void(HINTERNET)> setActiveHandle,
-                           std::function<bool()> isCancelled) {
-    const std::string url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=" +
-                            urlEncode(text);
-    std::string resp;
-    DWORD status = 0;
-    std::string err;
-    if (!runWinHttpGet(url, {}, 3500, resp, setActiveHandle, isCancelled, status, err)) {
-        return false;
-    }
+bool parseGoogleGtxResponse(const std::string& resp, std::string& outTranslated) {
     // Parse leading nested array: [[["译文1","orig1",...],["译文2","orig2",...]],...]
-    outZh.clear();
+    outTranslated.clear();
     if (resp.size() < 4 || resp[0] != '[' || resp[1] != '[') {
         return false;
     }
@@ -798,7 +841,7 @@ bool translateViaGoogleGtx(const std::string& text,
         while (p < resp.size() && std::isspace(static_cast<unsigned char>(resp[p]))) ++p;
         std::string seg;
         if (!parseJsonStringAt(resp, p, seg)) break;
-        outZh += seg;
+        outTranslated += seg;
         int depth = 1;
         while (p < resp.size() && depth > 0) {
             if (resp[p] == '"') {
@@ -811,7 +854,64 @@ bool translateViaGoogleGtx(const std::string& text,
             ++p;
         }
     }
-    return !outZh.empty();
+    return !outTranslated.empty();
+}
+
+bool translateViaGoogleGtxOnce(const std::string& text,
+                               const std::string& sourceLang,
+                               const std::string& targetLang,
+                               std::string& outTranslated,
+                               std::function<void(HINTERNET)> setActiveHandle,
+                               std::function<bool()> isCancelled) {
+    const std::string sl = sourceLang.empty() ? "auto" : sourceLang;
+    const std::string tl = targetLang.empty() ? "zh-CN" : targetLang;
+    std::string resp;
+    DWORD status = 0;
+    std::string err;
+    if (text.size() > 400) {
+        const std::string url =
+                "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + urlEncode(sl) +
+                "&tl=" + urlEncode(tl) + "&dt=t";
+        const std::string body = "q=" + urlEncode(text);
+        const std::vector<std::wstring> hdrs = {
+                L"Content-Type: application/x-www-form-urlencoded; charset=UTF-8"};
+        if (!runWinHttpPost(url, hdrs, body,
+                            [&](const char* d, size_t n) {
+                                resp.append(d, n);
+                                return true;
+                            },
+                            setActiveHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
+            status < 200 || status >= 300) {
+            return false;
+        }
+    } else {
+        const std::string url =
+                "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + urlEncode(sl) +
+                "&tl=" + urlEncode(tl) + "&dt=t&q=" + urlEncode(text);
+        if (!runWinHttpGet(url, {}, 3800, resp, setActiveHandle, isCancelled, status, err)) {
+            return false;
+        }
+    }
+    return parseGoogleGtxResponse(resp, outTranslated);
+}
+
+bool translateViaGoogleGtx(const std::string& text,
+                           const std::string& targetLang,
+                           std::string& outTranslated,
+                           std::function<void(HINTERNET)> setActiveHandle,
+                           std::function<bool()> isCancelled) {
+    if (translateViaGoogleGtxOnce(text, "auto", targetLang, outTranslated, setActiveHandle, isCancelled) &&
+        !isUntranslatedEcho(text, outTranslated)) {
+        return true;
+    }
+    if (isCancelled()) return false;
+    const std::string explicitSl = (targetLang == "en") ? "zh-CN" : "en";
+    if (translateViaGoogleGtxOnce(text, explicitSl, targetLang, outTranslated, setActiveHandle, isCancelled) &&
+        !isUntranslatedEcho(text, outTranslated)) {
+        return true;
+    }
+    outTranslated.clear();
+    return false;
 }
 
 bool translateViaYoudaoPublic(const std::string& text,
@@ -844,15 +944,66 @@ bool lookupYoudaoPublicDict(const std::string& word,
                             std::string& outExplain,
                             std::function<void(HINTERNET)> setActiveHandle,
                             std::function<bool()> isCancelled) {
-    const std::string url = "https://dict.youdao.com/suggest?num=3&ver=3.0&doctype=json&cache=false&le=en&q=" +
+    auto normLow = [](const std::string& s) {
+        std::string clean = LocalAcademicStore::stripOuterPunct(s);
+        std::transform(clean.begin(), clean.end(), clean.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return clean;
+    };
+    const std::string qLow = normLow(word);
+    if (qLow.empty()) return false;
+
+    // Build acceptable stems to avoid accepting unrelated prefix-suggest completions
+    std::vector<std::string> acceptable = {qLow};
+    if (qLow.size() > 4 && qLow.ends_with("ies")) acceptable.push_back(qLow.substr(0, qLow.size() - 3) + "y");
+    if (qLow.size() > 3 && qLow.ends_with("es")) acceptable.push_back(qLow.substr(0, qLow.size() - 2));
+    if (qLow.size() > 2 && qLow.ends_with("s") && !qLow.ends_with("ss")) {
+        acceptable.push_back(qLow.substr(0, qLow.size() - 1));
+    }
+    if (qLow.size() > 4 && qLow.ends_with("ed")) {
+        acceptable.push_back(qLow.substr(0, qLow.size() - 2));
+        acceptable.push_back(qLow.substr(0, qLow.size() - 1));
+    }
+    if (qLow.size() > 5 && qLow.ends_with("ing")) {
+        acceptable.push_back(qLow.substr(0, qLow.size() - 3));
+        acceptable.push_back(qLow.substr(0, qLow.size() - 3) + "e");
+    }
+
+    const std::string url = "https://dict.youdao.com/suggest?num=5&ver=3.0&doctype=json&cache=false&le=en&q=" +
                             urlEncode(word);
     std::string resp;
     DWORD status = 0;
     std::string err;
-    if (!runWinHttpGet(url, {}, 1800, resp, setActiveHandle, isCancelled, status, err)) {
+    if (!runWinHttpGet(url, {}, 2200, resp, setActiveHandle, isCancelled, status, err)) {
         return false;
     }
-    return findJsonStringField(resp, "explain", outExplain) && !outExplain.empty();
+
+    const size_t arrStart = resp.find("\"entries\"");
+    if (arrStart == std::string::npos) return false;
+    size_t pos = resp.find('[', arrStart);
+    if (pos == std::string::npos) return false;
+    const size_t arrEnd = resp.find(']', pos);
+    if (arrEnd == std::string::npos) return false;
+
+    while (pos < arrEnd) {
+        const size_t objStart = resp.find('{', pos);
+        if (objStart == std::string::npos || objStart >= arrEnd) break;
+        const size_t objEnd = resp.find('}', objStart);
+        if (objEnd == std::string::npos || objEnd > arrEnd) break;
+        const std::string obj = resp.substr(objStart, objEnd - objStart + 1);
+        std::string entryStr;
+        std::string explainStr;
+        if (findJsonStringField(obj, "entry", entryStr) && findJsonStringField(obj, "explain", explainStr) &&
+            !explainStr.empty()) {
+            const std::string eLow = normLow(entryStr);
+            if (std::find(acceptable.begin(), acceptable.end(), eLow) != acceptable.end()) {
+                outExplain = explainStr;
+                return true;
+            }
+        }
+        pos = objEnd + 1;
+    }
+    return false;
 }
 
 #endif
@@ -1043,8 +1194,9 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         const std::string domainId =
                 req.config.domainGlossary.empty() ? "all_science" : req.config.domainGlossary;
         const std::string sessSig = buildSessionGlossarySig(req.context.glossary);
+        const std::string effectiveTarget = detectAutoTargetLang(req.text);
         const std::string cacheKey = LocalAcademicStore::makeCacheKey(
-                req.text, req.config.targetLang, provider, domainId, req.config.includePaperContext, sessSig);
+                req.text, effectiveTarget, provider, domainId, req.config.includePaperContext, sessSig);
 
         // 0. SQLite local cache lookup (instantaneous, zero network / zero compute)
         if (!isVisionReq && req.config.enableLocalCache && !req.bypassCache) {
@@ -1065,9 +1217,14 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
 
             // Single word / short term fast funnel:
-            // User glossary -> Domain termbase -> Local general dict -> (only on miss or explicit request) Online dict
             const bool isWordOrShortTerm = (req.granularity == SelectionGranularity::WordOrTerm);
-            if (isWordOrShortTerm) {
+            if (isWordOrShortTerm && effectiveTarget == "en" && provider == "offline_local") {
+                if (auto zhHit = LocalAcademicStore::instance().lookupChineseEntry(req.text, domainId)) {
+                    emitDone(st, gen, zhHit->meaning + "\n\n离线翻译仅供参考", false, "离线翻译仅供参考");
+                    return;
+                }
+            }
+            if (isWordOrShortTerm && effectiveTarget != "en") {
                 auto localEntry = LocalAcademicStore::instance().lookupDictionaryEntry(req.text, domainId);
                 std::string onlineExplain;
                 if (provider != "offline_local" && (!localEntry || req.fetchOnlineDictExtra)) {
@@ -1100,7 +1257,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                                     ? (localEntry->fromDomainGlossary ? "本地学科术语库" : "本地学术词典")
                                     : (localEntry ? "本地术语 + 网络释义" : "网络词典");
                     if (req.config.enableLocalCache) {
-                        LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, srcTag,
+                        LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, srcTag,
                                                                 domainId, finalDict);
                     }
                     emitDone(st, gen, finalDict, false, srcTag);
@@ -1112,40 +1269,61 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 const bool hasModel = OfflineWorkerManager::instance().isWorkerAvailable();
                 const std::string fb = LocalAcademicStore::instance().buildOfflineFallbackText(
                         req.text, domainId, req.context.glossary);
-                emitDone(st, gen, fb, false,
-                         hasModel ? "本地离线小模型" : "仅本地词库 · 未安装离线句翻模型");
+                emitDone(st, gen, fb, false, hasModel ? "本地离线小模型" : "离线翻译仅供参考");
                 return;
             }
 
             std::string translated;
             std::string hitBadge;
-            if (translateViaEdgeFree(req.text, translated, setHandle, isCancelled)) {
-                hitBadge = "Edge 翻译";
-            } else if (!isCancelled() && provider == "smart_free" &&
-                       translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled)) {
-                hitBadge = "在线翻译";
-            } else if (!isCancelled() && provider == "smart_free" &&
-                       translateViaGoogleGtx(req.text, translated, setHandle, isCancelled)) {
-                hitBadge = "在线翻译";
+            if (provider == "edge_free") {
+                if (translateViaEdgeFree(req.text, effectiveTarget, translated, setHandle, isCancelled) &&
+                    !isUntranslatedEcho(req.text, translated)) {
+                    hitBadge = "在线翻译";
+                } else if (!isCancelled() &&
+                           translateViaGoogleGtx(req.text, effectiveTarget, translated, setHandle, isCancelled)) {
+                    hitBadge = "在线翻译";
+                } else if (!isCancelled() &&
+                           translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled) &&
+                           !isUntranslatedEcho(req.text, translated)) {
+                    hitBadge = "在线翻译";
+                } else {
+                    translated.clear();
+                }
+            } else {
+                if (translateViaGoogleGtx(req.text, effectiveTarget, translated, setHandle, isCancelled)) {
+                    hitBadge = "在线翻译";
+                } else if (!isCancelled() &&
+                           translateViaEdgeFree(req.text, effectiveTarget, translated, setHandle, isCancelled) &&
+                           !isUntranslatedEcho(req.text, translated)) {
+                    hitBadge = "在线翻译";
+                } else if (!isCancelled() &&
+                           translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled) &&
+                           !isUntranslatedEcho(req.text, translated)) {
+                    hitBadge = "在线翻译";
+                } else {
+                    translated.clear();
+                }
             }
 
             if (isCancelled()) return;
 
-            if (!translated.empty()) {
-                const std::string withTerms =
-                        appendMatchedTermsFooter(translated, req.text, domainId, req.context.glossary);
+            if (!translated.empty() && !isUntranslatedEcho(req.text, translated)) {
+                const std::string finalOut =
+                        (effectiveTarget != "en")
+                                ? appendMatchedTermsFooter(translated, req.text, domainId, req.context.glossary)
+                                : translated;
                 if (req.config.enableLocalCache) {
-                    LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, hitBadge,
-                                                            domainId, withTerms);
+                    LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, hitBadge,
+                                                            domainId, finalOut);
                 }
-                emitDone(st, gen, withTerms, false, hitBadge);
+                emitDone(st, gen, finalOut, false, hitBadge);
                 return;
             }
 
-            // Network unreachable / all free endpoints blocked -> seamless offline fallback (no API key prompt!)
+            // Network unreachable -> concise offline fallback (NEVER cache offline fallback into SQLite)
             const std::string fb =
                     LocalAcademicStore::instance().buildOfflineFallbackText(req.text, domainId, req.context.glossary);
-            emitDone(st, gen, fb, false, "离线词库 · 当前无网");
+            emitDone(st, gen, fb, false, "离线翻译仅供参考");
             return;
         }
 
