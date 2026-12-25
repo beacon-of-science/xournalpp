@@ -6,9 +6,6 @@
 
 namespace {
 constexpr double ANIM_STIFFNESS = 24.0;  // framerate-independent exponential decay
-constexpr double CORNER_RADIUS = 13.0;
-constexpr double INSET_X = 1.5;
-constexpr double INSET_Y = 1.5;
 
 void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
     r = std::min({r, w * 0.5, h * 0.5});
@@ -23,28 +20,25 @@ void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double
     cairo_close_path(cr);
 }
 
-bool isPrimaryToolAction(GtkWidget* btn) {
-    if (!GTK_IS_TOGGLE_BUTTON(btn) || !GTK_IS_ACTIONABLE(btn)) {
+bool matchesToggleAction(GtkWidget* btn, const char* targetAction) {
+    if (!GTK_IS_TOGGLE_BUTTON(btn) || !GTK_IS_ACTIONABLE(btn) || !targetAction) {
         return false;
     }
     const char* actionName = gtk_actionable_get_action_name(GTK_ACTIONABLE(btn));
-    if (!actionName) {
-        return false;
-    }
-    return std::strcmp(actionName, "win.select-tool") == 0;
+    return actionName && std::strcmp(actionName, targetAction) == 0;
 }
 
-GtkWidget* findToggleButtonInItem(GtkWidget* w) {
+GtkWidget* findToggleButtonForAction(GtkWidget* w, const char* targetAction) {
     if (!w) {
         return nullptr;
     }
-    if (GTK_IS_TOGGLE_BUTTON(w) && isPrimaryToolAction(w)) {
+    if (matchesToggleAction(w, targetAction)) {
         return w;
     }
     if (GTK_IS_CONTAINER(w)) {
         GList* children = gtk_container_get_children(GTK_CONTAINER(w));
         for (GList* it = children; it != nullptr; it = it->next) {
-            if (GtkWidget* found = findToggleButtonInItem(GTK_WIDGET(it->data))) {
+            if (GtkWidget* found = findToggleButtonForAction(GTK_WIDGET(it->data), targetAction)) {
                 g_list_free(children);
                 return found;
             }
@@ -54,6 +48,95 @@ GtkWidget* findToggleButtonInItem(GtkWidget* w) {
     return nullptr;
 }
 }  // namespace
+
+bool ModernToolbarAnimator::PillTrack::tickStep(double factor) {
+    const double targetAlpha = this->hasTarget ? 1.0 : 0.0;
+    this->currX += (this->targetX - this->currX) * factor;
+    this->currY += (this->targetY - this->currY) * factor;
+    this->currW += (this->targetW - this->currW) * factor;
+    this->currH += (this->targetH - this->currH) * factor;
+    this->currAlpha += (targetAlpha - this->currAlpha) * factor;
+
+    const bool settled = std::abs(this->targetX - this->currX) < 0.35 &&
+                         std::abs(this->targetY - this->currY) < 0.35 &&
+                         std::abs(this->targetW - this->currW) < 0.35 &&
+                         std::abs(this->targetH - this->currH) < 0.35 &&
+                         std::abs(targetAlpha - this->currAlpha) < 0.02;
+    if (settled) {
+        this->currX = this->targetX;
+        this->currY = this->targetY;
+        this->currW = this->targetW;
+        this->currH = this->targetH;
+        this->currAlpha = targetAlpha;
+        if (!this->hasTarget) {
+            this->hasCurrent = false;
+        }
+    }
+    return settled;
+}
+
+void ModernToolbarAnimator::PillTrack::syncTarget(bool found, const GdkRectangle& rect, bool& needTick) {
+    if (found) {
+        const double nx = rect.x + this->insetX;
+        const double ny = rect.y + this->insetY;
+        const double nw = std::max(0.0, rect.width - 2.0 * this->insetX);
+        const double nh = std::max(0.0, rect.height - 2.0 * this->insetY);
+
+        if (!this->hasCurrent) {
+            this->hasCurrent = true;
+            this->currX = nx;
+            this->currY = ny;
+            this->currW = nw;
+            this->currH = nh;
+            this->currAlpha = 0.0;
+        }
+        const bool changed = !this->hasTarget || std::abs(nx - this->targetX) > 0.5 ||
+                             std::abs(ny - this->targetY) > 0.5 || std::abs(nw - this->targetW) > 0.5 ||
+                             std::abs(nh - this->targetH) > 0.5;
+        this->hasTarget = true;
+        this->targetX = nx;
+        this->targetY = ny;
+        this->targetW = nw;
+        this->targetH = nh;
+        if (changed || std::abs(this->currAlpha - 1.0) > 0.02) {
+            needTick = true;
+        }
+    } else if (this->hasTarget) {
+        this->hasTarget = false;
+        needTick = true;
+    }
+}
+
+void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark) const {
+    if (!this->hasCurrent || this->currAlpha <= 0.01) {
+        return;
+    }
+
+    cairo_save(cr);
+    drawRoundedRect(cr, this->currX, this->currY, this->currW, this->currH, this->cornerRadius);
+    if (dark) {
+        const double baseAlpha = this->drawBottomBar ? 0.24 : 0.26;
+        cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, baseAlpha * this->currAlpha);
+    } else {
+        cairo_set_source_rgba(cr, 0.906, 0.937, 1.0, 1.0 * this->currAlpha);
+    }
+    cairo_fill(cr);
+
+    if (this->drawBottomBar) {
+        const double barW = std::min(18.0, std::max(12.0, this->currW * 0.42));
+        const double barH = 2.6;
+        const double barX = this->currX + (this->currW - barW) * 0.5;
+        const double barY = this->currY + this->currH - barH - 3.0;
+        drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
+        if (dark) {
+            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.95 * this->currAlpha);  // #7AA7FF
+        } else {
+            cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.96 * this->currAlpha);  // #295FCF
+        }
+        cairo_fill(cr);
+    }
+    cairo_restore(cr);
+}
 
 ModernToolbarAnimator::ModernToolbarAnimator(GtkToolbar* toolbar, std::function<Color()> getActiveColor,
                                              std::function<bool()> isDarkMode):
@@ -95,8 +178,8 @@ void ModernToolbarAnimator::queueRedraw() {
     }
 }
 
-bool ModernToolbarAnimator::findActiveToolRect(GdkRectangle& outRect) const {
-    if (!this->toolbar) {
+bool ModernToolbarAnimator::findActiveRectForAction(const char* actionName, GdkRectangle& outRect) const {
+    if (!this->toolbar || !actionName) {
         return false;
     }
     const int n = gtk_toolbar_get_n_items(this->toolbar);
@@ -105,7 +188,7 @@ bool ModernToolbarAnimator::findActiveToolRect(GdkRectangle& outRect) const {
         if (!item || !gtk_widget_get_visible(GTK_WIDGET(item)) || !gtk_widget_get_child_visible(GTK_WIDGET(item))) {
             continue;
         }
-        GtkWidget* btn = findToggleButtonInItem(GTK_WIDGET(item));
+        GtkWidget* btn = findToggleButtonForAction(GTK_WIDGET(item), actionName);
         if (!btn || !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(btn))) {
             continue;
         }
@@ -146,29 +229,12 @@ gboolean ModernToolbarAnimator::onTick(GtkWidget* widget, GdkFrameClock*, gpoint
     dt = std::clamp(dt, 0.001, 0.05);
 
     const double factor = 1.0 - std::exp(-dt * ANIM_STIFFNESS);
-    const double targetAlpha = self->hasTarget ? 1.0 : 0.0;
-
-    self->currX += (self->targetX - self->currX) * factor;
-    self->currY += (self->targetY - self->currY) * factor;
-    self->currW += (self->targetW - self->currW) * factor;
-    self->currH += (self->targetH - self->currH) * factor;
-    self->currAlpha += (targetAlpha - self->currAlpha) * factor;
+    const bool toolDone = self->toolTrack.tickStep(factor);
+    const bool sizeDone = self->sizeTrack.tickStep(factor);
 
     gtk_widget_queue_draw(widget);
 
-    const bool settled = std::abs(self->targetX - self->currX) < 0.35 && std::abs(self->targetY - self->currY) < 0.35 &&
-                         std::abs(self->targetW - self->currW) < 0.35 && std::abs(self->targetH - self->currH) < 0.35 &&
-                         std::abs(targetAlpha - self->currAlpha) < 0.02;
-
-    if (settled) {
-        self->currX = self->targetX;
-        self->currY = self->targetY;
-        self->currW = self->targetW;
-        self->currH = self->targetH;
-        self->currAlpha = targetAlpha;
-        if (!self->hasTarget) {
-            self->hasCurrent = false;
-        }
+    if (toolDone && sizeDone) {
         self->tickId = 0;
         return G_SOURCE_REMOVE;
     }
@@ -178,65 +244,20 @@ gboolean ModernToolbarAnimator::onTick(GtkWidget* widget, GdkFrameClock*, gpoint
 gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userData) {
     auto* self = static_cast<ModernToolbarAnimator*>(userData);
 
-    GdkRectangle activeRect{};
-    if (self->findActiveToolRect(activeRect)) {
-        const double nx = activeRect.x + INSET_X;
-        const double ny = activeRect.y + INSET_Y;
-        const double nw = std::max(0.0, activeRect.width - 2.0 * INSET_X);
-        const double nh = std::max(0.0, activeRect.height - 2.0 * INSET_Y);
+    bool needTick = false;
+    GdkRectangle toolRect{};
+    self->toolTrack.syncTarget(self->findActiveRectForAction(self->toolTrack.actionName, toolRect), toolRect, needTick);
+    GdkRectangle sizeRect{};
+    self->sizeTrack.syncTarget(self->findActiveRectForAction(self->sizeTrack.actionName, sizeRect), sizeRect, needTick);
 
-        if (!self->hasCurrent) {
-            self->hasCurrent = true;
-            self->currX = nx;
-            self->currY = ny;
-            self->currW = nw;
-            self->currH = nh;
-            self->currAlpha = 0.0;
-        }
-        const bool changed = !self->hasTarget || std::abs(nx - self->targetX) > 0.5 ||
-                             std::abs(ny - self->targetY) > 0.5 || std::abs(nw - self->targetW) > 0.5 ||
-                             std::abs(nh - self->targetH) > 0.5;
-        self->hasTarget = true;
-        self->targetX = nx;
-        self->targetY = ny;
-        self->targetW = nw;
-        self->targetH = nh;
-        if (changed || std::abs(self->currAlpha - 1.0) > 0.02) {
-            self->startTickIfNeeded();
-        }
-    } else if (self->hasTarget) {
-        self->hasTarget = false;
+    if (needTick) {
         self->startTickIfNeeded();
     }
 
-    if (self->hasCurrent && self->currAlpha > 0.01) {
-        const bool dark = self->isDarkMode ? self->isDarkMode() : false;
+    const bool dark = self->isDarkMode ? self->isDarkMode() : false;
+    self->toolTrack.draw(cr, dark);
+    self->sizeTrack.draw(cr, dark);
 
-        cairo_save(cr);
-        // Active sliding pill background aligned to Studio.html tokens (#E7EFFF fill, #295FCF bar)
-        drawRoundedRect(cr, self->currX, self->currY, self->currW, self->currH, CORNER_RADIUS);
-        if (dark) {
-            cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, 0.24 * self->currAlpha);
-        } else {
-            cairo_set_source_rgba(cr, 0.906, 0.937, 1.0, 1.0 * self->currAlpha);
-        }
-        cairo_fill(cr);
-
-        // Crisp 18x2.6px bottom accent bar
-        const double barW = std::min(18.0, std::max(12.0, self->currW * 0.42));
-        const double barH = 2.6;
-        const double barX = self->currX + (self->currW - barW) * 0.5;
-        const double barY = self->currY + self->currH - barH - 3.0;
-        drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
-        if (dark) {
-            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.95 * self->currAlpha);  // #7AA7FF
-        } else {
-            cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.96 * self->currAlpha);  // #295FCF
-        }
-        cairo_fill(cr);
-        cairo_restore(cr);
-    }
-
-    // Return FALSE so GTK draws toolbar tool buttons on top of the sliding pill.
+    // Return FALSE so GTK draws toolbar tool buttons on top of the sliding pills.
     return FALSE;
 }

@@ -2405,16 +2405,26 @@ void Control::close(std::function<void(bool)> callback, const bool allowDestroy,
     if (!safeToClose) {
         fs::path path = doc->getFilepath();
         const bool fileRemoved = !path.empty() && !fs::exists(path);
-        const auto message = fileRemoved ? _("Document file was removed.") : _("This document is not saved yet.");
+        fs::path displayPath = !path.empty() ? path : doc->getPdfFilepath();
+        const std::u8string fnameU8 = displayPath.empty() ? std::u8string{} : displayPath.filename().u8string();
+        const std::string fname(char_cast(fnameU8));
+        std::string message;
+        if (fileRemoved) {
+            message = "原文档文件已被移动或删除，是否另存更改？";
+        } else if (!fname.empty()) {
+            message = "是否保存对“" + fname + "”的更改？";
+        } else {
+            message = "是否保存当前笔记的更改？";
+        }
         const bool saveAs = fileRemoved || path.empty();
-        const auto saveLabel = saveAs ? _("Save As...") : _("Save");
+        const std::string saveLabel = saveAs ? "另存为…" : "保存";
 
         enum { SAVE = 1, DISCARD, CANCEL };
-        std::vector<XojMsgBox::Button> buttons = {{saveLabel, SAVE}, {_("Discard"), DISCARD}};
+        std::vector<XojMsgBox::Button> buttons = {{saveLabel, SAVE}, {"不保存", DISCARD}};
         if (allowCancel) {
-            buttons.emplace_back(_("Cancel"), CANCEL);
+            buttons.emplace_back("取消", CANCEL);
         }
-        const std::string secondary = _("保存后手写批注将直接写入文档；选择“丢弃”将放弃本次未保存的修改。");
+        const std::string secondary = "如果不保存，最近的书写与批注将会丢失。";
         XojMsgBox::askQuestion(getGtkWindow(), message, secondary, std::move(buttons),
                                [ctrl = this, saveAs, allowDestroy, callback = std::move(callback)](int response) {
                                    auto execAfter = [allowDestroy, ctrl, cb = std::move(callback)](bool saved) {

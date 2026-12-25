@@ -20,6 +20,8 @@ struct SwatchAnimState {
     std::optional<Color> secondaryColor;
     double activeProgress = 0.0;
     double hoverProgress = 0.0;
+    double rippleProgress = 1.0;
+    bool wasActive = false;
     gint64 lastTimeUs = 0;
     guint tickId = 0;
     bool hovered = false;
@@ -40,12 +42,17 @@ gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
 
     st->activeProgress += (targetActive - st->activeProgress) * factor;
     st->hoverProgress += (targetHover - st->hoverProgress) * factor;
+    if (st->rippleProgress < 1.0) {
+        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.30);
+    }
 
     gtk_widget_queue_draw(widget);
 
-    if (std::abs(targetActive - st->activeProgress) < 0.01 && std::abs(targetHover - st->hoverProgress) < 0.01) {
+    if (std::abs(targetActive - st->activeProgress) < 0.01 && std::abs(targetHover - st->hoverProgress) < 0.01 &&
+        st->rippleProgress >= 1.0) {
         st->activeProgress = targetActive;
         st->hoverProgress = targetHover;
+        st->rippleProgress = 1.0;
         st->tickId = 0;
         return G_SOURCE_REMOVE;
     }
@@ -72,15 +79,30 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     const double b = st->color.blue / 255.0;
 
     const double minDim = static_cast<double>(std::min(w, h));
-    const double dotRadius = std::clamp(minDim * 0.35, 8.5, 12.5);
+    const double baseDotRadius = std::clamp(minDim * 0.35, 8.5, 12.5);
+    double dotRadius = baseDotRadius;
+    if (st->rippleProgress < 1.0) {
+        // Subtle under-damped spring pulse on ink selection
+        const double pulse = std::sin(st->rippleProgress * M_PI) * (1.0 - st->rippleProgress * 0.4);
+        dotRadius *= (1.0 + 0.11 * pulse);
+    }
 
     GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
     const bool dark =
             toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
 
+    // Delicate expanding ink halo ripple
+    if (st->rippleProgress < 1.0) {
+        const double inv = 1.0 - st->rippleProgress;
+        cairo_arc(cr, cx, cy, baseDotRadius + 2.5 + st->rippleProgress * 9.5, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, r, g, b, 0.42 * inv * inv);
+        cairo_set_line_width(cr, std::max(0.6, 2.2 * inv));
+        cairo_stroke(cr);
+    }
+
     // Restrained double-ring selection matching Studio.html: white gap + outer ink-colored ring
     if (st->activeProgress > 0.02) {
-        cairo_arc(cr, cx, cy, dotRadius + 3.8, 0.0, 2.0 * M_PI);
+        cairo_arc(cr, cx, cy, baseDotRadius + 3.8, 0.0, 2.0 * M_PI);
         if (dark) {
             cairo_set_source_rgba(cr, 0.125, 0.137, 0.173, st->activeProgress);  // #20232C
         } else {
@@ -89,12 +111,12 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
         cairo_set_line_width(cr, 2.4);
         cairo_stroke(cr);
 
-        cairo_arc(cr, cx, cy, dotRadius + 3.8, 0.0, 2.0 * M_PI);
+        cairo_arc(cr, cx, cy, baseDotRadius + 3.8, 0.0, 2.0 * M_PI);
         cairo_set_source_rgba(cr, r, g, b, st->activeProgress);
         cairo_set_line_width(cr, 2.4);
         cairo_stroke(cr);
     } else if (st->hoverProgress > 0.02) {
-        cairo_arc(cr, cx, cy, dotRadius + 3.2, 0.0, 2.0 * M_PI);
+        cairo_arc(cr, cx, cy, baseDotRadius + 3.2, 0.0, 2.0 * M_PI);
         cairo_set_source_rgba(cr, r, g, b, 0.22 * st->hoverProgress);
         cairo_set_line_width(cr, 1.8);
         cairo_stroke(cr);
@@ -139,12 +161,21 @@ GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, std::op
     st->color = color;
     st->secondaryColor = secondaryColor;
     st->activeProgress = gtk_toggle_button_get_active(btn) ? 1.0 : 0.0;
+    st->wasActive = gtk_toggle_button_get_active(btn);
 
     gtk_widget_add_events(GTK_WIDGET(btn), GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
 
     g_signal_connect(area, "draw", G_CALLBACK(onSwatchDraw), st);
     g_signal_connect(btn, "toggled",
-                     G_CALLBACK(+[](GtkToggleButton*, gpointer data) { startSwatchTick(static_cast<SwatchAnimState*>(data)); }),
+                     G_CALLBACK(+[](GtkToggleButton* b, gpointer data) {
+                         auto* s = static_cast<SwatchAnimState*>(data);
+                         const bool nowActive = gtk_toggle_button_get_active(b);
+                         if (nowActive && !s->wasActive) {
+                             s->rippleProgress = 0.0;
+                         }
+                         s->wasActive = nowActive;
+                         startSwatchTick(s);
+                     }),
                      st);
     g_signal_connect(btn, "enter-notify-event",
                      G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer data) -> gboolean {

@@ -166,6 +166,15 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
                 next = TOOL_ERASER;
             }
             control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
+            if (MainWindow* win = control->getWindow()) {
+                if (next == TOOL_ERASER) {
+                    win->showQuickToolToast("已切换 · 橡皮擦", Color(0xFF94A3B8U), true);
+                } else if (next == TOOL_HIGHLIGHTER) {
+                    win->showQuickToolToast("已切换 · 荧光笔", control->getToolHandler()->getColor(), false);
+                } else {
+                    win->showQuickToolToast("已切换 · 钢笔", control->getToolHandler()->getColor(), false);
+                }
+            }
             return true;
         }
     }

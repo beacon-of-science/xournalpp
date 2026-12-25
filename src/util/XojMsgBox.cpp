@@ -31,6 +31,7 @@
 #endif
 
 GtkWindow* defaultWindow = nullptr;
+XojMsgBox::CustomSheetHandler g_customSheetHandler = nullptr;
 
 namespace {
 #ifdef _WIN32
@@ -78,12 +79,16 @@ void findButtonsAndStyle(GtkDialog* dialog, GtkWidget* container) {
             std::string label = rawLabel ? rawLabel : "";
             const int response = gtk_dialog_get_response_for_widget(dialog, w);
             GtkStyleContext* ctx = gtk_widget_get_style_context(w);
-            const bool isDanger = label.find("丢弃") != std::string::npos || label.find("Discard") != std::string::npos ||
-                                  label.find("删除") != std::string::npos || label.find("Delete") != std::string::npos;
+            const bool isDanger = label.find("不保存") != std::string::npos || label.find("丢弃") != std::string::npos ||
+                                  label.find("Discard") != std::string::npos || label.find("删除") != std::string::npos ||
+                                  label.find("Delete") != std::string::npos;
             const bool isPrimary = !isDanger && (response == GTK_RESPONSE_OK || response == GTK_RESPONSE_YES ||
                                                  response == GTK_RESPONSE_ACCEPT || response == 1);
             if (isDanger) {
                 gtk_style_context_add_class(ctx, "dialog-btn-danger");
+                if (GTK_IS_BUTTON_BOX(container)) {
+                    gtk_button_box_set_child_secondary(GTK_BUTTON_BOX(container), w, TRUE);
+                }
             } else if (isPrimary) {
                 gtk_style_context_add_class(ctx, "dialog-btn-primary");
                 gtk_dialog_set_default_response(dialog, response);
@@ -171,6 +176,8 @@ XojMsgBox::XojMsgBox(GtkDialog* dialog, xoj::util::move_only_function<void(int)>
 }
 
 
+void XojMsgBox::setCustomSheetHandler(CustomSheetHandler handler) { g_customSheetHandler = handler; }
+
 /**
  * Set window for messages without window
  */
@@ -180,6 +187,14 @@ void XojMsgBox::showMarkupMessageToUser(GtkWindow* win, const std::string_view& 
                                         GtkMessageType type) {
     if (win == nullptr) {
         win = defaultWindow;
+    }
+
+    if (g_customSheetHandler != nullptr && type != GTK_MESSAGE_ERROR) {
+        std::vector<Button> buttons = {{_("OK"), GTK_RESPONSE_OK}};
+        xoj::util::move_only_function<void(int)> noop = [](int) {};
+        if (g_customSheetHandler(win, std::string(markupTitle), msg, buttons, noop)) {
+            return;
+        }
     }
 
     GtkWidget* dialog = gtk_message_dialog_new_with_markup(win, GTK_DIALOG_MODAL, type, GTK_BUTTONS_OK, nullptr);
@@ -222,6 +237,11 @@ void XojMsgBox::askQuestionWithMarkup(GtkWindow* win, std::string_view maintext,
                                       xoj::util::move_only_function<void(int)> callback) {
     if (win == nullptr) {
         win = defaultWindow;
+    }
+
+    if (g_customSheetHandler != nullptr &&
+        g_customSheetHandler(win, std::string(maintext), secondarytext, buttons, callback)) {
+        return;
     }
 
     GtkWidget* dialog =

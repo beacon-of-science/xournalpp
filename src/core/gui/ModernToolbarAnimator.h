@@ -1,7 +1,7 @@
 /*
  * Xournal++
  *
- * 60/120fps sliding active pill & dynamic pen-color bar for GtkToolbars
+ * 60/120fps sliding active pills for primary tools & stroke thickness segments
  *
  * @license GNU GPLv2 or later
  */
@@ -26,11 +26,36 @@ public:
     void queueRedraw();
 
 private:
+    struct PillTrack {
+        const char* actionName = nullptr;
+        double cornerRadius = 13.0;
+        double insetX = 1.5;
+        double insetY = 1.5;
+        bool drawBottomBar = false;
+
+        bool hasCurrent = false;
+        bool hasTarget = false;
+        double currX = 0.0;
+        double currY = 0.0;
+        double currW = 0.0;
+        double currH = 0.0;
+        double currAlpha = 0.0;
+
+        double targetX = 0.0;
+        double targetY = 0.0;
+        double targetW = 0.0;
+        double targetH = 0.0;
+
+        bool tickStep(double factor);
+        void syncTarget(bool found, const GdkRectangle& rect, bool& needTick);
+        void draw(cairo_t* cr, bool dark) const;
+    };
+
     static gboolean onDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
     static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
     static void onDestroy(GtkWidget* widget, gpointer userData);
 
-    bool findActiveToolRect(GdkRectangle& outRect) const;
+    bool findActiveRectForAction(const char* actionName, GdkRectangle& outRect) const;
     void startTickIfNeeded();
     void stopTick();
 
@@ -44,16 +69,6 @@ private:
     guint tickId = 0;
     gint64 lastFrameTimeUs = 0;
 
-    bool hasCurrent = false;
-    bool hasTarget = false;
-    double currX = 0.0;
-    double currY = 0.0;
-    double currW = 0.0;
-    double currH = 0.0;
-    double currAlpha = 0.0;
-
-    double targetX = 0.0;
-    double targetY = 0.0;
-    double targetW = 0.0;
-    double targetH = 0.0;
+    PillTrack toolTrack{"win.select-tool", 13.0, 1.5, 1.5, true};
+    PillTrack sizeTrack{"win.tool-size", 10.0, 1.5, 2.0, false};
 };

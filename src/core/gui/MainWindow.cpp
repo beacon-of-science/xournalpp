@@ -165,21 +165,35 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
                         break;
                     }
                     case HeaderGlyph::ThemeToggle: {
-                        if (dark) {
-                            cairo_arc(cr, cx, cy, 3.5, 0.0, 2.0 * M_PI);
+                        // Smoothly morph between crescent moon (p=0) and radiating sun (p=1)
+                        const double p = d->win ? std::clamp(d->win->getThemeGlyphProgress(), 0.0, 1.0) : (dark ? 1.0 : 0.0);
+                        cairo_save(cr);
+                        cairo_translate(cr, cx, cy);
+                        cairo_rotate(cr, (p - 1.0) * (M_PI * 0.42));
+
+                        if (p >= 0.45) {
+                            const double sp = std::clamp((p - 0.45) / 0.55, 0.0, 1.0);
+                            const double discR = 2.6 + 1.15 * sp;
+                            cairo_arc(cr, 0.0, 0.0, discR, 0.0, 2.0 * M_PI);
                             cairo_stroke(cr);
+
+                            const double innerR = 5.4 + 0.6 * sp;
+                            const double outerR = innerR + 2.35 * sp;
                             for (int i = 0; i < 8; i++) {
-                                double a = i * (M_PI * 0.25);
-                                cairo_move_to(cr, cx + std::cos(a) * 6.0, cy + std::sin(a) * 6.0);
-                                cairo_line_to(cr, cx + std::cos(a) * 8.0, cy + std::sin(a) * 8.0);
+                                const double a = i * (M_PI * 0.25);
+                                cairo_move_to(cr, std::cos(a) * innerR, std::sin(a) * innerR);
+                                cairo_line_to(cr, std::cos(a) * outerR, std::sin(a) * outerR);
                             }
                             cairo_stroke(cr);
                         } else {
-                            cairo_arc(cr, cx + 0.5, cy, 6.2, 0.45 * M_PI, 1.65 * M_PI);
-                            cairo_arc_negative(cr, cx + 3.5, cy - 1.8, 5.3, 1.45 * M_PI, 0.65 * M_PI);
+                            const double mp = std::clamp(1.0 - p / 0.45, 0.0, 1.0);
+                            const double arcShift = 0.2 + 0.3 * mp;
+                            cairo_arc(cr, arcShift, 0.0, 5.2 + 1.0 * mp, 0.45 * M_PI, 1.65 * M_PI);
+                            cairo_arc_negative(cr, arcShift + 2.9 * mp, -1.8 * mp, 4.4 + 0.9 * mp, 1.45 * M_PI, 0.65 * M_PI);
                             cairo_close_path(cr);
                             cairo_fill(cr);
                         }
+                        cairo_restore(cr);
                         break;
                     }
                     case HeaderGlyph::MenuToggle: {
@@ -220,6 +234,8 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
 }
 }  // namespace
 
+static MainWindow* g_activeMainWindow = nullptr;
+
 static void themeCallback(GObject*, GParamSpec*, gpointer data) { static_cast<MainWindow*>(data)->updateColorscheme(); }
 
 MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkApplication* parent):
@@ -257,6 +273,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     loadMainCSS(gladeSearchPath, "xournalpp.css");
 
     GtkOverlay* overlay = GTK_OVERLAY(get("mainOverlay"));
+    this->mainOverlayWidget = overlay;
     this->pdfFloatingToolBox = std::make_unique<PdfFloatingToolbox>(this, overlay);
     this->floatingToolbox = std::make_unique<FloatingToolbox>(this, overlay);
     this->floatingToolbox->setOnUndockCallback([this]() {
@@ -265,12 +282,14 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         }
     });
 
+    this->headerBarRevealer = get("headerBarRevealer");
     this->headerBarOverlay = get("modernHeaderBar");
     this->lbHeaderDocTitle = get("lbHeaderDocTitle");
     this->lbSidebarPageCount = get("lbSidebarPageCount");
     this->topPillShelf = get("topPillShelf");
     this->topPillRevealer = get("topPillRevealer");
     this->topPillContainer = get("topPillContainer");
+    this->pillExitFocusRevealer = get("pillExitFocusRevealer");
     this->pillExitFocusBox = get("pillExitFocusBox");
     if (this->topPillContainer) {
         gtk_style_context_add_class(gtk_widget_get_style_context(this->topPillContainer), "pill-size-lg");
@@ -340,9 +359,34 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
             }),
             this);
 
-    // "watch over" all key events (plus Escape to leave Focus Mode & Ctrl+Shift+F to toggle it)
+    // "watch over" all key events (modal sheet interception + Escape Focus Mode + Ctrl+Shift+F)
     auto keyPropagate = +[](GtkWidget* w, GdkEvent* e, gpointer selfPtr) -> gboolean {
         auto* win = static_cast<MainWindow*>(selfPtr);
+        if (win && win->isModalSheetActive()) {
+            if (e && e->type == GDK_KEY_PRESS) {
+                auto* key = reinterpret_cast<GdkEventKey*>(e);
+                if (key->keyval == GDK_KEY_Escape) {
+                    if (win->modalHasCancel) {
+                        win->dismissModalSheet(win->modalCancelResponse);
+                    }
+                    return TRUE;
+                }
+                if (key->keyval == GDK_KEY_Tab || key->keyval == GDK_KEY_ISO_Left_Tab) {
+                    return gtk_window_propagate_key_event(GTK_WINDOW(w), key);
+                }
+                if (key->keyval == GDK_KEY_Return || key->keyval == GDK_KEY_KP_Enter) {
+                    GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(w));
+                    if (focused && GTK_IS_BUTTON(focused) && win->modalCardBox &&
+                        gtk_widget_is_ancestor(focused, win->modalCardBox)) {
+                        gtk_button_clicked(GTK_BUTTON(focused));
+                    } else if (win->modalHasDefault) {
+                        win->dismissModalSheet(win->modalDefaultResponse);
+                    }
+                    return TRUE;
+                }
+            }
+            return TRUE;
+        }
         if (e && e->type == GDK_KEY_PRESS && win) {
             auto* key = reinterpret_cast<GdkEventKey*>(e);
             const GdkModifierType mods = static_cast<GdkModifierType>(key->state & gtk_accelerator_get_default_mod_mask());
@@ -418,6 +462,9 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                      G_CALLBACK(themeCallback), this);
 
     updateColorscheme();
+
+    g_activeMainWindow = this;
+    XojMsgBox::setCustomSheetHandler(&MainWindow::handleCustomSheetRequest);
 }
 
 void MainWindow::populate(GladeSearchpath* gladeSearchPath) {
@@ -437,11 +484,19 @@ GMenuModel* MainWindow::getMenuModel() const { return menubar->getModel(); }
 
 MainWindow::~MainWindow() {
     this->isDestroying = true;
+    if (g_activeMainWindow == this) {
+        XojMsgBox::setCustomSheetHandler(nullptr);
+        g_activeMainWindow = nullptr;
+    }
     if (this->pillResizeIdleId != 0) {
         g_source_remove(this->pillResizeIdleId);
         this->pillResizeIdleId = 0;
     }
     stopSidebarAnimation();
+    stopThemeRevealAnimation();
+    stopThemeGlyphAnimation();
+    stopToolToastAnimation();
+    stopModalSheetAnimation();
 }
 
 struct ThemeProperties {
@@ -591,7 +646,14 @@ void MainWindow::updateColorscheme() {
         gtk_widget_queue_draw(this->modeToggleIconArea);
     }
     if (this->themeToggleIconArea) {
-        gtk_widget_queue_draw(this->themeToggleIconArea);
+        if (!this->themeGlyphInitialized) {
+            this->themeGlyphInitialized = true;
+            this->themeGlyphProgress = this->darkMode ? 1.0 : 0.0;
+            this->themeGlyphTarget = this->themeGlyphProgress;
+            gtk_widget_queue_draw(this->themeToggleIconArea);
+        } else {
+            startThemeGlyphAnimation(this->darkMode);
+        }
     }
     if (this->menuToggleIconArea) {
         gtk_widget_queue_draw(this->menuToggleIconArea);
@@ -1054,6 +1116,45 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     }
 
     this->floatingHud = std::make_unique<FloatingHud>(this, overlay, this->control, [this]() { toggleStudioMode(); });
+
+    // Non-interactive quick tool-switch micro-toast badge
+    this->toolToastWidget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+    gtk_widget_set_name(this->toolToastWidget, "quickToolToast");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->toolToastWidget), "quick-tool-toast");
+    gtk_widget_set_halign(this->toolToastWidget, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(this->toolToastWidget, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(this->toolToastWidget, 146);
+    gtk_widget_set_can_focus(this->toolToastWidget, FALSE);
+
+    this->toolToastDot = gtk_drawing_area_new();
+    gtk_widget_set_size_request(this->toolToastDot, 16, 16);
+    g_signal_connect(this->toolToastDot, "draw", G_CALLBACK(onToolToastDotDraw), this);
+
+    this->toolToastLabel = gtk_label_new("");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->toolToastLabel), "quick-tool-toast-label");
+
+    gtk_box_pack_start(GTK_BOX(this->toolToastWidget), this->toolToastDot, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->toolToastWidget), this->toolToastLabel, FALSE, FALSE, 0);
+    gtk_widget_show_all(this->toolToastWidget);
+    gtk_widget_hide(this->toolToastWidget);
+    gtk_overlay_add_overlay(overlay, this->toolToastWidget);
+    gtk_overlay_set_overlay_pass_through(overlay, this->toolToastWidget, TRUE);
+
+    // Native borderless in-window modal sheet (sits below theme reveal overlay)
+    initModalSheetOverlay(overlay);
+
+    // Topmost pass-through circular theme reveal canvas (hidden when idle)
+    this->themeRevealArea = gtk_drawing_area_new();
+    gtk_widget_set_name(this->themeRevealArea, "themeRevealArea");
+    gtk_widget_set_halign(this->themeRevealArea, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(this->themeRevealArea, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(this->themeRevealArea, TRUE);
+    gtk_widget_set_vexpand(this->themeRevealArea, TRUE);
+    gtk_widget_set_can_focus(this->themeRevealArea, FALSE);
+    g_signal_connect(this->themeRevealArea, "draw", G_CALLBACK(onThemeRevealDraw), this);
+    gtk_widget_hide(this->themeRevealArea);
+    gtk_overlay_add_overlay(overlay, this->themeRevealArea);
+    gtk_overlay_set_overlay_pass_through(overlay, this->themeRevealArea, TRUE);
 }
 
 void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified) {
@@ -1074,7 +1175,9 @@ void MainWindow::setFocusMode(bool enabled) {
     if (enabled) {
         this->preFocusSidebarVisible = this->sidebarVisible;
         this->preFocusMenubarVisible = settings->isMenubarVisible();
-        if (this->headerBarOverlay) {
+        if (this->headerBarRevealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->headerBarRevealer), FALSE);
+        } else if (this->headerBarOverlay) {
             gtk_widget_hide(this->headerBarOverlay);
         }
         control->setShowMenubar(false);
@@ -1082,14 +1185,20 @@ void MainWindow::setFocusMode(bool enabled) {
         if (this->floatingHud) {
             this->floatingHud->setSuppressed(true);
         }
-        if (this->pillExitFocusBox) {
+        if (this->pillExitFocusRevealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->pillExitFocusRevealer), TRUE);
+        } else if (this->pillExitFocusBox) {
             gtk_widget_show_all(this->pillExitFocusBox);
         }
     } else {
-        if (this->pillExitFocusBox) {
+        if (this->pillExitFocusRevealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->pillExitFocusRevealer), FALSE);
+        } else if (this->pillExitFocusBox) {
             gtk_widget_hide(this->pillExitFocusBox);
         }
-        if (this->headerBarOverlay) {
+        if (this->headerBarRevealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->headerBarRevealer), TRUE);
+        } else if (this->headerBarOverlay) {
             gtk_widget_show(this->headerBarOverlay);
         }
         control->setShowMenubar(this->preFocusMenubarVisible);
@@ -1138,11 +1247,615 @@ void MainWindow::toggleStudioMode() {
     }
 }
 
+void MainWindow::stopThemeRevealAnimation() {
+    if (this->themeRevealTickId != 0 && this->themeRevealArea) {
+        gtk_widget_remove_tick_callback(this->themeRevealArea, this->themeRevealTickId);
+        this->themeRevealTickId = 0;
+    }
+    if (this->themeSnapshotSurface) {
+        cairo_surface_destroy(this->themeSnapshotSurface);
+        this->themeSnapshotSurface = nullptr;
+    }
+    if (this->themeRevealArea) {
+        gtk_widget_hide(this->themeRevealArea);
+    }
+    this->themeRevealProgress = 1.0;
+}
+
+gboolean MainWindow::onThemeRevealTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const gint64 elapsed = g_get_monotonic_time() - self->themeRevealStartUs;
+    const double t =
+            std::clamp(static_cast<double>(elapsed) / static_cast<double>(self->themeRevealDurationUs), 0.0, 1.0);
+    self->themeRevealProgress = t;
+    gtk_widget_queue_draw(widget);
+
+    if (t >= 1.0) {
+        self->themeRevealTickId = 0;
+        if (self->themeSnapshotSurface) {
+            cairo_surface_destroy(self->themeSnapshotSurface);
+            self->themeSnapshotSurface = nullptr;
+        }
+        gtk_widget_hide(widget);
+        if (self->mainOverlayWidget) {
+            gtk_widget_queue_draw(GTK_WIDGET(self->mainOverlayWidget));
+        }
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+gboolean MainWindow::onThemeRevealDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    if (!self || !self->themeSnapshotSurface || self->themeRevealProgress >= 1.0) {
+        return FALSE;
+    }
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    if (w <= 0 || h <= 0) {
+        return FALSE;
+    }
+
+    const double t = std::clamp(self->themeRevealProgress, 0.0, 1.0);
+    const double inv = 1.0 - t;
+    // Crisp quartic ease-out expanding circle wave
+    const double ease = 1.0 - inv * inv * inv * inv;
+    const double currRadius = std::max(0.0, self->themeRevealMaxRadius * ease);
+
+    // Clip outside the expanding circle to reveal the live new theme inside
+    cairo_save(cr);
+    cairo_rectangle(cr, 0.0, 0.0, w, h);
+    if (currRadius > 0.5) {
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, self->themeRevealOriginX, self->themeRevealOriginY, currRadius, 0.0, 2.0 * M_PI);
+    }
+    cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+    cairo_clip(cr);
+    cairo_set_source_surface(cr, self->themeSnapshotSurface, 0.0, 0.0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    // Subtle fading wavefront rim riding the expanding circular reveal
+    if (currRadius > 1.0 && inv > 0.02) {
+        cairo_save(cr);
+        cairo_arc(cr, self->themeRevealOriginX, self->themeRevealOriginY, currRadius, 0.0, 2.0 * M_PI);
+        if (self->themeRevealToDark) {
+            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.26 * inv);
+        } else {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.30 * inv);
+        }
+        cairo_set_line_width(cr, std::max(0.8, 1.4 * inv));
+        cairo_stroke(cr);
+        cairo_restore(cr);
+    }
+    return TRUE;
+}
+
+void MainWindow::stopThemeGlyphAnimation() {
+    if (this->themeGlyphTickId != 0 && this->themeToggleIconArea) {
+        gtk_widget_remove_tick_callback(this->themeToggleIconArea, this->themeGlyphTickId);
+        this->themeGlyphTickId = 0;
+    }
+}
+
+void MainWindow::startThemeGlyphAnimation(bool toDark) {
+    if (!this->themeToggleIconArea) {
+        return;
+    }
+    const double target = toDark ? 1.0 : 0.0;
+    if (std::abs(this->themeGlyphTarget - target) < 0.01 && this->themeGlyphTickId != 0) {
+        return;
+    }
+    stopThemeGlyphAnimation();
+    this->themeGlyphFrom = this->themeGlyphProgress;
+    this->themeGlyphTarget = target;
+    this->themeGlyphStartUs = g_get_monotonic_time();
+    this->themeGlyphTickId =
+            gtk_widget_add_tick_callback(this->themeToggleIconArea, onThemeGlyphTick, this, nullptr);
+}
+
+gboolean MainWindow::onThemeGlyphTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const gint64 elapsed = g_get_monotonic_time() - self->themeGlyphStartUs;
+    const double t = std::clamp(static_cast<double>(elapsed) / 360000.0, 0.0, 1.0);
+    const double inv = 1.0 - t;
+    const double ease = 1.0 - inv * inv * inv;
+    self->themeGlyphProgress = self->themeGlyphFrom + (self->themeGlyphTarget - self->themeGlyphFrom) * ease;
+    gtk_widget_queue_draw(widget);
+    if (t >= 1.0) {
+        self->themeGlyphProgress = self->themeGlyphTarget;
+        self->themeGlyphTickId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+void MainWindow::stopToolToastAnimation() {
+    if (this->toolToastTickId != 0 && this->toolToastWidget) {
+        gtk_widget_remove_tick_callback(this->toolToastWidget, this->toolToastTickId);
+        this->toolToastTickId = 0;
+    }
+}
+
+gboolean MainWindow::onToolToastDotDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    const double cx = w * 0.5;
+    const double cy = h * 0.5;
+    if (!self) {
+        return FALSE;
+    }
+    if (self->toolToastIsEraser) {
+        cairo_arc(cr, cx, cy, 5.8, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.25);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, self->darkMode ? 0.88 : 0.20, self->darkMode ? 0.91 : 0.25, self->darkMode ? 0.95 : 0.34);
+        cairo_set_line_width(cr, 1.8);
+        cairo_stroke(cr);
+    } else {
+        cairo_arc(cr, cx, cy, 5.8, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgb(cr, self->toolToastColor.red / 255.0, self->toolToastColor.green / 255.0,
+                             self->toolToastColor.blue / 255.0);
+        cairo_fill(cr);
+    }
+    return FALSE;
+}
+
+gboolean MainWindow::onToolToastTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const gint64 elapsedUs = g_get_monotonic_time() - self->toolToastStartUs;
+    const double ms = static_cast<double>(elapsedUs) / 1000.0;
+    // 0..130ms fade in, 130..650ms hold, 650..850ms fade out
+    double opacity = 1.0;
+    if (ms < 130.0) {
+        const double t = ms / 130.0;
+        opacity = 1.0 - (1.0 - t) * (1.0 - t);
+    } else if (ms > 650.0) {
+        const double t = std::clamp((ms - 650.0) / 200.0, 0.0, 1.0);
+        opacity = 1.0 - t * t;
+    }
+    gtk_widget_set_opacity(widget, opacity);
+
+    if (ms >= 850.0) {
+        self->toolToastTickId = 0;
+        gtk_widget_set_opacity(widget, 0.0);
+        gtk_widget_hide(widget);
+        if (self->mainOverlayWidget) {
+            gtk_widget_queue_draw(GTK_WIDGET(self->mainOverlayWidget));
+        }
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+void MainWindow::showQuickToolToast(const std::string& label, Color accentColor, bool isEraser) {
+    if (!this->toolToastWidget || !this->toolToastLabel || !this->window || !gtk_widget_get_realized(this->window)) {
+        return;
+    }
+    this->toolToastColor = accentColor;
+    this->toolToastIsEraser = isEraser;
+    gtk_label_set_text(GTK_LABEL(this->toolToastLabel), label.c_str());
+    if (this->toolToastDot) {
+        gtk_widget_queue_draw(this->toolToastDot);
+    }
+    const int topOffset = this->focusMode ? 108 : 178;
+    gtk_widget_set_margin_top(this->toolToastWidget, topOffset);
+    gtk_widget_set_opacity(this->toolToastWidget, 0.0);
+    gtk_widget_show_all(this->toolToastWidget);
+
+    stopToolToastAnimation();
+    this->toolToastStartUs = g_get_monotonic_time();
+    this->toolToastTickId = gtk_widget_add_tick_callback(this->toolToastWidget, onToolToastTick, this, nullptr);
+}
+
+namespace {
+void drawSheetRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
+    r = std::min({r, w * 0.5, h * 0.5});
+    if (w <= 0.0 || h <= 0.0) {
+        return;
+    }
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+bool isDestructiveButtonLabel(const std::string& label) {
+    return label.find("不保存") != std::string::npos || label.find("丢弃") != std::string::npos ||
+           label.find("Discard") != std::string::npos || label.find("删除") != std::string::npos ||
+           label.find("Delete") != std::string::npos;
+}
+
+bool isCancelButtonLabel(const std::string& label) {
+    return label.find("取消") != std::string::npos || label.find("Cancel") != std::string::npos ||
+           label.find("关闭") != std::string::npos || label.find("Select another") != std::string::npos;
+}
+}  // namespace
+
+void MainWindow::initModalSheetOverlay(GtkOverlay* overlay) {
+    // Use visible_window=FALSE so Win32 GTK3 composites the translucent scrim directly over mainOverlay
+    // instead of creating an opaque black native child HWND. Input blocking uses gtk_grab_add().
+    this->modalScrimEventBox = gtk_event_box_new();
+    gtk_widget_set_name(this->modalScrimEventBox, "modalScrimEventBox");
+    gtk_event_box_set_visible_window(GTK_EVENT_BOX(this->modalScrimEventBox), FALSE);
+    gtk_widget_set_halign(this->modalScrimEventBox, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(this->modalScrimEventBox, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(this->modalScrimEventBox, TRUE);
+    gtk_widget_set_vexpand(this->modalScrimEventBox, TRUE);
+    gtk_widget_add_events(this->modalScrimEventBox, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+                                                            GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK |
+                                                            GDK_POINTER_MOTION_MASK);
+    g_signal_connect(this->modalScrimEventBox, "draw", G_CALLBACK(onModalScrimDraw), this);
+    g_signal_connect(this->modalScrimEventBox, "button-press-event", G_CALLBACK(onModalScrimSwallowEvent), this);
+    g_signal_connect(this->modalScrimEventBox, "button-release-event", G_CALLBACK(onModalScrimSwallowEvent), this);
+    g_signal_connect(this->modalScrimEventBox, "scroll-event", G_CALLBACK(onModalScrimSwallowEvent), this);
+    g_signal_connect(this->modalScrimEventBox, "motion-notify-event", G_CALLBACK(onModalScrimSwallowEvent), this);
+
+    this->modalCardBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_name(this->modalCardBox, "modalSheetCard");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->modalCardBox), "modal-sheet-card");
+    gtk_widget_set_halign(this->modalCardBox, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(this->modalCardBox, GTK_ALIGN_CENTER);
+    g_signal_connect(this->modalCardBox, "draw", G_CALLBACK(onModalCardDraw), this);
+
+    // Outer padding inside modalCardBox leaves room for soft multi-layer Cairo drop shadow
+    GtkWidget* inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(inner, 364, -1);
+    gtk_widget_set_margin_start(inner, 56);
+    gtk_widget_set_margin_end(inner, 56);
+    gtk_widget_set_margin_top(inner, 54);
+    gtk_widget_set_margin_bottom(inner, 50);
+
+    this->modalTitleLabel = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(this->modalTitleLabel), 0.0f);
+    gtk_label_set_line_wrap(GTK_LABEL(this->modalTitleLabel), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(this->modalTitleLabel), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(this->modalTitleLabel), 32);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->modalTitleLabel), "modal-sheet-title");
+
+    this->modalBodyLabel = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(this->modalBodyLabel), 0.0f);
+    gtk_label_set_line_wrap(GTK_LABEL(this->modalBodyLabel), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(this->modalBodyLabel), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(this->modalBodyLabel), 36);
+    gtk_widget_set_margin_top(this->modalBodyLabel, 8);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->modalBodyLabel), "modal-sheet-body");
+
+    this->modalButtonRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_margin_top(this->modalButtonRow, 24);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->modalButtonRow), "modal-sheet-actions");
+
+    gtk_box_pack_start(GTK_BOX(inner), this->modalTitleLabel, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(inner), this->modalBodyLabel, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(inner), this->modalButtonRow, FALSE, FALSE, 0);
+
+    gtk_container_add(GTK_CONTAINER(this->modalCardBox), inner);
+    gtk_container_add(GTK_CONTAINER(this->modalScrimEventBox), this->modalCardBox);
+
+    gtk_widget_show_all(this->modalCardBox);
+    gtk_widget_hide(this->modalScrimEventBox);
+    gtk_overlay_add_overlay(overlay, this->modalScrimEventBox);
+    gtk_overlay_set_overlay_pass_through(overlay, this->modalScrimEventBox, FALSE);
+}
+
+void MainWindow::stopModalSheetAnimation() {
+    if (this->modalAnimTickId != 0 && this->modalScrimEventBox) {
+        gtk_widget_remove_tick_callback(this->modalScrimEventBox, this->modalAnimTickId);
+        this->modalAnimTickId = 0;
+    }
+    if (this->modalGrabbed && this->modalScrimEventBox) {
+        gtk_grab_remove(this->modalScrimEventBox);
+        this->modalGrabbed = false;
+    }
+}
+
+bool MainWindow::handleCustomSheetRequest(GtkWindow* targetWin, const std::string& markupMain,
+                                          const std::string& secondary,
+                                          const std::vector<XojMsgBox::Button>& buttons,
+                                          xoj::util::move_only_function<void(int)>& callback) {
+    if (!g_activeMainWindow || g_activeMainWindow->isDestroying) {
+        return false;
+    }
+    if (targetWin != nullptr && targetWin != GTK_WINDOW(g_activeMainWindow->window)) {
+        return false;
+    }
+    return g_activeMainWindow->showModalSheet(markupMain, secondary, buttons, callback);
+}
+
+bool MainWindow::showModalSheet(const std::string& markupMain, const std::string& secondary,
+                                const std::vector<XojMsgBox::Button>& buttons,
+                                xoj::util::move_only_function<void(int)>& callback) {
+    if (!this->modalScrimEventBox || !this->modalCardBox || !this->window || !gtk_widget_get_realized(this->window) ||
+        this->modalSheetActive || buttons.empty()) {
+        return false;
+    }
+
+    gtk_label_set_markup(GTK_LABEL(this->modalTitleLabel), markupMain.c_str());
+    if (secondary.empty()) {
+        gtk_widget_hide(this->modalBodyLabel);
+    } else {
+        gtk_label_set_text(GTK_LABEL(this->modalBodyLabel), secondary.c_str());
+        gtk_widget_show(this->modalBodyLabel);
+    }
+
+    // Clear previous action row widgets
+    GList* oldChildren = gtk_container_get_children(GTK_CONTAINER(this->modalButtonRow));
+    for (GList* it = oldChildren; it != nullptr; it = it->next) {
+        gtk_widget_destroy(GTK_WIDGET(it->data));
+    }
+    g_list_free(oldChildren);
+
+    this->modalHasCancel = false;
+    this->modalHasDefault = false;
+    this->modalDefaultBtn = nullptr;
+
+    GtkWidget* rightBtnBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_halign(rightBtnBox, GTK_ALIGN_END);
+
+    std::vector<const XojMsgBox::Button*> destructiveList;
+    std::vector<const XojMsgBox::Button*> secondaryList;
+    std::vector<const XojMsgBox::Button*> primaryList;
+
+    for (const auto& b: buttons) {
+        if (isDestructiveButtonLabel(b.label)) {
+            destructiveList.push_back(&b);
+        } else if (isCancelButtonLabel(b.label) || b.response == GTK_RESPONSE_CANCEL ||
+                   b.response == GTK_RESPONSE_NO || b.response == GTK_RESPONSE_CLOSE) {
+            secondaryList.push_back(&b);
+        } else {
+            primaryList.push_back(&b);
+        }
+    }
+
+    // If a single-button dialog or no explicit primary exists, promote the last non-destructive button
+    if (primaryList.empty() && !secondaryList.empty() && buttons.size() == 1) {
+        primaryList.push_back(secondaryList.back());
+        secondaryList.pop_back();
+    }
+
+    auto makeSheetButton = [this](const XojMsgBox::Button& b, const char* cssClass) {
+        GtkWidget* btn = gtk_button_new_with_label(b.label.c_str());
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, TRUE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "modal-sheet-btn");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), cssClass);
+        g_object_set_data(G_OBJECT(btn), "modal-response", GINT_TO_POINTER(b.response));
+        g_signal_connect(btn, "clicked", G_CALLBACK(onModalButtonClicked), this);
+        return btn;
+    };
+
+    for (const auto* b: destructiveList) {
+        GtkWidget* btn = makeSheetButton(*b, "sheet-btn-destructive");
+        gtk_box_pack_start(GTK_BOX(this->modalButtonRow), btn, FALSE, FALSE, 0);
+    }
+
+    for (const auto* b: secondaryList) {
+        GtkWidget* btn = makeSheetButton(*b, "sheet-btn-secondary");
+        gtk_box_pack_start(GTK_BOX(rightBtnBox), btn, FALSE, FALSE, 0);
+        if (!this->modalHasCancel) {
+            this->modalHasCancel = true;
+            this->modalCancelResponse = b->response;
+        }
+    }
+
+    for (const auto* b: primaryList) {
+        GtkWidget* btn = makeSheetButton(*b, "sheet-btn-primary");
+        gtk_box_pack_start(GTK_BOX(rightBtnBox), btn, FALSE, FALSE, 0);
+        if (!this->modalHasDefault) {
+            this->modalHasDefault = true;
+            this->modalDefaultResponse = b->response;
+            this->modalDefaultBtn = btn;
+        }
+        if (buttons.size() == 1 && !this->modalHasCancel) {
+            this->modalHasCancel = true;
+            this->modalCancelResponse = b->response;
+        }
+    }
+
+    gtk_box_pack_end(GTK_BOX(this->modalButtonRow), rightBtnBox, FALSE, FALSE, 0);
+    gtk_widget_show_all(this->modalButtonRow);
+
+    this->modalCallback = std::move(callback);
+    this->modalSheetActive = true;
+
+    stopModalSheetAnimation();
+    this->modalAnimAlpha = 0.0;
+    gtk_widget_set_opacity(this->modalCardBox, 0.0);
+    gtk_widget_show(this->modalScrimEventBox);
+    gtk_grab_add(this->modalScrimEventBox);
+    this->modalGrabbed = true;
+    if (this->modalDefaultBtn) {
+        gtk_widget_grab_focus(this->modalDefaultBtn);
+    }
+
+    this->modalAnimStartUs = g_get_monotonic_time();
+    this->modalAnimTickId =
+            gtk_widget_add_tick_callback(this->modalScrimEventBox, onModalSheetTick, this, nullptr);
+    return true;
+}
+
+void MainWindow::dismissModalSheet(int response) {
+    if (!this->modalSheetActive) {
+        return;
+    }
+    this->modalSheetActive = false;
+    stopModalSheetAnimation();
+    if (this->modalGrabbed && this->modalScrimEventBox) {
+        gtk_grab_remove(this->modalScrimEventBox);
+        this->modalGrabbed = false;
+    }
+    if (this->modalScrimEventBox) {
+        gtk_widget_hide(this->modalScrimEventBox);
+    }
+    if (this->mainOverlayWidget) {
+        gtk_widget_queue_draw(GTK_WIDGET(this->mainOverlayWidget));
+    }
+    if (this->xournal) {
+        this->xournal->requestFocus();
+    }
+
+    auto cb = std::move(this->modalCallback);
+    this->modalCallback = nullptr;
+    if (cb) {
+        Util::execInUiThread([callback = std::move(cb), response]() mutable { callback(response); });
+    }
+}
+
+gboolean MainWindow::onModalSheetTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const gint64 elapsedUs = g_get_monotonic_time() - self->modalAnimStartUs;
+    const double t = std::clamp(static_cast<double>(elapsedUs) / 140000.0, 0.0, 1.0);
+    const double inv = 1.0 - t;
+    const double ease = 1.0 - inv * inv * inv;
+
+    self->modalAnimAlpha = ease;
+    if (self->modalCardBox) {
+        gtk_widget_set_opacity(self->modalCardBox, ease);
+    }
+    gtk_widget_queue_draw(widget);
+
+    if (t >= 1.0) {
+        self->modalAnimAlpha = 1.0;
+        self->modalAnimTickId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+gboolean MainWindow::onModalScrimDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    if (!self || !self->modalSheetActive) {
+        return FALSE;
+    }
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    if (self->darkMode) {
+        cairo_set_source_rgba(cr, 0.020, 0.031, 0.055, 0.48 * self->modalAnimAlpha);
+    } else {
+        cairo_set_source_rgba(cr, 0.059, 0.090, 0.165, 0.22 * self->modalAnimAlpha);
+    }
+    cairo_rectangle(cr, 0.0, 0.0, w, h);
+    cairo_fill(cr);
+    cairo_restore(cr);
+    return FALSE;
+}
+
+gboolean MainWindow::onModalCardDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    const double pad = 28.0;
+    const double cw = std::max(0.0, w - pad * 2.0);
+    const double ch = std::max(0.0, h - pad * 2.0);
+    const double r = 16.0;
+    const bool dark = self && self->darkMode;
+
+    cairo_save(cr);
+    // Smooth 10-step soft ambient drop shadow (zero stepped rings or Win32 CSS artifacts)
+    for (int i = 10; i >= 1; --i) {
+        const double spread = i * 1.45;
+        const double offsetY = 1.5 + i * 0.95;
+        const double t = static_cast<double>(11 - i) / 10.0;  // 0.1 outer -> 1.0 inner
+        const double alpha = dark ? (0.018 + 0.034 * t * t) : (0.008 + 0.016 * t * t);
+        drawSheetRoundedRect(cr, pad - spread, pad + offsetY - spread * 0.35, cw + spread * 2.0,
+                             ch + spread * 1.35, r + spread);
+        if (dark) {
+            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, alpha);
+        } else {
+            cairo_set_source_rgba(cr, 0.059, 0.090, 0.165, alpha);
+        }
+        cairo_fill(cr);
+    }
+
+    // Crisp main sheet card body + subtle hairline border
+    drawSheetRoundedRect(cr, pad, pad, cw, ch, r);
+    if (dark) {
+        cairo_set_source_rgba(cr, 0.145, 0.165, 0.204, 1.0);  // #252A34 warm slate
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+    } else {
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);  // #FFFFFF clean paper
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.059, 0.090, 0.165, 0.08);
+    }
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+    return FALSE;
+}
+
+gboolean MainWindow::onModalScrimSwallowEvent(GtkWidget*, GdkEvent*, gpointer) { return TRUE; }
+
+void MainWindow::onModalButtonClicked(GtkButton* btn, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const int response = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "modal-response"));
+    self->dismissModalSheet(response);
+}
+
 void MainWindow::toggleDarkTheme() {
     Settings* settings = control->getSettings();
     const bool nextDark = !this->darkMode;
+
+    // Capture current overlay visual before flipping theme for Telegram-style circular reveal
+    bool canAnimate = false;
+    cairo_surface_t* capturedSurface = nullptr;
+    if (this->window && gtk_widget_get_realized(this->window) && this->mainOverlayWidget && this->themeRevealArea) {
+        GtkWidget* ovWidget = GTK_WIDGET(this->mainOverlayWidget);
+        const int ovW = gtk_widget_get_allocated_width(ovWidget);
+        const int ovH = gtk_widget_get_allocated_height(ovWidget);
+        if (ovW > 40 && ovH > 40) {
+            capturedSurface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ovW, ovH);
+            if (cairo_surface_status(capturedSurface) == CAIRO_STATUS_SUCCESS) {
+                cairo_t* snapCr = cairo_create(capturedSurface);
+                gtk_widget_draw(ovWidget, snapCr);
+                cairo_destroy(snapCr);
+
+                double ox = ovW - 88.0;
+                double oy = 30.0;
+                if (this->themeToggleIconArea && gtk_widget_get_mapped(this->themeToggleIconArea)) {
+                    const int iw = gtk_widget_get_allocated_width(this->themeToggleIconArea);
+                    const int ih = gtk_widget_get_allocated_height(this->themeToggleIconArea);
+                    int tx = 0;
+                    int ty = 0;
+                    if (gtk_widget_translate_coordinates(this->themeToggleIconArea, ovWidget, iw / 2, ih / 2, &tx,
+                                                         &ty)) {
+                        ox = tx;
+                        oy = ty;
+                    }
+                }
+                this->themeRevealOriginX = ox;
+                this->themeRevealOriginY = oy;
+                this->themeRevealMaxRadius =
+                        std::hypot(std::max(ox, ovW - ox), std::max(oy, ovH - oy)) + 12.0;
+                this->themeRevealToDark = nextDark;
+                canAnimate = true;
+            } else {
+                cairo_surface_destroy(capturedSurface);
+                capturedSurface = nullptr;
+            }
+        }
+    }
+
+    stopThemeRevealAnimation();
     settings->setThemeVariant(nextDark ? THEME_VARIANT_FORCE_DARK : THEME_VARIANT_FORCE_LIGHT);
     updateColorscheme();
+
+    if (canAnimate && capturedSurface && this->themeRevealArea) {
+        this->themeSnapshotSurface = capturedSurface;
+        this->themeRevealProgress = 0.0;
+        this->themeRevealStartUs = g_get_monotonic_time();
+        gtk_widget_show(this->themeRevealArea);
+        gtk_widget_queue_draw(this->themeRevealArea);
+        this->themeRevealTickId =
+                gtk_widget_add_tick_callback(this->themeRevealArea, onThemeRevealTick, this, nullptr);
+    } else if (capturedSurface) {
+        cairo_surface_destroy(capturedSurface);
+    }
 }
 
 void MainWindow::toggleMenubarVisibility() {

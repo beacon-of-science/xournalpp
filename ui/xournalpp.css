@@ -300,22 +300,27 @@ window.darkMode popover.toolbar button:checked {
     border-color: transparent;
 }
 
-/* Primary tool buttons inside animated toolbars let the Cairo sliding pill render behind them */
-toolbar.modern-animated-toolbar button:checked {
+/* Both primary tool buttons and line-segment thickness buttons let the Cairo sliding pills render behind them */
+toolbar.modern-animated-toolbar button:checked,
+toolbar.modern-animated-toolbar button.modern-thickness-btn:checked {
     background-color: transparent;
     border-color: transparent;
     box-shadow: none;
 }
 
-/* Real line-segment thickness buttons keep their crisp soft-blue active pill (#E7EFFF) */
-toolbar.modern-animated-toolbar button.modern-thickness-btn:checked,
 toolbar button.modern-thickness-btn:checked {
     background-color: @studio_accent_soft;
     border-color: transparent;
     border-radius: 9px;
 }
 
-window.darkMode toolbar.modern-animated-toolbar button.modern-thickness-btn:checked,
+window.darkMode toolbar.modern-animated-toolbar button:checked,
+window.darkMode toolbar.modern-animated-toolbar button.modern-thickness-btn:checked {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+}
+
 window.darkMode toolbar button.modern-thickness-btn:checked {
     background-color: rgba(71, 123, 234, 0.26);
     border-color: transparent;
@@ -699,13 +704,266 @@ window.darkMode #sidebar {
     background-image: none;
     border: none;
     border-bottom: 1px solid @studio_divider_light;
-    min-height: 52px;
-    padding: 10px 18px;
+    min-height: 56px;
+    padding: 9px 14px;
 }
 
 window.darkMode #sidebar .inline-toolbar,
 window.darkMode .sidebar-header-bar {
     border-bottom: 1px solid @studio_divider_dark;
+}
+
+/* Sidebar Segmented Pill Switcher ([ 目录 | 页面 ]) — GoodNotes / Notability calm tone */
+.sidebar-segmented-control {
+    background-color: #EAEFF5;
+    border-radius: 8px;
+    padding: 2px;
+}
+
+window.darkMode .sidebar-segmented-control {
+    background-color: #161920;
+}
+
+#sidebar .sidebar-segmented-control button.sidebar-seg-btn {
+    min-width: 56px;
+    min-height: 32px;
+    padding: 3px 12px;
+    border-radius: 6px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    font-size: 15.5px;
+    font-weight: 600;
+    color: #64748B;
+    transition: color 130ms ease;
+}
+
+#sidebar .sidebar-segmented-control button.sidebar-seg-btn:hover {
+    color: #334155;
+}
+
+#sidebar .sidebar-segmented-control button.sidebar-seg-btn:checked {
+    color: #1E293B;
+}
+
+window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn {
+    color: #8E9BAE;
+}
+
+window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn:hover {
+    color: #CBD5E1;
+}
+
+window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn:checked {
+    color: #F1F5F9;
+}
+
+/* Editorial PDF Outline / Table of Contents (GoodNotes / Notability / Drawboard inspired) */
+.modern-toc-root {
+    background-color: transparent;
+}
+
+.modern-toc-toolbar {
+    padding: 10px 10px 6px 10px;
+}
+
+entry.modern-toc-search {
+    min-height: 35px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background-color: #EDF0F5;
+    background-image: none;
+    box-shadow: none;
+    font-size: 15px;
+    color: @studio_text_light;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+entry.modern-toc-search:focus {
+    background-color: #FFFFFF;
+    border-color: rgba(41, 95, 207, 0.35);
+    box-shadow: none;
+}
+
+window.darkMode entry.modern-toc-search {
+    background-color: rgba(255, 255, 255, 0.055);
+    border-color: transparent;
+    color: @studio_text_dark;
+}
+
+window.darkMode entry.modern-toc-search:focus {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(138, 176, 248, 0.36);
+    box-shadow: none;
+}
+
+#sidebar button.modern-toc-action-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 5px;
+    border-radius: 8px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 130ms ease;
+}
+
+#sidebar button.modern-toc-action-btn:hover {
+    background-color: rgba(36, 52, 74, 0.06);
+}
+
+window.darkMode #sidebar button.modern-toc-action-btn {
+    background-color: transparent;
+    border: none;
+}
+
+window.darkMode #sidebar button.modern-toc-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+
+.modern-toc-list {
+    padding: 2px 0 18px 0;
+}
+
+.modern-toc-row {
+    min-height: 36px;
+    padding: 4px 10px 4px 6px;
+    border-radius: 7px;
+    background-color: transparent;
+    transition: background-color 120ms ease;
+}
+
+.modern-toc-row.hovered {
+    background-color: rgba(36, 52, 74, 0.045);
+}
+
+.modern-toc-row.active {
+    background-color: #E9EFFA;
+}
+
+window.darkMode .modern-toc-row.hovered {
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+window.darkMode .modern-toc-row.active {
+    background-color: rgba(255, 255, 255, 0.085);
+}
+
+#sidebar button.modern-toc-expander {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
+    border-radius: 5px;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+#sidebar button.modern-toc-expander:hover {
+    background-color: rgba(36, 52, 74, 0.08);
+}
+
+window.darkMode #sidebar button.modern-toc-expander:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+.toc-title-root {
+    font-size: 16px;
+    font-weight: 600;
+    color: #263447;
+}
+
+.toc-title-child {
+    font-size: 15px;
+    font-weight: 400;
+    color: #4D5E73;
+}
+
+window.darkMode .toc-title-root {
+    color: #E6ECF4;
+}
+
+window.darkMode .toc-title-child {
+    color: #AAB6C7;
+}
+
+.modern-toc-row.active .toc-title-root,
+.modern-toc-row.active .toc-title-child {
+    color: #2350B2;
+    font-weight: 600;
+}
+
+window.darkMode .modern-toc-row.active .toc-title-root,
+window.darkMode .modern-toc-row.active .toc-title-child {
+    color: #F8FAFC;
+    font-weight: 600;
+}
+
+/* Pure right-aligned tabular page number (no pill box clutter) */
+.modern-toc-badge {
+    font-size: 14px;
+    font-weight: 500;
+    font-style: normal;
+    min-width: 22px;
+    padding: 0 2px;
+    border-radius: 0;
+    background-color: transparent;
+    color: #8492A6;
+}
+
+window.darkMode .modern-toc-badge {
+    background-color: transparent;
+    color: #7D8B9F;
+}
+
+.modern-toc-row.active .modern-toc-badge {
+    background-color: transparent;
+    color: #2350B2;
+    font-weight: 600;
+}
+
+window.darkMode .modern-toc-row.active .modern-toc-badge {
+    background-color: transparent;
+    color: #CBD5E1;
+    font-weight: 600;
+}
+
+.modern-toc-empty {
+    font-size: 15.5px;
+    color: @studio_muted_light;
+}
+
+window.darkMode .modern-toc-empty {
+    color: @studio_muted_dark;
+}
+
+/* Quick Tool-Switch Micro-Toast */
+.quick-tool-toast {
+    background-color: rgba(255, 255, 255, 0.96);
+    border: 1px solid @studio_divider_light;
+    border-radius: 999px;
+    box-shadow: 0 8px 22px rgba(24, 38, 63, 0.12);
+    padding: 8px 18px;
+}
+
+window.darkMode .quick-tool-toast {
+    background-color: rgba(36, 41, 51, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44);
+}
+
+.quick-tool-toast-label {
+    font-size: 16px;
+    font-weight: 600;
+    color: @studio_text_light;
+}
+
+window.darkMode .quick-tool-toast-label {
+    color: @studio_text_dark;
 }
 
 .sidebar-header-title {
@@ -960,30 +1218,129 @@ image.flying-icon.TR {
 }
 
 /* =========================================================
- * Modern High-DPI Message Dialogs (XojMsgBox)
+ * Native Borderless In-Window Modal Sheet (macOS / iPadOS / GoodNotes style)
+ * ========================================================= */
+
+.modal-sheet-card {
+    background-color: transparent;
+}
+
+.modal-sheet-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: #1E293B;
+}
+
+.modal-sheet-body {
+    font-size: 15px;
+    font-weight: 400;
+    color: #64748B;
+}
+
+window.darkMode .modal-sheet-title {
+    color: #F1F5F9;
+}
+
+window.darkMode .modal-sheet-body {
+    color: #94A3B8;
+}
+
+button.modal-sheet-btn {
+    min-height: 38px;
+    border-radius: 9px;
+    border: none;
+    background-image: none;
+    box-shadow: none;
+    font-size: 15.5px;
+    font-weight: 600;
+    outline: none;
+    transition: background-color 120ms ease;
+}
+
+button.modal-sheet-btn.sheet-btn-destructive {
+    background-color: transparent;
+    color: #C63B33;
+    padding: 0 12px;
+    min-width: 64px;
+}
+
+button.modal-sheet-btn.sheet-btn-destructive:hover {
+    background-color: rgba(198, 59, 51, 0.09);
+}
+
+window.darkMode button.modal-sheet-btn.sheet-btn-destructive {
+    color: #F0756E;
+}
+
+window.darkMode button.modal-sheet-btn.sheet-btn-destructive:hover {
+    background-color: rgba(240, 117, 110, 0.14);
+}
+
+button.modal-sheet-btn.sheet-btn-secondary {
+    background-color: #EFF2F6;
+    color: #334155;
+    padding: 0 16px;
+    min-width: 84px;
+}
+
+button.modal-sheet-btn.sheet-btn-secondary:hover {
+    background-color: #E3E8EF;
+}
+
+window.darkMode button.modal-sheet-btn.sheet-btn-secondary {
+    background-color: #323846;
+    color: #CBD5E1;
+}
+
+window.darkMode button.modal-sheet-btn.sheet-btn-secondary:hover {
+    background-color: #3C4354;
+}
+
+button.modal-sheet-btn.sheet-btn-primary {
+    background-color: #295FCF;
+    color: #FFFFFF;
+    padding: 0 20px;
+    min-width: 92px;
+}
+
+button.modal-sheet-btn.sheet-btn-primary:hover {
+    background-color: #214FA8;
+}
+
+window.darkMode button.modal-sheet-btn.sheet-btn-primary {
+    background-color: #3B71E0;
+    color: #FFFFFF;
+}
+
+window.darkMode button.modal-sheet-btn.sheet-btn-primary:hover {
+    background-color: #4B80EE;
+}
+
+/* =========================================================
+ * Fallback Modern High-DPI Message Dialogs (XojMsgBox)
  * ========================================================= */
 
 dialog.modern-msg-dialog,
 messagedialog.modern-msg-dialog {
     background-color: #FFFFFF;
-    color: #24344A;
+    color: #1E293B;
 }
 
 dialog.modern-msg-dialog.darkMode,
 messagedialog.modern-msg-dialog.darkMode {
-    background-color: #242933;
+    background-color: #252A34;
     color: #F1F5F9;
 }
 
 messagedialog.modern-msg-dialog .dialog-vbox,
 dialog.modern-msg-dialog .dialog-vbox {
-    padding: 22px 26px 12px 26px;
+    padding: 24px 26px 12px 26px;
 }
 
 messagedialog.modern-msg-dialog box.vertical > label:first-child {
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 700;
-    color: #24344A;
+    color: #1E293B;
     margin-bottom: 6px;
 }
 
@@ -992,14 +1349,14 @@ messagedialog.modern-msg-dialog.darkMode box.vertical > label:first-child {
 }
 
 messagedialog.modern-msg-dialog box.vertical > label + label {
-    font-size: 16.5px;
+    font-size: 15px;
     font-weight: 400;
-    color: @studio_muted_light;
+    color: #64748B;
     margin-top: 4px;
 }
 
 messagedialog.modern-msg-dialog.darkMode box.vertical > label + label {
-    color: @studio_muted_dark;
+    color: #94A3B8;
 }
 
 dialog.modern-msg-dialog .dialog-action-area,
@@ -1010,17 +1367,18 @@ messagedialog.modern-msg-dialog .dialog-action-area {
 
 dialog.modern-msg-dialog .dialog-action-area button,
 messagedialog.modern-msg-dialog .dialog-action-area button {
-    min-width: 110px;
-    min-height: 44px;
-    padding: 8px 20px;
-    margin: 0 6px;
-    border-radius: 11px;
-    font-size: 17.5px;
+    min-width: 88px;
+    min-height: 38px;
+    padding: 6px 16px;
+    margin: 0 5px;
+    border-radius: 9px;
+    font-size: 15.5px;
     font-weight: 600;
     outline: none;
+    border: none;
     background-image: none;
     box-shadow: none;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 120ms ease;
 }
 
 dialog.modern-msg-dialog button.dialog-btn-primary,
@@ -1028,61 +1386,70 @@ messagedialog.modern-msg-dialog button.dialog-btn-primary {
     background-color: #295FCF;
     background-image: none;
     color: #FFFFFF;
-    border: 1px solid #295FCF;
 }
 
 dialog.modern-msg-dialog button.dialog-btn-primary:hover,
 messagedialog.modern-msg-dialog button.dialog-btn-primary:hover {
-    background-color: #2250B5;
-    border-color: #2250B5;
+    background-color: #214FA8;
+}
+
+dialog.modern-msg-dialog.darkMode button.dialog-btn-primary,
+messagedialog.modern-msg-dialog.darkMode button.dialog-btn-primary {
+    background-color: #3B71E0;
+    color: #FFFFFF;
+}
+
+dialog.modern-msg-dialog.darkMode button.dialog-btn-primary:hover,
+messagedialog.modern-msg-dialog.darkMode button.dialog-btn-primary:hover {
+    background-color: #4B80EE;
 }
 
 dialog.modern-msg-dialog button.dialog-btn-danger,
 messagedialog.modern-msg-dialog button.dialog-btn-danger {
-    background-color: #FFF5F5;
+    background-color: transparent;
     background-image: none;
-    color: #C83A32;
-    border: 1px solid #F5C2C0;
+    color: #C63B33;
+    border: none;
 }
 
 dialog.modern-msg-dialog button.dialog-btn-danger:hover,
 messagedialog.modern-msg-dialog button.dialog-btn-danger:hover {
-    background-color: #FEE4E2;
+    background-color: rgba(198, 59, 51, 0.09);
 }
 
 dialog.modern-msg-dialog.darkMode button.dialog-btn-danger,
 messagedialog.modern-msg-dialog.darkMode button.dialog-btn-danger {
-    background-color: rgba(239, 68, 68, 0.14);
-    color: #FCA5A5;
-    border: 1px solid rgba(239, 68, 68, 0.32);
+    background-color: transparent;
+    color: #F0756E;
+    border: none;
 }
 
 dialog.modern-msg-dialog.darkMode button.dialog-btn-danger:hover,
 messagedialog.modern-msg-dialog.darkMode button.dialog-btn-danger:hover {
-    background-color: rgba(239, 68, 68, 0.24);
+    background-color: rgba(240, 117, 110, 0.14);
 }
 
 dialog.modern-msg-dialog button.dialog-btn-secondary,
 messagedialog.modern-msg-dialog button.dialog-btn-secondary {
-    background-color: #F3F5F8;
+    background-color: #EFF2F6;
     background-image: none;
-    color: #24344A;
-    border: 1px solid #DFE4EB;
+    color: #334155;
+    border: none;
 }
 
 dialog.modern-msg-dialog button.dialog-btn-secondary:hover,
 messagedialog.modern-msg-dialog button.dialog-btn-secondary:hover {
-    background-color: #E7ECF2;
+    background-color: #E3E8EF;
 }
 
 dialog.modern-msg-dialog.darkMode button.dialog-btn-secondary,
 messagedialog.modern-msg-dialog.darkMode button.dialog-btn-secondary {
-    background-color: #303746;
-    color: #E2E8F0;
-    border: 1px solid #3E4759;
+    background-color: #323846;
+    color: #CBD5E1;
+    border: none;
 }
 
 dialog.modern-msg-dialog.darkMode button.dialog-btn-secondary:hover,
 messagedialog.modern-msg-dialog.darkMode button.dialog-btn-secondary:hover {
-    background-color: #3A4254;
+    background-color: #3C4354;
 }

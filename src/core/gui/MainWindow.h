@@ -24,7 +24,10 @@
 #include <glib.h>         // for gpointer, gboolean, gint
 #include <gtk/gtk.h>      // for GtkWidget, GtkCheckMenu...
 
+#include "util/Color.h"
 #include "util/Point.h"
+#include "util/XojMsgBox.h"
+#include "util/move_only_function.h"
 #include "util/raii/GObjectSPtr.h"
 
 #include "GladeGui.h"            // for GladeGui
@@ -110,6 +113,13 @@ public:
     bool isTopPillVisible() const;
     int getTopPillClearance() const;
     void notifyToolColorChanged();
+    void showQuickToolToast(const std::string& label, Color accentColor, bool isEraser);
+    double getThemeGlyphProgress() const { return themeGlyphProgress; }
+    bool showModalSheet(const std::string& markupMain, const std::string& secondary,
+                        const std::vector<XojMsgBox::Button>& buttons,
+                        xoj::util::move_only_function<void(int)>& callback);
+    void dismissModalSheet(int response);
+    bool isModalSheetActive() const { return modalSheetActive; }
 
     void updateScrollbarSidebarPosition();
 
@@ -153,6 +163,12 @@ private:
     void applyTopPillScaleTier(PillScaleTier tier);
     void stopSidebarAnimation();
     void finalizeSidebarHide();
+    void stopThemeRevealAnimation();
+    void stopThemeGlyphAnimation();
+    void startThemeGlyphAnimation(bool toDark);
+    void stopToolToastAnimation();
+    void stopModalSheetAnimation();
+    void initModalSheetOverlay(GtkOverlay* overlay);
 
     void createToolbar();
 
@@ -180,6 +196,19 @@ private:
                                 guint info, guint time, MainWindow* win);
 
     static gboolean onSidebarAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onThemeRevealDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onThemeRevealTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onThemeGlyphTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onToolToastTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onToolToastDotDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static bool handleCustomSheetRequest(GtkWindow* targetWin, const std::string& markupMain,
+                                         const std::string& secondary, const std::vector<XojMsgBox::Button>& buttons,
+                                         xoj::util::move_only_function<void(int)>& callback);
+    static gboolean onModalScrimDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onModalCardDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onModalScrimSwallowEvent(GtkWidget* widget, GdkEvent* event, gpointer userData);
+    static gboolean onModalSheetTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static void onModalButtonClicked(GtkButton* btn, gpointer userData);
 
     /**
      * Load Overall CSS file with custom icons, other styling and potentially, user changes
@@ -200,12 +229,14 @@ private:
     std::unique_ptr<FloatingHud> floatingHud;
     std::vector<std::unique_ptr<ModernToolbarAnimator>> toolbarAnimators;
 
+    GtkWidget* headerBarRevealer = nullptr;
     GtkWidget* headerBarOverlay = nullptr;
     GtkWidget* lbHeaderDocTitle = nullptr;
     GtkWidget* lbSidebarPageCount = nullptr;
     GtkWidget* topPillShelf = nullptr;
     GtkWidget* topPillRevealer = nullptr;
     GtkWidget* topPillContainer = nullptr;
+    GtkWidget* pillExitFocusRevealer = nullptr;
     GtkWidget* pillExitFocusBox = nullptr;
     PillScaleTier pillScaleTier = PillScaleTier::Large;
     guint pillResizeIdleId = 0;
@@ -213,6 +244,55 @@ private:
     GtkWidget* themeToggleIconArea = nullptr;
     GtkWidget* menuToggleIconArea = nullptr;
     GtkWidget* focusToggleIconArea = nullptr;
+    GtkOverlay* mainOverlayWidget = nullptr;
+
+    // Circular theme reveal overlay animation state
+    GtkWidget* themeRevealArea = nullptr;
+    cairo_surface_t* themeSnapshotSurface = nullptr;
+    double themeRevealOriginX = 0.0;
+    double themeRevealOriginY = 0.0;
+    double themeRevealMaxRadius = 0.0;
+    double themeRevealProgress = 1.0;
+    bool themeRevealToDark = false;
+    gint64 themeRevealStartUs = 0;
+    gint64 themeRevealDurationUs = 420000;
+    guint themeRevealTickId = 0;
+
+    // Sun <-> Moon rotational morph state (0.0 = moon, 1.0 = sun)
+    bool themeGlyphInitialized = false;
+    double themeGlyphProgress = 0.0;
+    double themeGlyphFrom = 0.0;
+    double themeGlyphTarget = 0.0;
+    gint64 themeGlyphStartUs = 0;
+    guint themeGlyphTickId = 0;
+
+    // Quick tool-switch micro-toast state
+    GtkWidget* toolToastWidget = nullptr;
+    GtkWidget* toolToastDot = nullptr;
+    GtkWidget* toolToastLabel = nullptr;
+    Color toolToastColor{0xFF295FCFU};
+    bool toolToastIsEraser = false;
+    gint64 toolToastStartUs = 0;
+    guint toolToastTickId = 0;
+
+    // Native borderless in-window modal sheet state
+    GtkWidget* modalScrimEventBox = nullptr;
+    GtkWidget* modalCardBox = nullptr;
+    GtkWidget* modalTitleLabel = nullptr;
+    GtkWidget* modalBodyLabel = nullptr;
+    GtkWidget* modalButtonRow = nullptr;
+    GtkWidget* modalDefaultBtn = nullptr;
+    bool modalSheetActive = false;
+    bool modalGrabbed = false;
+    bool modalHasCancel = false;
+    int modalCancelResponse = GTK_RESPONSE_CANCEL;
+    bool modalHasDefault = false;
+    int modalDefaultResponse = GTK_RESPONSE_OK;
+    double modalAnimAlpha = 0.0;
+    gint64 modalAnimStartUs = 0;
+    guint modalAnimTickId = 0;
+    xoj::util::move_only_function<void(int)> modalCallback;
+
     bool studioDockMode = false;
     bool focusMode = false;
     bool preFocusSidebarVisible = true;

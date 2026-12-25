@@ -17,8 +17,8 @@
 
 #include <gtk/gtk.h>  // for GtkWidget, Gtk...
 
-#include "model/DocumentChangeType.h"                  // for DocumentChange...
-#include "model/DocumentListener.h"                    // for DocumentListener
+#include "model/DocumentChangeType.h"  // for DocumentChange...
+#include "model/DocumentListener.h"    // for DocumentListener
 
 class AbstractSidebarPage;
 class Control;
@@ -88,49 +88,43 @@ public:
     void documentChanged(DocumentChangeType type) override;
 
 private:
-    /**
-     * Page selected
-     */
     static void buttonClicked(GtkButton* button, SidebarTabButton* buttonData);
+    static gboolean onSegDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onSegTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
 
-    /**
-     * Show/hide tabs based on whether they have content. Select first active tab (page).
-     */
     void updateVisibleTabs();
-
+    bool findActiveSegRect(GdkRectangle& outRect) const;
+    void startSegTickIfNeeded();
+    void stopSegTick();
 
 private:
     Control* control = nullptr;
 
-    /**
-     * The sidebar pages
-     */
     std::vector<std::unique_ptr<AbstractSidebarPage>> tabs;
 
-    /**
-     * The bar with the tab selection
-     */
+    GtkWidget* lbSidebarTitle = nullptr;
     GtkBox* tbSelectTab = nullptr;
-
-    /**
-     * The close button of the sidebar
-     */
     GtkWidget* buttonCloseSidebar = nullptr;
-
-    /**
-     * The current visible page in the sidebar
-     */
+    GtkWidget* sidebarContents = nullptr;
+    GtkWidget* sidebarStack = nullptr;
     GtkWidget* visibleTab = nullptr;
 
-    /**
-     * Current active page
-     */
     size_t currentTabIdx{0};
 
-    /**
-     * The sidebarContents widget
-     */
-    GtkWidget* sidebarContents = nullptr;
+    // Segmented control sliding active pill animation state
+    gulong segDrawHandlerId = 0;
+    guint segTickId = 0;
+    gint64 segLastTimeUs = 0;
+    bool segHasCurrent = false;
+    bool segHasTarget = false;
+    double segCurrX = 0.0;
+    double segCurrY = 0.0;
+    double segCurrW = 0.0;
+    double segCurrH = 0.0;
+    double segTargetX = 0.0;
+    double segTargetY = 0.0;
+    double segTargetW = 0.0;
+    double segTargetH = 0.0;
 };
 
 class SidebarTabButton {

@@ -51,6 +51,14 @@ public:
     };
 
     /**
+     * Optional custom in-window modal sheet handler (returns true if handled natively inside targetWin).
+     */
+    using CustomSheetHandler = bool (*)(GtkWindow* targetWin, const std::string& markupMain,
+                                        const std::string& secondary, const std::vector<Button>& buttons,
+                                        xoj::util::move_only_function<void(int)>& callback);
+    static void setCustomSheetHandler(CustomSheetHandler handler);
+
+    /**
      * Set window for messages without window
      */
     static void setDefaultWindow(GtkWindow* win);
