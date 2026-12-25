@@ -1,335 +1,121 @@
-# <img src="ui/pixmaps/com.github.xournalpp.xournalpp.svg" align="left" width="100" height="100">  <br> Xournal++
+<p align="center">
+  <img src="ui/pixmaps/com.github.xournalpp.xournalpp.svg" width="96" height="96" alt="Xournal++ Studio Icon" />
+</p>
 
+<h1 align="center">Xournal++ Studio</h1>
 
-[![Build Status](https://dev.azure.com/xournalpp/xournalpp/_apis/build/status/CI?branchName=master)](https://dev.azure.com/xournalpp/xournalpp/_build/latest?definitionId=1&branchName=master)
+<p align="center">
+  受 GoodNotes 5 / Notability / Drawboard PDF 启发的现代化桌面手写与原生 PDF 批注定制版<br/>
+  <em>A modern, tablet-inspired UI &amp; native in-place PDF annotation fork of Xournal++</em>
+</p>
 
-<img src="readme/main.png" width=550px% title="Xournal++ on GNU/Linux"/>
+<p align="center">
+  <a href="https://github.com/beacon-of-science/xournalpp/releases">
+    <img src="https://img.shields.io/github/v/release/beacon-of-science/xournalpp?label=Release&color=295FCF" alt="Latest Release" />
+  </a>
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/License-GPL--2.0%2B-3A7D5C" alt="License GPL-2.0+" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-4B5563" alt="Platform Windows 10/11 x64" />
+  <a href="https://github.com/xournalpp/xournalpp">
+    <img src="https://img.shields.io/badge/Based%20on-Xournal%2B%2B%201.3.8-6B7280" alt="Based on Xournal++ 1.3.8" />
+  </a>
+</p>
 
-## Translations
+---
 
-Would you like to see Xournal++ in your own language? Translators are welcome to contribute to Xournal++.
+> **English Summary & Upstream Attribution**
+>
+> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking and seamless Windows PDF annotation workflows. Highlights include a frameless 144 DPI floating-island UI, native Windows 10/11 Aero Snap &amp; Win11 Snap Layout flyout, dual independent pen/highlighter palettes with true **Multiply** compositing, color-linked thickness previews, explicit Draw Line mode indicators, smart mouse-pan / stylus-write routing, and **in-place bidirectional PDF `/Subtype /Ink` persistence**.
+>
+> Huge thanks to the Xournal++ Core Team and original Xournal contributors. **Please do NOT report bugs or request features for this fork in the upstream `xournalpp/xournalpp` repository** — open issues [here](https://github.com/beacon-of-science/xournalpp/issues) instead.
 
-You can contribute translations on [Crowdin](https://crowdin.com/project/xournalpp/).
+---
 
-Interested in translating a new language? Discuss on [Matrix](https://matrix.to/#/#xournalpp_xournalpp:gitter.im) or create a [new issue](https://github.com/xournalpp/xournalpp/issues) to unlock the language on Crowdin.
+## 界面预览
 
-**Thanks in advance!**
+### 浅色模式 · 荧光笔暖→冷色板与正片叠底（Multiply）
 
-## Features
+![Xournal++ Studio 浅色模式](readme/studio-light.png)
 
-Xournal++ (/ˌzɚnl̟ˌplʌsˈplʌs/) is a hand note-taking software written in C++ with the target of flexibility, functionality and speed.
-Stroke recognizer and other parts are based on Xournal Code, which you can find at [SourceForge](http://sourceforge.net/projects/xournal/).
+### 深色模式 · 钢笔圆形墨水色板与一体化暗色顶栏
 
-Xournal++ features:
+![Xournal++ Studio 深色模式](readme/studio-dark.png)
 
-- Supports pressure-sensitive styluses and digital pen tables (e.g. Wacom, Huion, XP Pen, etc. tablets)
-- Paper backgrounds for note-taking, scratch paper, or whiteboarding
-- Annotate on top of PDFs
-- Select text from the background PDF, copy, highlight or underline it or strike it through
-- Follow links from the background PDF
-- Export to a variety of formats including SVG, PNG and PDF, both from the GUI and command line
-- Different drawing tools (e.g. pen, highlighter) and stroke styles (e.g. solid, dotted)
-- Shape drawing (line, arrow, circle, rectangle, spline)
-- Use the set-square and compass tools for measurements or as a guide for drawing straight lines, circular arcs and radii
-- Fill shape functionality
-- Shape resizing and rotation
-- Rotation and grid snapping for precise alignment of objects
-- Input stabilization for smoother writing/drawing
-- Text tool for adding text in different fonts, colors, and sizes
-- Enhanced support for image insertion
-- Eraser with multiple configurations
-- LaTeX support (requires a working LaTeX installation) with customizable template and a resizable editor with syntax highlighting
-- Sidebar containing page previews with advanced page sorting, PDF bookmarks and layers (can be individually hidden/edited)
-- Allows mapping different tools/colors etc. to stylus/mouse buttons
-- Customizable toolbar with multiple configurations, e.g. to optimize toolbar for portrait/landscape
-- Custom color palette support using the .gpl format
-- Page template definitions
-- Bug reporting, auto-save, and auto backup tools
-- Audio recording and playback alongside with handwritten notes
-- Multi language support (over 20 languages supported)
-- Plugins using Lua scripting
+### 荧光笔不透明度（20%～70%）与实时正片叠底预览
 
+![Xournal++ Studio 荧光笔不透明度调参卡片](readme/studio-palette-popover.png)
 
-<table>
-<tr>
-<td>
+---
 
-## GNU/Linux
+## 相比上游原版的核心改进
 
-<img src="readme/main.png" width=100% title="Xournal++ on GNU/Linux"/>
+### 1. PDF 原地双向可编辑批注（无需反复另存 `.xopp`）
+- 打开 PDF 后按 `Ctrl+S` 直接覆盖保存回原 PDF，新建空白笔记默认保存格式同样为 PDF。
+- 手写笔迹导出为标准 PDF `/Subtype /Ink` 矢量注释（荧光笔附带 `/BM /Multiply`），在 Edge、Drawboard PDF、Acrobat 等任意 PDF 阅读器中直接可见且可用橡皮擦编辑修改。
+- 重新用 Xournal++ Studio 打开已批注 PDF 时可无损还原并继续增删改，插入空白页的手写笔迹持久保留。
 
-</td><td>
+### 2. 平板级无边框悬浮 UI 与沉浸专注模式
+- **144 DPI 精调 64px 一体化顶栏**：左侧集中品牌菜单（可折叠传统菜单栏）、侧栏开关、带保存状态徽标的主保存键与撤销/重做；右侧集成搜索、读写模式、深浅色与专注模式切换。
+- **自适应居中悬浮工具岛**：按内容宽度紧凑居中，随窗口横向收窄自动折叠，配柔和阴影与圆角留白。
+- **细节与动效打磨**：大尺寸左侧页面缩略图、编辑风 PDF 目录树、无边框原生模态保存弹窗、圆形扩散深浅色主题切换动画、隐藏任务栏的沉浸专注模式。
+- **悬浮搜索卡**：移至右上角搜索图标下方，完整支持中文输入法（IME）与跨页绿色结果高亮。
 
-## Windows 10
+### 3. 钢笔 / 荧光笔双色系独立调色板与双质感线型
+- **双色系独立记忆**：钢笔（圆形色块，默认墨黑 `#222F40`）与荧光笔（圆角矩形色块，模拟扁平笔头）分别记忆各自的颜色与粗细，互不干扰，切换时带 `150ms` RGB 渐变与形态缩放过渡。
+- **暖→冷 6 色荧光笔预设**：
+  | 颜色 | 色值 | 推荐用途 |
+  | --- | --- | --- |
+  | 柠檬黄（默认） | `#FFDC33` | 重点、核心概念 |
+  | 蜜桃橙 | `#FF994D` | 考点、需要复习的内容 |
+  | 樱花粉 | `#FF779D` | 易错点、疑问 |
+  | 薰衣草紫 | `#B392FF` | 补充知识、关联内容 |
+  | 晴空蓝 | `#4DBAFF` | 公式、推导 |
+  | 薄荷绿 | `#48D996` | 定义、定理 |
+- **40% 默认不透明度 + 全链路 Multiply 正片叠底**：可在荧光笔右侧 `▾` 卡片中于 `20%～70%` 之间自由调节（含 `25% / 40% 默认 / 55% / 70%` 快捷档与白纸黑字实时预览），底层黑色文字保持清晰锐利不发灰。
+- **线型联动与橡皮自动隐藏**：粗细按钮实时跟随当前选中色绘制（钢笔为圆头墨水线段，荧光笔为 `16°` 斜切扁平荧光带）；切换到橡皮擦时自动隐藏线型选择区与前置分隔线。
+- **明确的「直线绘制」标注**：开启直线模式后，画布工具岛下方中央显示可点击的 `直线绘制 · 钢笔 / 荧光笔 ×` 胶囊并切换为带当前色圆点的十字准星光标；点击胶囊、再点当前画笔按钮或按 `Esc` 立即退出返回自由书写。
 
-<img src="readme/main-win.png" width=100% title="Xournal++ on Windows 10"/>
+### 4. 数位板 / 鼠标智能分流与效率快捷键
+- 自动区分输入设备：鼠标左键拖拽与滚轮负责平移/浏览页面，数位笔落笔即书写（可在顶栏一键切换鼠标直接书写）。
+- **`E` 键往返橡皮擦**（中文输入法安全）：按一下切换为 `1:1` 真实圆形范围橡皮擦，再按一下切回原画笔并伴随轻微状态微提示。
 
-</td></tr><tr><td>
+### 5. Windows 10/11 原生窗口体验与数学字体修复
+- 无边框窗口完整支持拖顶最大化、左右分屏 Aero Snap、**Windows 11 悬停最大化按钮 4 组 11 格分屏布局浮窗**（含通透磨砂预览框）与最大化/还原/最小化过渡动画；全屏或贴边分屏时自动关闭圆角。
+- 内置 Poppler 未嵌入 `Symbol` 字体替代修复（解决数学讲义中减号 `U+2212` 显示为方框或空白的问题）。
+- 注册 Windows 10/11 默认应用能力，可直接设为系统默认 PDF 查看与批注器。
 
-## macOS Catalina
+---
 
-<img src="readme/main-mac.png" width=100% title="Xournal++ on macOS Catalina"/>
+## 下载与使用（Windows 10/11 x64）
 
-</td><td>
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.1-win64-portable.zip`。
+2. 解压至任意不含受限权限的目录（例如 `D:\Xournal++-Studio\`）。
+3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装、已随附全部 GTK3 / Poppler / QPDF / Fontconfig 运行时）。
+4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选始终使用。
 
-## Xournal++ Mobile on Chromium OS
+> 提示：配置文件与上游 Xournal++ 共用 `%LOCALAPPDATA%\xournalpp\`，如你之前已安装官方版，首次启动会自动平滑迁移双色板默认设置。
 
-<img src="https://gitlab.com/TheOneWithTheBraid/xournalpp_mobile/-/raw/master/fastlane/metadata/android/en_US/images/tenInchScreenshots/03.png" width=100% title="Xournal++ Mobile on Chromium OS"/>
+---
 
-</td></tr><tr><td>
+## 从源码构建（Windows MSYS2 UCRT64）
 
-## Toolbar / Page Background / Layer
+完整跨平台依赖与构建指引请参阅：
+- [Windows 构建说明](readme/WindowsBuild.md)（及 [ARM64](readme/WindowsBuildArm.md)）
+- [Linux 构建说明](readme/LinuxBuild.md)
+- [macOS 构建说明](readme/MacBuild.md)
 
-Multiple page background, easy selectable on the toolbar
-<img src="readme/background.png" width=100% title="Changing the page background in Xournal++"/>
+在 MSYS2 UCRT64 环境中安装好依赖后：
 
-</td><td>
-
-## Layer sidebar and advanced layer selection
-
-<img src="readme/layer.png" width=100% title="Layers in Xournal++"/>
-
-</td></tr><tr><td>
-
-## Multiple predefined and fully customizable toolbars
-
-<img src="readme/toolbar.png" width=100% title="Custom toolbars in Xournal++"/>
-
-</td></tr></table>
-
-## User Guide
-
-Check out the [website](https://xournalpp.github.io/guide/overview/) for a detailed user guide.
-
-## Installing
-
-The official releases of Xournal++ can be found on the
-[Releases](https://github.com/xournalpp/xournalpp/releases) page. We provide
-binaries for Debian, Ubuntu, macOS and Windows.
-For other GNU/Linux distributions (or older/newer ones), we also provide an
-AppImage that is binary compatible with any distribution released around or
-after Ubuntu 22.04. For installing Xournal++ Mobile on handheld devices, please check out the [Mobile & web app section](#mobile--web-app)
-
-**A note for Ubuntu/Debian users**: The official binaries that we provide are
-only compatible with the _specific version of Debian or Ubuntu_ indicated by the
-file name. For example, if you are on Ubuntu 20.04, the binary whose name
-contains `Ubuntu-bionic` is _only_ compatible with Ubuntu 18.04. If your system
-is not one of the specific Debian or Ubuntu versions that are supported by the
-official binaries, we recommend you use either the PPA (Ubuntu only), the Flatpak, or the
-AppImage.
-
-There is also an _unstable_, [automated nightly
-release](https://github.com/xournalpp/xournalpp/releases/tag/nightly) that
-includes the very latest features and bug fixes.
-
-With the help of the community, Xournal++ is also available on official repositories
-of some popular GNU/Linux distros and platforms.
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/xournalpp.svg?columns=5)](https://repology.org/project/xournalpp/versions)
-
-
-### Debian
-
-On Debian bookworm and Debian sid the `xournalpp` package (stable version) is contained in the official repositories. Simply install via
-
-```sh
-sudo apt install xournalpp
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target xournalpp -j 12
 ```
 
-There are also the official [Stable releases](https://github.com/xournalpp/xournalpp/releases) and
-_unstable_ [automated nightly releases](https://github.com/xournalpp/xournalpp/releases/tag/nightly).
+---
 
-### Ubuntu and derivatives
+## 开源协议与致谢
 
-On distros based on Ubuntu 22.04 Jammy Jellyfish (and later) the `xournalpp` package (stable version) is contained in the official repositories.
-Simply install via
-
-```sh
-sudo apt install xournalpp
-```
-
-#### Stable PPA
-The latest stable version is available via the following [_unofficial_ PPA](https://github.com/xournalpp/xournalpp/issues/1013#issuecomment-692656810):
-
-```sh
-sudo add-apt-repository ppa:apandada1/xournalpp-stable
-sudo apt update
-sudo apt install xournalpp
-```
-
-#### Unstable PPA
-An _unstable_, nightly release is available for Ubuntu-based distributions via the following PPA:
-
-```sh
-sudo add-apt-repository ppa:andreasbutti/xournalpp-master
-sudo apt update
-sudo apt install xournalpp
-```
-
-This PPA is provided by the Xournal++ team. While it has the latest features and
-bug fixes, it has also not been tested thoroughly and may break periodically (we
-try our best not to break things, though).
-
-### Fedora
-
-The [released version of
-xournalpp](https://src.fedoraproject.org/rpms/xournalpp) is available in the
-[main repository](https://bodhi.fedoraproject.org/updates/?packages=xournalpp)
-via _Software_ application or the following command:
-
-```sh
-sudo dnf install xournalpp
-```
-
-or
-
-```sh
-pkcon install xournalpp
-```
-
-The bleeding edge packages synced to xournalpp git master on a daily basis are available from [COPR luya/xournalpp](https://copr.fedorainfracloud.org/coprs/luya/xournalpp/).
-[![Copr build status](https://copr.fedorainfracloud.org/coprs/luya/xournalpp/package/xournalpp/status_image/last_build.png)](https://copr.fedorainfracloud.org/coprs/luya/xournalpp/package/xournalpp/)
-
-### openSUSE
-
-On openSUSE Tumbleweed, the released version of Xournal++ is available from the
-main repository:
-
-```sh
-sudo zypper in xournalpp
-```
-
-For openSUSE Leap 15.0 and earlier, use the install link from
-[X11:Utilities](https://software.opensuse.org//download.html?project=X11%3AUtilities&package=xournalpp).
-
-For all versions of openSUSE, bleeding edge packages synced to xournalpp git
-master on a weekly basis are available from
-[home:badshah400:Staging](https://software.opensuse.org//download.html?project=home%3Abadshah400%3AStaging&package=xournalpp).
-
-### Arch Linux
-
-The latest stable release is available [in the [extra]
-repository](https://www.archlinux.org/packages/extra/x86_64/xournalpp/).
-
-To build the latest state of the master branch yourself, use [this AUR
-package](https://aur.archlinux.org/packages/xournalpp-git/).
-
-### Solus
-
-The latest stable release is available in the main repository:
-
-```sh
-sudo eopkg it xournalpp
-```
-
-
-### Chrome OS
-
-You can [enable the linux container](https://support.google.com/chromebook/answer/9145439?hl=en), and install the [Debian package](https://github.com/xournalpp/xournalpp?tab=readme-ov-file#debian) from the official Debian repositories.
-```sh
-sudo apt install xournalpp
-```
-
-### Flatpak
-
-The Xournal++ team officially supports a [FlatHub
-release](https://flathub.org/apps/details/com.github.xournalpp.xournalpp), which
-can be installed with
-
-```sh
-flatpak install flathub com.github.xournalpp.xournalpp
-```
-
-Note that for Xournal++ to work properly, you must have at least one GTK theme
-and one icon theme installed on Flatpak. To enable LaTeX support, you will also
-need to install the TeX Live extension:
-
-```sh
-flatpak install flathub org.freedesktop.Sdk.Extension.texlive
-```
-
-The Flatpak manifest can be found at the [Xournal++ Flatpak packaging
-repository](https://github.com/flathub/com.github.xournalpp.xournalpp), and all
-Flatpak-related packaging issues should be reported there.
-
-### Android
-
-Android is supported by Xournal++ Mobile. It can be downloaded [from F-Droid](https://f-droid.org/en/packages/online.xournal.mobile/) or you can [build](#building-the-mobile-app) it.
-
-
-### iOS
-
-Unfortunately, the iOS app is not published yet in the Apple App Store. Read [this](#mobile--web-app) to learn, why. Anyway, in the [Building section](#building-the-mobile-app) you can learn how to build an early preview.
-
-### Windows
-
-Official Windows releases are provided on the [Releases
-page](https://github.com/xournalpp/xournalpp/releases).
-
-You can also download it from the Microsoft Store (supports automated updates):
-
-<a href="https://apps.microsoft.com/detail/9nn1hhct0p1x?referrer=appbadge&mode=full" target="_blank"  rel="noopener noreferrer">
-	<img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200"/>
-</a>
-
-Our official GitHub release is also available via [winget](https://github.com/microsoft/winget-pkgs/tree/master/manifests/x/Xournal%2B%2B/Xournal%2B%2B). Open PowerShell and run:
-
-```sh
-winget install -e --id Xournal++.Xournal++
-```
-
-You can also install it via [Scoop](https://scoop.sh/):
-
-```sh
-scoop bucket add extras
-scoop install extras/xournalpp
-```
-You can easily update Xournal++ with winget or scoop.
-
-
-### macOS
-
-Releases for macOS are provided on the [Releases
-page](https://github.com/xournalpp/xournalpp/releases).
-However, the app will refuse to run due to Apple policies (see https://github.com/xournalpp/xournalpp/issues/6185). Run the following commands one by one to make it work:
-```
-xattr -c /Applications/Xournal++.app
-codesign --force --deep --sign - /Applications/Xournal++.app
-```
-And for those who type it out, don't forget to type the hyphen (`-`) between `--sign` and `/Applications/Xournal++.app`
-
-## Building
-
-We support building on three operating systems:
-
-- [Linux](readme/LinuxBuild.md)
-- [macOS](readme/MacBuild.md)
-- [Windows](readme/WindowsBuild.md)
-- [Windows on ARM (not officially supported)](readme/WindowsBuildArm.md)
-
-
-## File format
-
-The file extension `.xopp` is a gzipped XML file. PDFs are not embedded into the file, so if the PDF is deleted, the background is lost. `.xopp` is basically the same file format as `.xoj`, which is used by Xournal. Therefore, Xournal++ is able to read `.xoj` files, and can also export to `.xoj`. As soon as notes are exported to a `.xoj` file, all Xournal++ specific extensions like additional background types, are lost.
-
-`.xopp` files can theoretically be read by Xournal, as long as you do not use any new features. Xournal does not open files that contain new attributes or unknown values, so Xournal++ will add the extension `.xopp` to all saved files to indicate the potential presence of Xournal++-only features.
-
-All new files will be saved as `.xopp`. If an `.xoj` file that was created by Xournal is opened, the Save-As dialog will be displayed on save. If the `.xoj` file was created by Xournal++, the file will be overwritten on save and the file extension will not change.
-
-**We are currently introducing a new file format that can efficiently store attached PDF files and other attachments internally. We will still allow for attachments that are linked to external files. Please refer to [#937](https://github.com/xournalpp/xournalpp/issues/937) for further details.**
-
-## Mobile & web app
-
-From mid 2020 to May 2021, a Flutter-written mobile app for **Android** and **iOS** (unreleased) and the **web**
-has been developed, which supports the file format and most of the basic features of Xournal++.
-Unfortunately development has stalled and we have lost contact to the (single) developer. The web app is no longer available.
-You can still check out the [separate repository on GitLab](https://gitlab.com/TheOneWithTheBraid/xournalpp_mobile) or install it from [F-Droid](https://f-droid.org/en/packages/online.xournal.mobile/).
-
-### Building the mobile app
-
-- [Android Build](https://gitlab.com/TheOneWithTheBraid/xournalpp_mobile#getting-started)
-- [iOS Build](https://gitlab.com/TheOneWithTheBraid/xournalpp_mobile#getting-started)
-
-## Contributing
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md). If your pull request does not need Xournal++ to be built to test it (e.g. for a README update), you can prepend [skip ci] to the title of the commit to disable CI running.
+- 本项目为基于 [Xournal++](https://github.com/xournalpp/xournalpp) 的衍生修改版，继续严格遵循 **[GNU General Public License v2.0 or later (GPL-2.0+)](./LICENSE)** 开源发布。
+- 版权归属详情请参阅 [`copyright.txt`](./copyright.txt)。
+- 衷心感谢 [Xournal++ Team](https://github.com/xournalpp/xournalpp) 及原始 Xournal 项目的全部贡献者。
