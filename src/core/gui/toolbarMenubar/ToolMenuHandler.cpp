@@ -54,6 +54,131 @@
 using std::string;
 
 namespace {
+class SmartEraserPopoverFactory: public PopoverFactory {
+public:
+    explicit SmartEraserPopoverFactory(Control* control): control(control) {}
+
+    GtkWidget* createPopover() const override {
+        GtkWidget* popover = gtk_popover_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(popover), "highlighter-opacity-popover");
+
+        GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+        gtk_widget_set_size_request(root, 268, -1);
+        gtk_widget_set_margin_start(root, 14);
+        gtk_widget_set_margin_end(root, 14);
+        gtk_widget_set_margin_top(root, 12);
+        gtk_widget_set_margin_bottom(root, 12);
+
+        GtkWidget* title = gtk_label_new("智能橡皮擦");
+        gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+        gtk_style_context_add_class(gtk_widget_get_style_context(title), "hl-opacity-title");
+        gtk_box_pack_start(GTK_BOX(root), title, FALSE, FALSE, 0);
+
+        GtkWidget* modeBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        struct ModeEntry {
+            EraserType type;
+            const char* label;
+            const char* tip;
+        };
+        static constexpr std::array<ModeEntry, 3> kModes{{
+                {ERASER_TYPE_DEFAULT, "局部标准擦", "按橡皮圆范围切分擦除笔迹"},
+                {ERASER_TYPE_DELETE_STROKE, "整笔快速擦", "轻触一下删除整条笔迹"},
+                {ERASER_TYPE_WHITEOUT, "涂白遮盖", "用白色墨水覆盖局部内容"},
+        }};
+
+        struct EraserModeCtx {
+            Control* ctrl;
+            EraserType type;
+            GtkWidget* popover;
+            std::array<GtkWidget*, 3> btns{};
+        };
+        auto* ctx = new EraserModeCtx{this->control, ERASER_TYPE_DEFAULT, popover, {}};
+
+        auto syncActive = [](EraserModeCtx* c) {
+            const EraserType cur = c->ctrl->getToolHandler()->getEraserType();
+            for (size_t i = 0; i < kModes.size(); ++i) {
+                GtkStyleContext* sc = gtk_widget_get_style_context(c->btns[i]);
+                if (kModes[i].type == cur) {
+                    gtk_style_context_add_class(sc, "active");
+                } else {
+                    gtk_style_context_remove_class(sc, "active");
+                }
+            }
+        };
+
+        for (size_t i = 0; i < kModes.size(); ++i) {
+            GtkWidget* b = gtk_button_new_with_label(kModes[i].label);
+            gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(b, FALSE);
+            gtk_widget_set_tooltip_text(b, kModes[i].tip);
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "smart-eraser-mode-btn");
+            if (GtkWidget* ch = gtk_bin_get_child(GTK_BIN(b)); GTK_IS_LABEL(ch)) {
+                gtk_label_set_xalign(GTK_LABEL(ch), 0.0f);
+            }
+            ctx->btns[i] = b;
+            g_object_set_data(G_OBJECT(b), "eraser-mode-val", GINT_TO_POINTER(static_cast<int>(kModes[i].type)));
+            g_signal_connect(b, "clicked",
+                             G_CALLBACK(+[](GtkButton* btn, gpointer p) {
+                                 auto* c = static_cast<EraserModeCtx*>(p);
+                                 const auto t = static_cast<EraserType>(
+                                         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "eraser-mode-val")));
+                                 c->ctrl->getToolHandler()->setEraserType(t);
+                                 c->ctrl->getToolHandler()->selectTool(TOOL_ERASER);
+                                 c->ctrl->getToolHandler()->fireToolChanged();
+                                 for (size_t j = 0; j < kModes.size(); ++j) {
+                                     GtkStyleContext* sc = gtk_widget_get_style_context(c->btns[j]);
+                                     if (kModes[j].type == t) gtk_style_context_add_class(sc, "active");
+                                     else gtk_style_context_remove_class(sc, "active");
+                                 }
+                                 gtk_popover_popdown(GTK_POPOVER(c->popover));
+                             }),
+                             ctx);
+            gtk_box_pack_start(GTK_BOX(modeBox), b, FALSE, FALSE, 0);
+        }
+        syncActive(ctx);
+        g_signal_connect_data(popover, "destroy",
+                              G_CALLBACK(+[](GtkWidget*, gpointer p) { delete static_cast<EraserModeCtx*>(p); }), ctx,
+                              nullptr, GConnectFlags(0));
+        gtk_box_pack_start(GTK_BOX(root), modeBox, FALSE, FALSE, 0);
+
+        GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+        gtk_box_pack_start(GTK_BOX(root), sep, FALSE, FALSE, 2);
+
+        GtkWidget* chkHlOnly = gtk_check_button_new_with_label("只擦除荧光笔（保护钢笔字迹）");
+        gtk_widget_set_can_focus(chkHlOnly, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(chkHlOnly), "translate-cfg-chk");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chkHlOnly),
+                                     this->control->getSettings()->isEraserHighlighterOnly());
+        g_signal_connect(chkHlOnly, "toggled",
+                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer ctrlPtr) {
+                             static_cast<Control*>(ctrlPtr)->getSettings()->setEraserHighlighterOnly(
+                                     gtk_toggle_button_get_active(tb) != FALSE);
+                         }),
+                         this->control);
+        gtk_box_pack_start(GTK_BOX(root), chkHlOnly, FALSE, FALSE, 0);
+
+        GtkWidget* chkAutoBack = gtk_check_button_new_with_label("擦完抬笔自动切回上一支笔");
+        gtk_widget_set_can_focus(chkAutoBack, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(chkAutoBack), "translate-cfg-chk");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chkAutoBack),
+                                     this->control->getSettings()->isEraserAutoSwitchBack());
+        g_signal_connect(chkAutoBack, "toggled",
+                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer ctrlPtr) {
+                             static_cast<Control*>(ctrlPtr)->getSettings()->setEraserAutoSwitchBack(
+                                     gtk_toggle_button_get_active(tb) != FALSE);
+                         }),
+                         this->control);
+        gtk_box_pack_start(GTK_BOX(root), chkAutoBack, FALSE, FALSE, 0);
+
+        gtk_container_add(GTK_CONTAINER(popover), root);
+        gtk_widget_show_all(root);
+        return popover;
+    }
+
+private:
+    Control* control = nullptr;
+};
+
 class HighlighterOpacityPopoverFactory: public PopoverFactory {
 public:
     explicit HighlighterOpacityPopoverFactory(Control* control): control(control) {}
@@ -613,11 +738,7 @@ void ToolMenuHandler::initToolItems() {
     emplaceCustomItemWithTargetAndMenu("PEN", Cat::TOOLS, Action::SELECT_TOOL, TOOL_PEN, "tool-pencil", _("Pen"),
                                        this->penLineStylePopover.get());
 
-    this->eraserTypePopover = std::make_unique<StylePopoverFactory>(
-            Action::TOOL_ERASER_TYPE,
-            std::vector<StylePopoverFactory::Entry>{{_("standard"), ERASER_TYPE_DEFAULT},
-                                                    {_("whiteout"), ERASER_TYPE_WHITEOUT},
-                                                    {_("delete stroke"), ERASER_TYPE_DELETE_STROKE}});
+    this->eraserTypePopover = std::make_unique<SmartEraserPopoverFactory>(this->control);
     emplaceCustomItemWithTargetAndMenu("ERASER", Cat::TOOLS, Action::SELECT_TOOL, TOOL_ERASER, "tool-eraser",
                                        _("Eraser"), this->eraserTypePopover.get());
 

@@ -9,6 +9,7 @@
 
 #include "control/ToolEnums.h"            // for ERASER_TYPE_DELETE_STROKE
 #include "control/ToolHandler.h"          // for ToolHandler
+#include "control/settings/Settings.h"    // for Settings
 #include "gui/LegacyRedrawable.h"         // for Redrawable
 #include "model/Document.h"               // for Document
 #include "model/Element.h"                // for Element, ELEMENT_STROKE
@@ -64,6 +65,10 @@ void EraseHandler::erase(double x, double y) {
 }
 
 void EraseHandler::eraseStroke(Layer* l, Stroke* s, double x, double y, Range& range) {
+    if (this->handler && this->handler->getSettings() && this->handler->getSettings()->isEraserHighlighterOnly() &&
+        s->getToolType() != StrokeTool::HIGHLIGHTER) {
+        return;
+    }
     ErasableStroke* erasable = s->getErasable();
     if (!erasable) {
         if (this->handler->getEraserType() == ERASER_TYPE_DELETE_STROKE) {

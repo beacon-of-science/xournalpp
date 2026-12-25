@@ -1,5 +1,7 @@
 #include "DocumentView.h"
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>  // for __shared_ptr_access, uni...
 #include <vector>  // for vector
@@ -13,6 +15,62 @@
 #include "view/background/BackgroundView.h"  // for BackgroundFlags, Backgro...
 
 #include "LayerView.h"  // for LayerView
+
+namespace {
+void drawRoundedMarkupRect(cairo_t* cr, double x, double y, double w, double h, double r) {
+    if (w <= 0.0 || h <= 0.0) {
+        return;
+    }
+    r = std::min({r, w * 0.5, h * 0.5});
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+void drawTextMarkups(ConstPageRef page, cairo_t* cr) {
+    const auto& markups = page->getTextMarkups();
+    if (markups.empty()) {
+        return;
+    }
+    for (const auto& m: markups) {
+        const double r = m.color.red / 255.0;
+        const double g = m.color.green / 255.0;
+        const double b = m.color.blue / 255.0;
+        cairo_save(cr);
+        if (m.kind == PdfMarkupKind::Highlight) {
+            cairo_set_operator(cr, page->getHighlighterOperator());
+            cairo_set_source_rgba(cr, r, g, b, std::clamp(m.opacity, 0.15, 0.85));
+            for (const auto& q: m.quads) {
+                const double x = std::min(q.x1, q.x2);
+                const double y = std::min(q.y1, q.y2);
+                const double w = std::abs(q.x2 - q.x1);
+                const double h = std::abs(q.y2 - q.y1);
+                drawRoundedMarkupRect(cr, x, y, w, h, 1.6);
+                cairo_fill(cr);
+            }
+        } else {
+            cairo_set_source_rgba(cr, r, g, b, std::clamp(m.opacity, 0.35, 1.0));
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            for (const auto& q: m.quads) {
+                const double x1 = std::min(q.x1, q.x2);
+                const double x2 = std::max(q.x1, q.x2);
+                const double y1 = std::min(q.y1, q.y2);
+                const double y2 = std::max(q.y1, q.y2);
+                const double lw = std::clamp((y2 - y1) * 0.085, 1.1, 2.2);
+                const double y = (m.kind == PdfMarkupKind::Underline) ? (y2 - 0.8) : ((y1 + y2) * 0.5);
+                cairo_set_line_width(cr, lw);
+                cairo_move_to(cr, x1, y);
+                cairo_line_to(cr, x2, y);
+                cairo_stroke(cr);
+            }
+        }
+        cairo_restore(cr);
+    }
+}
+}  // namespace
 
 /**
  * Mark stroke with Audio
@@ -71,6 +129,7 @@ void DocumentView::drawPage(ConstPageRef page, cairo_t* cr, bool dontRenderEditi
     initDrawing(page, cr, dontRenderEditingStroke);
 
     drawBackground(flags);
+    drawTextMarkups(page, cr);
 
     xoj::view::Context context{cr, (xoj::view::NonAudioTreatment)this->markAudioStroke,
                                (xoj::view::EditionTreatment) !this->dontRenderEditingStroke, xoj::view::NORMAL_COLOR,
@@ -91,6 +150,7 @@ void DocumentView::drawLayersOfPage(const LayerRangeVector& layerRange, ConstPag
     initDrawing(page, cr, dontRenderEditingStroke);
 
     drawBackground(flags);
+    drawTextMarkups(page, cr);
 
     size_t layerCount = page->getLayerCount();
     std::map<size_t, const Layer*> visibleLayers;

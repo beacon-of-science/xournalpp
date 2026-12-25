@@ -433,6 +433,7 @@ public:
         std::string provider = "deepseek";  // deepseek|qwen|siliconflow|baidu|youdao|ollama|custom_openai
         std::string targetLang = "简体中文";
         bool autoTranslateOnSelect = false;
+        bool includePaperContext = true;
         std::string customApiBase = "https://api.deepseek.com/chat/completions";
         std::string textModel;
         std::string visionModel;
@@ -445,6 +446,32 @@ public:
 
     const TranslateConfig& getTranslateConfig() const;
     void setTranslateConfig(const TranslateConfig& cfg);
+
+    struct FavoritePenPreset {
+        std::string label;
+        int toolType = 1;
+        uint32_t color = 0xFF222F40U;
+        int size = 1;
+        std::string lineStyle = "plain";
+        int drawingType = 0;
+    };
+
+    static constexpr size_t FAVORITE_PEN_COUNT = 4;
+    const FavoritePenPreset& getFavoritePen(size_t index) const;
+    void setFavoritePen(size_t index, const FavoritePenPreset& preset);
+    void resetFavoritePenDefaults();
+
+    bool isHoldToStraightenEnabled() const;
+    void setHoldToStraightenEnabled(bool enabled);
+
+    bool isEraserHighlighterOnly() const;
+    void setEraserHighlighterOnly(bool enabled);
+
+    bool isEraserAutoSwitchBack() const;
+    void setEraserAutoSwitchBack(bool enabled);
+
+    bool isLockReaderStylusWake() const;
+    void setLockReaderStylusWake(bool locked);
 
     unsigned int getPreloadPagesBefore() const;
     void setPreloadPagesBefore(unsigned int n);
@@ -1250,4 +1277,9 @@ private:
     unsigned int laserPointerFadeOutTime{};  ///< Time in ms before the laser pointer strokes start fading out
 
     TranslateConfig translateConfig;
+    FavoritePenPreset favoritePens[FAVORITE_PEN_COUNT];
+    bool holdToStraighten = true;
+    bool eraserHighlighterOnly = false;
+    bool eraserAutoSwitchBack = false;
+    bool lockReaderStylusWake = false;
 };

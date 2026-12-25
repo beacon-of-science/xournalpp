@@ -3,7 +3,9 @@
 #include <algorithm>  // for max, min
 #include <cmath>      // for abs
 #include <cstddef>    // for size_t
+#include <ctime>
 #include <memory>
+#include <sstream>
 #include <string>   // for string
 #include <utility>  // for move
 #include <vector>   // for vector
@@ -15,7 +17,8 @@
 #include "control/ToolEnums.h"    // for ToolType, TOOL_SELECT_PDF_TEXT_LI...
 #include "control/ToolHandler.h"  // for ToolHandler
 #include "control/tools/PdfElemSelection.h"
-#include "gui/PageView.h"           // for XojPageView
+#include "gui/PageView.h"
+#include "gui/scroll/ScrollHandling.h"           // for XojPageView
 #include "gui/XournalView.h"        // for XournalView
 #include "gui/translate/AcademicTranslatePopover.h"
 #include "model/Document.h"         // for Document
@@ -26,6 +29,7 @@
 #include "model/XojPage.h"          // for XojPage
 #include "undo/GroupUndoAction.h"   // for GroupUndoAction
 #include "undo/InsertUndoAction.h"  // for InsertUndoAction
+#include "undo/TextMarkupUndoAction.h"
 #include "undo/UndoAction.h"        // for UndoAction
 #include "undo/UndoRedoHandler.h"   // for UndoRedoHandler
 #include "util/Assert.h"            // for xoj_assert
@@ -59,7 +63,7 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     GtkWidget* pillBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_style_context_add_class(gtk_widget_get_style_context(pillBox), "modern-pdf-sel-pill");
 
-    this->btnTranslate = gtk_button_new_with_label("译 翻译");
+    this->btnTranslate = gtk_button_new_with_label("翻译");
     gtk_button_set_relief(GTK_BUTTON(this->btnTranslate), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->btnTranslate, FALSE);
     gtk_widget_set_tooltip_text(this->btnTranslate, "学术语境翻译 (T / Ctrl+T)");
@@ -188,35 +192,74 @@ void PdfFloatingToolbox::hide() {
 
 auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* allocation,
                                             PdfFloatingToolbox* self) -> gboolean {
-    if (widget == self->floatingToolbox) {
-        // Get existing width and height
-        GtkRequisition natural;
-        gtk_widget_get_preferred_size(widget, nullptr, &natural);
-        allocation->width = natural.width;
-        allocation->height = natural.height;
+    if (widget != self->floatingToolbox) {
+        return false;
+    }
+    GtkRequisition natural{};
+    gtk_widget_get_preferred_size(widget, nullptr, &natural);
+    allocation->width = natural.width;
+    allocation->height = natural.height;
 
-        // Make sure the "pdfFloatingToolbox" is fully displayed.
-        const int gap = 5;
+    GtkWidget* scrolledWindow =
+            gtk_widget_get_ancestor(self->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
+    const int swW = scrolledWindow ? gtk_widget_get_allocated_width(scrolledWindow) : 1200;
+    const int swH = scrolledWindow ? gtk_widget_get_allocated_height(scrolledWindow) : 800;
+    const int gap = 10;
 
-        // By default, we show the toolbox below and to the right of the selected text.
-        // If the toolbox will go out of the window, then we'll flip the corresponding directions.
+    // Prefer blank space centered above the FULL selection bounding box so we never cover
+    // the adjacent column in two-column papers (fixes ReaderQA report issue).
+    int sx = self->position.x;
+    int sy = self->position.y;
+    bool usedBbox = false;
+    if (self->pdfElemSelection && scrolledWindow) {
+        const auto rects = self->pdfElemSelection->getSelectedTextRects();
+        XournalView* xoj = self->theMainWindow->getXournal();
+        const size_t curPage = xoj ? xoj->getCurrentPage() : npos;
+        XojPageView* pv = (xoj && curPage != npos) ? xoj->getViewFor(curPage) : nullptr;
+        ScrollHandling* sh = xoj ? xoj->getScrollHandling() : nullptr;
+        if (!rects.empty() && pv && sh) {
+            double x1 = std::min(rects.front().x1, rects.front().x2);
+            double y1 = std::min(rects.front().y1, rects.front().y2);
+            double x2 = std::max(rects.front().x1, rects.front().x2);
+            double y2 = std::max(rects.front().y1, rects.front().y2);
+            for (const auto& r: rects) {
+                x1 = std::min(x1, std::min(r.x1, r.x2));
+                y1 = std::min(y1, std::min(r.y1, r.y2));
+                x2 = std::max(x2, std::max(r.x1, r.x2));
+                y2 = std::max(y2, std::max(r.y1, r.y2));
+            }
+            const double zoom = xoj->getZoom();
+            const auto scroll = sh->getPosition();
+            const auto pagePix = pv->getPixelPosition();
+            const int vx1 = pagePix.x - static_cast<int>(std::lround(scroll.x)) + static_cast<int>(std::lround(x1 * zoom));
+            const int vy1 = pagePix.y - static_cast<int>(std::lround(scroll.y)) + static_cast<int>(std::lround(y1 * zoom));
+            const int vx2 = pagePix.x - static_cast<int>(std::lround(scroll.x)) + static_cast<int>(std::lround(x2 * zoom));
+            const int vy2 = pagePix.y - static_cast<int>(std::lround(scroll.y)) + static_cast<int>(std::lround(y2 * zoom));
 
-        GtkWidget* scrolledWindow =
-                gtk_widget_get_ancestor(self->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
-
-        bool rightOK = self->position.x + allocation->width + gap <= gtk_widget_get_allocated_width(scrolledWindow);
-        bool bottomOK = self->position.y + allocation->height + gap <= gtk_widget_get_allocated_height(scrolledWindow);
-
-        allocation->x = rightOK ? self->position.x + gap : self->position.x - allocation->width - gap;
-        allocation->y = bottomOK ? self->position.y + gap : self->position.y - allocation->height - gap;
-
-        gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(overlay), allocation->x, allocation->y,
-                                         &allocation->x, &allocation->y);
-
-        return true;
+            sx = std::clamp((vx1 + vx2 - allocation->width) / 2, 10, std::max(10, swW - allocation->width - 10));
+            if (vy1 - allocation->height - gap >= 8) {
+                sy = vy1 - allocation->height - gap;
+            } else {
+                sy = std::clamp(vy2 + gap, 8, std::max(8, swH - allocation->height - 12));
+            }
+            usedBbox = true;
+        }
     }
 
-    return false;
+    if (!usedBbox) {
+        bool rightOK = self->position.x + allocation->width + gap <= swW;
+        bool bottomOK = self->position.y - allocation->height - gap >= 8;
+        sx = rightOK ? self->position.x : std::max(10, self->position.x - allocation->width);
+        sy = bottomOK ? self->position.y - allocation->height - gap : self->position.y + gap;
+    }
+
+    allocation->x = sx;
+    allocation->y = sy;
+    if (scrolledWindow) {
+        gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(overlay), allocation->x, allocation->y,
+                                         &allocation->x, &allocation->y);
+    }
+    return true;
 }
 
 void PdfFloatingToolbox::userCancelSelection() {
@@ -224,28 +267,114 @@ void PdfFloatingToolbox::userCancelSelection() {
     this->hide();
 }
 
-void PdfFloatingToolbox::highlightCb(GtkButton* button, PdfFloatingToolbox* pft) {
-    auto* th = pft->theMainWindow->getControl()->getToolHandler();
-    pft->color = th->getTool(TOOL_HIGHLIGHTER).getColor();
-    pft->color.alpha = 0xFFU;
-    const int markerOpacity = static_cast<int>(th->getHighlighterOpacityAlpha());
-    pft->createStrokes(PdfMarkerStyle::POS_TEXT_MIDDLE, PdfMarkerStyle::WIDTH_TEXT_HEIGHT, markerOpacity);
+void PdfFloatingToolbox::highlightCb(GtkButton*, PdfFloatingToolbox* pft) {
+    pft->createTextMarkup(PdfMarkupKind::Highlight);
     pft->userCancelSelection();
 }
 
-void PdfFloatingToolbox::copyTextCb(GtkButton* button, PdfFloatingToolbox* pft) {
+void PdfFloatingToolbox::copyTextCb(GtkButton*, PdfFloatingToolbox* pft) {
     pft->copyTextToClipboard();
     pft->userCancelSelection();
 }
 
-void PdfFloatingToolbox::underlineCb(GtkButton* button, PdfFloatingToolbox* pft) {
-    pft->createStrokes(PdfMarkerStyle::POS_TEXT_BOTTOM, PdfMarkerStyle::WIDTH_TEXT_LINE, 230);
+void PdfFloatingToolbox::underlineCb(GtkButton*, PdfFloatingToolbox* pft) {
+    pft->createTextMarkup(PdfMarkupKind::Underline);
     pft->userCancelSelection();
 }
 
-void PdfFloatingToolbox::strikethroughCb(GtkButton* button, PdfFloatingToolbox* pft) {
-    pft->createStrokes(PdfMarkerStyle::POS_TEXT_MIDDLE, PdfMarkerStyle::WIDTH_TEXT_LINE, 230);
+void PdfFloatingToolbox::strikethroughCb(GtkButton*, PdfFloatingToolbox* pft) {
+    pft->createTextMarkup(PdfMarkupKind::StrikeOut);
     pft->userCancelSelection();
+}
+
+void PdfFloatingToolbox::createTextMarkup(PdfMarkupKind kind) {
+    if (!this->pdfElemSelection) {
+        return;
+    }
+    const size_t pdfPageNo = this->pdfElemSelection->getSelectionPageNr();
+    const size_t currentPage = this->theMainWindow->getXournal()->getCurrentPage();
+
+    auto* control = this->theMainWindow->getControl();
+    Document* doc = control->getDocument();
+    doc->lock_shared();
+    const bool pageMatch = currentPage < doc->getPageCount() && doc->getPage(currentPage)->getPdfPageNr() == pdfPageNo;
+    doc->unlock_shared();
+    if (!pageMatch) {
+        g_warning("The current page's PDF page is not the same as the PDF page of the selection!");
+        return;
+    }
+
+    const auto textRects = this->pdfElemSelection->getSelectedTextRects();
+    if (textRects.empty()) {
+        return;
+    }
+
+    ToolHandler* th = control->getToolHandler();
+    Color markupColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
+    double opacity = 0.40;
+    if (kind == PdfMarkupKind::Highlight) {
+        markupColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
+        opacity = std::clamp(static_cast<double>(th->getHighlighterOpacityAlpha()) / 255.0, 0.20, 0.70);
+    } else {
+        ToolType activeType = th->getLastWritingToolType();
+        markupColor = (activeType == TOOL_PEN) ? th->getTool(TOOL_PEN).getColor()
+                                               : th->getTool(TOOL_HIGHLIGHTER).getColor();
+        opacity = 0.94;
+    }
+    markupColor.alpha = 0xFFU;
+
+    std::string quote = this->pdfElemSelection->getSelectedText();
+    for (char& ch: quote) {
+        if (ch == '\r' || ch == '\n') {
+            ch = ' ';
+        }
+    }
+
+    static uint64_t s_markupSeq = 0;
+    ++s_markupSeq;
+    std::time_t now = std::time(nullptr);
+    auto* tm = std::gmtime(&now);
+    char dateBuf[32]{};
+    if (tm) {
+        std::strftime(dateBuf, sizeof(dateBuf), "D:%Y%m%d%H%M%SZ", tm);
+    }
+
+    const char* kindPrefix = (kind == PdfMarkupKind::Highlight) ? "hl"
+                             : (kind == PdfMarkupKind::Underline) ? "ul"
+                                                                  : "so";
+    std::ostringstream idOss;
+    idOss << "xopp-" << kindPrefix << "-p" << currentPage << "-" << static_cast<long long>(now) << "-" << s_markupSeq;
+
+    PdfTextMarkup m;
+    m.id = idOss.str();
+    m.kind = kind;
+    m.color = markupColor;
+    m.opacity = opacity;
+    m.quoteText = std::move(quote);
+    m.author = "";
+    m.modDate = dateBuf;
+    m.fromExternalPdf = false;
+    m.dirty = true;
+    m.quads.reserve(textRects.size());
+    for (const auto& r: textRects) {
+        m.quads.push_back({std::min(r.x1, r.x2), std::min(r.y1, r.y2), std::max(r.x1, r.x2), std::max(r.y1, r.y2)});
+    }
+
+    PageRef page = control->getCurrentPage();
+    doc->lock();
+    page->addOrUpdateTextMarkup(m);
+    doc->unlock();
+
+    const char* desc = (kind == PdfMarkupKind::Highlight) ? "添加文本高亮"
+                       : (kind == PdfMarkupKind::Underline) ? "添加文本下划线"
+                                                            : "添加文本删除线";
+    control->getUndoRedoHandler()->addUndoAction(
+            std::make_unique<TextMarkupUndoAction>(page, std::nullopt, m, desc));
+
+    page->firePageChanged();
+    if (this->theMainWindow) {
+        this->theMainWindow->refreshAnnotationsSidebar();
+    }
 }
 
 void PdfFloatingToolbox::show() {

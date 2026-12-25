@@ -94,6 +94,7 @@ void Document::clearDocument(bool destroy) {
     this->filepath = fs::path{};
     this->pdfFilepath = fs::path{};
     this->cleanBasePdfData.clear();
+    this->originalPdfData.clear();
 }
 
 /**
@@ -112,6 +113,10 @@ auto Document::getPdfFilepath() const -> fs::path { return pdfFilepath; }
 void Document::setCleanBasePdfData(std::string data) { this->cleanBasePdfData = std::move(data); }
 
 auto Document::getCleanBasePdfData() const -> const std::string& { return this->cleanBasePdfData; }
+
+void Document::setOriginalPdfData(std::string data) { this->originalPdfData = std::move(data); }
+
+auto Document::getOriginalPdfData() const -> const std::string& { return this->originalPdfData; }
 
 auto Document::createSaveFoldername(const fs::path& lastSavePath) const -> fs::path {
     if (!filepath.empty()) {
@@ -468,6 +473,7 @@ auto Document::operator=(const Document& doc) -> Document& {
     this->pdfFilepath = doc.pdfFilepath;
     this->filepath = doc.filepath;
     this->cleanBasePdfData = doc.cleanBasePdfData;
+    this->originalPdfData = doc.originalPdfData;
     this->pages = doc.pages;
     this->attachPdf = doc.attachPdf;
     this->pathStorageMode = doc.pathStorageMode;

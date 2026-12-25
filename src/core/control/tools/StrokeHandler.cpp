@@ -48,7 +48,110 @@ StrokeHandler::StrokeHandler(Control* control, const PageRef& page):
     snappingHandler.setPageRef(page);
 }
 
-StrokeHandler::~StrokeHandler() = default;
+StrokeHandler::~StrokeHandler() { cancelHoldTimer(); }
+
+void StrokeHandler::cancelHoldTimer() {
+    if (this->holdTimerId != 0) {
+        g_source_remove(this->holdTimerId);
+        this->holdTimerId = 0;
+    }
+}
+
+void StrokeHandler::armHoldTimer() {
+    cancelHoldTimer();
+    if (!this->control || !this->control->getSettings() || !this->control->getSettings()->isHoldToStraightenEnabled()) {
+        return;
+    }
+    if (!this->stroke || this->holdSnappedLine) {
+        return;
+    }
+    const auto st = this->stroke->getToolType();
+    if (st != StrokeTool::PEN && st != StrokeTool::HIGHLIGHTER) {
+        return;
+    }
+    this->holdTimerId = g_timeout_add(360, onHoldTimerFired, this);
+}
+
+gboolean StrokeHandler::onHoldTimerFired(gpointer userData) {
+    auto* self = static_cast<StrokeHandler*>(userData);
+    self->holdTimerId = 0;
+    if (self->stroke && !self->holdSnappedLine) {
+        self->trySnapToStraightLine();
+    }
+    return G_SOURCE_REMOVE;
+}
+
+bool StrokeHandler::trySnapToStraightLine() {
+    if (!this->stroke) {
+        return false;
+    }
+    const auto& pts = this->stroke->getPointVector();
+    if (pts.size() < 4) {
+        return false;
+    }
+    const Point p0 = pts.front();
+    const Point p1 = pts.back();
+    const double dx = p1.x - p0.x;
+    const double dy = p1.y - p0.y;
+    const double chord = std::hypot(dx, dy);
+    if (chord < 22.0) {
+        return false;
+    }
+    double pathLen = 0.0;
+    double maxPerp = 0.0;
+    for (size_t i = 1; i < pts.size(); ++i) {
+        pathLen += pts[i].lineLengthTo(pts[i - 1]);
+        const double perp = std::abs(dx * (pts[i].y - p0.y) - dy * (pts[i].x - p0.x)) / chord;
+        maxPerp = std::max(maxPerp, perp);
+    }
+    if (pathLen > chord * 1.22 || maxPerp > std::max(5.5, chord * 0.085)) {
+        return false;
+    }
+
+    // Apply gentle 3.5-degree horizontal / vertical snap
+    Point endPt = p1;
+    const double angleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
+    if (angleDeg <= 3.5 || angleDeg >= 176.5) {
+        endPt.y = p0.y;
+    } else if (std::abs(angleDeg - 90.0) <= 3.5) {
+        endPt.x = p0.x;
+    }
+
+    this->holdSnappedLine = true;
+    this->holdAnchorStart = p0;
+    this->holdSnappedWidth = this->hasPressure ? this->stroke->getAvgPressure() : Point::NO_PRESSURE;
+
+    this->stroke->deletePointsFrom(0);
+    const double w = this->hasPressure ? this->holdSnappedWidth : Point::NO_PRESSURE;
+    this->stroke->addPoint(Point(this->holdAnchorStart.x, this->holdAnchorStart.y, w));
+    this->stroke->addPoint(Point(endPt.x, endPt.y, w));
+
+    this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+    return true;
+}
+
+void StrokeHandler::updateSnappedLineEndpoint(const Point& rawPagePt) {
+    if (!this->stroke || !this->holdSnappedLine) {
+        return;
+    }
+    Point endPt = rawPagePt;
+    const double dx = endPt.x - this->holdAnchorStart.x;
+    const double dy = endPt.y - this->holdAnchorStart.y;
+    const double dist = std::hypot(dx, dy);
+    if (dist > 8.0) {
+        const double angleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
+        if (angleDeg <= 3.5 || angleDeg >= 176.5) {
+            endPt.y = this->holdAnchorStart.y;
+        } else if (std::abs(angleDeg - 90.0) <= 3.5) {
+            endPt.x = this->holdAnchorStart.x;
+        }
+    }
+    const double w = this->hasPressure ? this->holdSnappedWidth : Point::NO_PRESSURE;
+    this->stroke->deletePointsFrom(0);
+    this->stroke->addPoint(Point(this->holdAnchorStart.x, this->holdAnchorStart.y, w));
+    this->stroke->addPoint(Point(endPt.x, endPt.y, w));
+    this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+}
 
 auto StrokeHandler::onKeyPressEvent(const KeyEvent&) -> bool { return false; }
 auto StrokeHandler::onKeyReleaseEvent(const KeyEvent&) -> bool { return false; }
@@ -64,6 +167,19 @@ auto StrokeHandler::onMotionNotifyEvent(const PositionInputData& pos, double zoo
          * Ignore those events
          */
         return true;
+    }
+
+    this->currentZoom = zoom;
+    const Point pagePt(pos.x / zoom, pos.y / zoom);
+    if (this->holdSnappedLine) {
+        updateSnappedLineEndpoint(pagePt);
+        return true;
+    }
+
+    const double moved = pagePt.lineLengthTo(this->holdLastRawPos);
+    if (moved > 3.5) {
+        this->holdLastRawPos = pagePt;
+        armHoldTimer();
     }
 
     stabilizer->processEvent(pos);
@@ -125,6 +241,8 @@ void StrokeHandler::drawSegmentTo(const Point& point) {
 }
 
 void StrokeHandler::onSequenceCancelEvent() {
+    cancelHoldTimer();
+    this->holdSnappedLine = false;
     if (this->stroke) {
         this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST,
                                          Range(this->stroke->getBoundingBox()));
@@ -161,10 +279,17 @@ void StrokeHandler::finalizeStroke(double pressure) {
 }
 
 void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double zoom) {
+    cancelHoldTimer();
     if (!stroke) {
         return;
     }
-    finalizeStroke(pos.pressure);
+    const bool wasSnapped = this->holdSnappedLine;
+    this->holdSnappedLine = false;
+    if (!wasSnapped) {
+        finalizeStroke(pos.pressure);
+    } else {
+        stroke->freeUnusedPointItems();
+    }
 
     Layer* layer = page->getSelectedLayer();
 
@@ -260,6 +385,10 @@ void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom
 
     this->buttonDownPoint.x = pos.x / zoom;
     this->buttonDownPoint.y = pos.y / zoom;
+    this->currentZoom = zoom;
+    this->holdSnappedLine = false;
+    this->holdLastRawPos = this->buttonDownPoint;
+    cancelHoldTimer();
 
     stroke = createStroke(this->control);
 

@@ -82,6 +82,10 @@ public:
     /// In-memory clean base PDF bytes (without Xournal++ overlay) for lock-free in-place saving.
     void setCleanBasePdfData(std::string data);
     const std::string& getCleanBasePdfData() const;
+
+    /// In-memory untouched original PDF bytes so unmodified external annotations keep exact dicts & /AP streams.
+    void setOriginalPdfData(std::string data);
+    const std::string& getOriginalPdfData() const;
     fs::path createSaveFoldername(const fs::path& lastSavePath) const;
     fs::path createSaveFilename(DocumentType type, std::u8string_view defaultSaveName,
                                 std::u8string_view defaultPfdName = u8"", bool rethrowExceptions = false) const;
@@ -127,6 +131,7 @@ private:
     fs::path filepath;
     fs::path pdfFilepath;
     std::string cleanBasePdfData;
+    std::string originalPdfData;
     bool attachPdf = false;
 
     Util::PathStorageMode pathStorageMode = Util::PathStorageMode::AS_RELATIVE_PATH;

@@ -7,6 +7,7 @@
 #include "control/Control.h"
 #include "control/ScrollHandler.h"
 #include "control/actions/ActionDatabase.h"
+#include "control/zoom/ZoomControl.h"
 #include "enums/Action.enum.h"
 #include "gui/MainWindow.h"
 #include "gui/XournalView.h"
@@ -46,12 +47,19 @@ NavigationHistory::NavState NavigationHistory::captureState() const {
     if (visibleRect) {
         state.rect = *visibleRect;
     }
+    if (ZoomControl* zc = control->getZoomControl()) {
+        state.zoom = zc->getZoom();
+        state.fitWidth = zc->isZoomFitMode();
+    }
 
     return state;
 }
 
 bool NavigationHistory::isSameState(const NavState& a, const NavState& b) const {
     if (a.page.get() != b.page.get()) {
+        return false;
+    }
+    if (a.fitWidth != b.fitWidth || std::abs(a.zoom - b.zoom) > 0.005) {
         return false;
     }
     if (a.rect.has_value() != b.rect.has_value()) {
@@ -159,6 +167,17 @@ bool NavigationHistory::scrollToState(const NavState& state) {
 
     if (pageNo == npos) {
         return false;
+    }
+
+    if (ZoomControl* zc = control->getZoomControl()) {
+        if (state.fitWidth) {
+            zc->setZoomFitMode(true);
+        } else if (state.zoom > 0.01) {
+            zc->setZoomFitMode(false);
+            if (std::abs(zc->getZoom() - state.zoom) > 0.005) {
+                zc->setZoom(state.zoom);
+            }
+        }
     }
 
     if (state.rect) {

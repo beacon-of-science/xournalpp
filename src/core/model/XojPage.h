@@ -39,6 +39,33 @@ struct PdfStickyNote {
     Color color{0xFFFFDC33U};
     std::string modDate;
     bool fromExternalPdf = false;
+    bool isTranslationNote = false;
+    bool dirty = false;
+    std::string origPdfKey;  // "objId:gen" inside Document::originalPdfData
+};
+
+enum class PdfMarkupKind : uint8_t { Highlight = 0, Underline = 1, StrikeOut = 2 };
+
+struct PdfMarkupQuad {
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double x2 = 0.0;
+    double y2 = 0.0;
+};
+
+struct PdfTextMarkup {
+    std::string id;  // Stable unique identifier (matches PDF /NM)
+    PdfMarkupKind kind = PdfMarkupKind::Highlight;
+    Color color{0xFFFFDC33U};
+    double opacity = 0.40;
+    std::vector<PdfMarkupQuad> quads;
+    std::string quoteText;
+    std::string noteText;
+    std::string author;
+    std::string modDate;
+    bool fromExternalPdf = false;
+    bool dirty = false;
+    std::string origPdfKey;  // "objId:gen" inside Document::originalPdfData
 };
 
 class XojPage: public PageHandler {
@@ -104,6 +131,12 @@ public:
     bool removeStickyNote(const std::string& id);
     const PdfStickyNote* findStickyNoteById(const std::string& id) const;
 
+    const std::vector<PdfTextMarkup>& getTextMarkups() const;
+    std::vector<PdfTextMarkup>& getTextMarkupsMutable();
+    void addOrUpdateTextMarkup(const PdfTextMarkup& markup);
+    bool removeTextMarkup(const std::string& id);
+    const PdfTextMarkup* findTextMarkupById(const std::string& id) const;
+
     /**
      * Copies this page an all it's contents to a new page
      */
@@ -157,6 +190,7 @@ private:
     std::optional<std::string> backgroundName;
 
     std::vector<PdfStickyNote> stickyNotes;
+    std::vector<PdfTextMarkup> textMarkups;
 
     // Allow LoadHandler to add layers directly
     friend class LoadHandler;

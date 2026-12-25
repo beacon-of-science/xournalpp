@@ -7,6 +7,7 @@
 #include <glib.h>     // for gboolean
 #include <gtk/gtk.h>  // for GtkButton, GtkOverlay
 
+#include "model/XojPage.h"          // for PdfMarkupKind
 #include "pdf/base/XojPdfPage.h"    // for XojPdfPageSelectionStyle
 #include "util/Color.h"             // for Color
 #include "util/raii/GObjectSPtr.h"  // for GObjectSPtr
@@ -88,6 +89,7 @@ private:
     static void highlightCb(GtkButton* button, PdfFloatingToolbox* pft);
 
     void createStrokes(PdfMarkerStyle position, PdfMarkerStyle width, int markerOpacity);
+    void createTextMarkup(PdfMarkupKind kind);
 
 private:
     GtkWidget* floatingToolbox;

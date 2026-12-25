@@ -48,6 +48,7 @@ private:
     void updateOverlayPlacement();
     void refreshConfigFieldsFromSettings();
     void updateProviderFieldVisibility();
+    void updatePrivacyBar();
     void saveConfigFieldsToSettings();
     void executeCurrentTranslation();
     void setResultText(const std::string& text);
@@ -69,6 +70,8 @@ private:
 
     GtkWidget* card = nullptr;
     GtkWidget* providerCombo = nullptr;
+    GtkWidget* privacyBadgeLabel = nullptr;
+    GtkWidget* chkIncludeContext = nullptr;
     GtkWidget* statusLabel = nullptr;
     GtkWidget* btnConfigToggle = nullptr;
     GtkWidget* btnPin = nullptr;

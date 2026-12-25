@@ -163,6 +163,11 @@ void Settings::loadDefault() {
     this->gtkTouchInertialScrolling = true;
     this->reduceMotion = false;
     this->mousePanStylusWrite = true;
+    this->holdToStraighten = true;
+    this->eraserHighlighterOnly = false;
+    this->eraserAutoSwitchBack = false;
+    this->lockReaderStylusWake = false;
+    resetFavoritePenDefaults();
 
     this->defaultSaveName = xoj::util::utf8(_("%F-Note-%H-%M")).str();
     this->defaultPdfExportName = xoj::util::utf8(_("%{name}_annotated")).str();
@@ -525,6 +530,35 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->translateConfig.targetLang = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateAutoOnSelect")) == 0) {
         this->translateConfig.autoTranslateOnSelect = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateIncludePaperContext")) == 0) {
+        this->translateConfig.includePaperContext = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("holdToStraighten")) == 0) {
+        this->holdToStraighten = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("eraserHighlighterOnly")) == 0) {
+        this->eraserHighlighterOnly = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("eraserAutoSwitchBack")) == 0) {
+        this->eraserAutoSwitchBack = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("lockReaderStylusWake")) == 0) {
+        this->lockReaderStylusWake = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (g_str_has_prefix(reinterpret_cast<const char*>(name), "favoritePen")) {
+        const char* s = reinterpret_cast<const char*>(name) + 11;  // "favoritePen"
+        if (s[0] >= '0' && s[0] < '0' + static_cast<int>(FAVORITE_PEN_COUNT)) {
+            const size_t idx = static_cast<size_t>(s[0] - '0');
+            const char* field = s + 1;
+            if (std::strcmp(field, "Label") == 0) {
+                this->favoritePens[idx].label = reinterpret_cast<const char*>(value);
+            } else if (std::strcmp(field, "Tool") == 0) {
+                this->favoritePens[idx].toolType = static_cast<int>(g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10));
+            } else if (std::strcmp(field, "Color") == 0) {
+                this->favoritePens[idx].color = static_cast<uint32_t>(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10));
+            } else if (std::strcmp(field, "Size") == 0) {
+                this->favoritePens[idx].size = static_cast<int>(g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10));
+            } else if (std::strcmp(field, "LineStyle") == 0) {
+                this->favoritePens[idx].lineStyle = reinterpret_cast<const char*>(value);
+            } else if (std::strcmp(field, "DrawType") == 0) {
+                this->favoritePens[idx].drawingType = static_cast<int>(g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10));
+            }
+        }
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateCustomApiBase")) == 0) {
         this->translateConfig.customApiBase = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateTextModel")) == 0) {
@@ -1223,6 +1257,20 @@ void Settings::save() {
     saveProperty("translateProvider", this->translateConfig.provider.c_str(), root);
     saveProperty("translateTargetLang", this->translateConfig.targetLang.c_str(), root);
     saveProperty("translateAutoOnSelect", this->translateConfig.autoTranslateOnSelect ? "true" : "false", root);
+    saveProperty("translateIncludePaperContext", this->translateConfig.includePaperContext ? "true" : "false", root);
+    SAVE_BOOL_PROP(holdToStraighten);
+    SAVE_BOOL_PROP(eraserHighlighterOnly);
+    SAVE_BOOL_PROP(eraserAutoSwitchBack);
+    SAVE_BOOL_PROP(lockReaderStylusWake);
+    for (size_t i = 0; i < FAVORITE_PEN_COUNT; ++i) {
+        const std::string p = "favoritePen" + std::to_string(i);
+        saveProperty((p + "Label").c_str(), this->favoritePens[i].label.c_str(), root);
+        saveProperty((p + "Tool").c_str(), std::to_string(this->favoritePens[i].toolType).c_str(), root);
+        saveProperty((p + "Color").c_str(), std::to_string(this->favoritePens[i].color).c_str(), root);
+        saveProperty((p + "Size").c_str(), std::to_string(this->favoritePens[i].size).c_str(), root);
+        saveProperty((p + "LineStyle").c_str(), this->favoritePens[i].lineStyle.c_str(), root);
+        saveProperty((p + "DrawType").c_str(), std::to_string(this->favoritePens[i].drawingType).c_str(), root);
+    }
     saveProperty("translateCustomApiBase", this->translateConfig.customApiBase.c_str(), root);
     saveProperty("translateTextModel", this->translateConfig.textModel.c_str(), root);
     saveProperty("translateVisionModel", this->translateConfig.visionModel.c_str(), root);
@@ -2175,6 +2223,57 @@ const Settings::TranslateConfig& Settings::getTranslateConfig() const { return t
 
 void Settings::setTranslateConfig(const TranslateConfig& cfg) {
     this->translateConfig = cfg;
+    save();
+}
+
+void Settings::resetFavoritePenDefaults() {
+    this->favoritePens[0] = {"墨黑细笔", static_cast<int>(TOOL_PEN), 0xFF222F40U, static_cast<int>(TOOL_SIZE_FINE),
+                             "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+    this->favoritePens[1] = {"靛蓝中笔", static_cast<int>(TOOL_PEN), 0xFF295FCFU, static_cast<int>(TOOL_SIZE_MEDIUM),
+                             "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+    this->favoritePens[2] = {"朱红中笔", static_cast<int>(TOOL_PEN), 0xFFD64942U, static_cast<int>(TOOL_SIZE_MEDIUM),
+                             "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+    this->favoritePens[3] = {"柠檬黄荧光", static_cast<int>(TOOL_HIGHLIGHTER), 0xFFFFDC33U,
+                             static_cast<int>(TOOL_SIZE_THICK), "plain", static_cast<int>(DRAWING_TYPE_DEFAULT)};
+}
+
+const Settings::FavoritePenPreset& Settings::getFavoritePen(size_t index) const {
+    return this->favoritePens[index < FAVORITE_PEN_COUNT ? index : 0];
+}
+
+void Settings::setFavoritePen(size_t index, const FavoritePenPreset& preset) {
+    if (index >= FAVORITE_PEN_COUNT) {
+        return;
+    }
+    this->favoritePens[index] = preset;
+    save();
+}
+
+bool Settings::isHoldToStraightenEnabled() const { return this->holdToStraighten; }
+void Settings::setHoldToStraightenEnabled(bool enabled) {
+    if (this->holdToStraighten == enabled) return;
+    this->holdToStraighten = enabled;
+    save();
+}
+
+bool Settings::isEraserHighlighterOnly() const { return this->eraserHighlighterOnly; }
+void Settings::setEraserHighlighterOnly(bool enabled) {
+    if (this->eraserHighlighterOnly == enabled) return;
+    this->eraserHighlighterOnly = enabled;
+    save();
+}
+
+bool Settings::isEraserAutoSwitchBack() const { return this->eraserAutoSwitchBack; }
+void Settings::setEraserAutoSwitchBack(bool enabled) {
+    if (this->eraserAutoSwitchBack == enabled) return;
+    this->eraserAutoSwitchBack = enabled;
+    save();
+}
+
+bool Settings::isLockReaderStylusWake() const { return this->lockReaderStylusWake; }
+void Settings::setLockReaderStylusWake(bool locked) {
+    if (this->lockReaderStylusWake == locked) return;
+    this->lockReaderStylusWake = locked;
     save();
 }
 

@@ -85,6 +85,8 @@ public:
     ToolHandler(ToolListener* stateChangedListener, Settings* settings);
     virtual ~ToolHandler();
 
+    Settings* getSettings() const { return this->settings; }
+
     /**
      * @brief Reset the Button tool with a new tooltype
      *

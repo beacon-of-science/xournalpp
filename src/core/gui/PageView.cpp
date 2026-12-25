@@ -54,6 +54,7 @@
 #include "gui/translate/AcademicTranslatePopover.h"
 #include "translate/Win32DpapiSecret.h"
 #include "undo/StickyNoteUndoAction.h"
+#include "undo/TextMarkupUndoAction.h"
 #include "undo/UndoRedoHandler.h"
 #include "gui/inputdevices/PositionInputData.h"     // for PositionInputData
 #include "gui/scroll/ScrollHandling.h"              // for ScrollHandling
@@ -803,6 +804,20 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         doc->lock();
         this->eraser->finalize();
         doc->unlock();
+        if (this->settings && this->settings->isEraserAutoSwitchBack()) {
+            ToolHandler* th = this->xournal->getControl()->getToolHandler();
+            if (th && th->getToolType() == TOOL_ERASER) {
+                ToolType back = th->getLastWritingToolType();
+                if (!ToolHandler::isHandwritingOrDrawingTool(back)) {
+                    back = TOOL_PEN;
+                }
+                th->selectTool(back);
+                th->fireToolChanged();
+                if (auto* win = this->xournal->getControl()->getWindow()) {
+                    win->syncToolbarForToolState(true);
+                }
+            }
+        }
     }
     if (this->inLatex) {
         this->inLatex = false;
@@ -856,6 +871,10 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
             return true;
         }
         if (tryDirectJumpLinkAt(px, py)) {
+            pdfToolbox->userCancelSelection();
+            return true;
+        }
+        if (tryOpenTextMarkupAt(px, py)) {
             pdfToolbox->userCancelSelection();
             return true;
         }
@@ -1401,6 +1420,7 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
                     prevNote = *old;
                     PdfStickyNote upd = *old;
                     upd.noteText = txt ? txt : "";
+                    upd.dirty = true;
                     c->view->page->addOrUpdateStickyNote(upd);
                     updNote = upd;
                 }
@@ -1427,6 +1447,211 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
             gtk_popover_popup(GTK_POPOVER(popover));
             return true;
         }
+    }
+    return false;
+}
+
+bool XojPageView::tryOpenTextMarkupAt(double pageX, double pageY) {
+    for (const auto& m: this->page->getTextMarkups()) {
+        bool hit = false;
+        XojPdfRectangle anchor{};
+        for (const auto& q: m.quads) {
+            if (pageX >= q.x1 - 2.0 && pageX <= q.x2 + 2.0 && pageY >= q.y1 - 2.0 && pageY <= q.y2 + 2.0) {
+                hit = true;
+                anchor = {q.x1, q.y1, q.x2, q.y2};
+                break;
+            }
+        }
+        if (!hit) {
+            continue;
+        }
+
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+        gtk_widget_set_margin_start(box, 14);
+        gtk_widget_set_margin_end(box, 14);
+        gtk_widget_set_margin_top(box, 14);
+        gtk_widget_set_margin_bottom(box, 14);
+        gtk_widget_set_size_request(box, 420, -1);
+
+        const char* kindName = (m.kind == PdfMarkupKind::Highlight) ? "文本高亮"
+                               : (m.kind == PdfMarkupKind::Underline) ? "文本下划线"
+                                                                      : "文本删除线";
+        std::string hdr = kindName;
+        if (!m.author.empty()) {
+            hdr += " · " + m.author;
+        }
+        GtkWidget* hdrLbl = gtk_label_new(hdr.c_str());
+        gtk_label_set_xalign(GTK_LABEL(hdrLbl), 0.0f);
+        gtk_style_context_add_class(gtk_widget_get_style_context(hdrLbl), "sidebar-annot-badge");
+        gtk_box_pack_start(GTK_BOX(box), hdrLbl, FALSE, FALSE, 0);
+
+        if (!m.quoteText.empty()) {
+            GtkWidget* qLbl = gtk_label_new(m.quoteText.c_str());
+            gtk_label_set_line_wrap(GTK_LABEL(qLbl), TRUE);
+            gtk_label_set_lines(GTK_LABEL(qLbl), 3);
+            gtk_label_set_ellipsize(GTK_LABEL(qLbl), PANGO_ELLIPSIZE_END);
+            gtk_label_set_xalign(GTK_LABEL(qLbl), 0.0f);
+            gtk_style_context_add_class(gtk_widget_get_style_context(qLbl), "sidebar-annot-quote");
+            gtk_box_pack_start(GTK_BOX(box), qLbl, FALSE, FALSE, 0);
+        }
+
+        // Quick 6-color swatch row
+        GtkWidget* colorRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget* popover = makePopover(anchor, box);
+
+        struct MarkupColorCtx {
+            XojPageView* view;
+            std::string id;
+            Color color;
+            GtkWidget* popover;
+        };
+        for (const auto& sw: ToolHandler::HIGHLIGHTER_SWATCHES) {
+            GtkWidget* cBtn = gtk_button_new();
+            gtk_button_set_relief(GTK_BUTTON(cBtn), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(cBtn, FALSE);
+            gtk_widget_set_size_request(cBtn, 32, 32);
+            GtkWidget* dot = gtk_drawing_area_new();
+            gtk_widget_set_size_request(dot, 22, 22);
+            g_object_set_data(G_OBJECT(dot), "swatch-col", GUINT_TO_POINTER(static_cast<guint>(sw.color)));
+            g_signal_connect(dot, "draw",
+                             G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                                 Color c(static_cast<uint32_t>(GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "swatch-col"))));
+                                 const double r = std::min(gtk_widget_get_allocated_width(w),
+                                                           gtk_widget_get_allocated_height(w)) * 0.42;
+                                 cairo_arc(cr, gtk_widget_get_allocated_width(w) * 0.5,
+                                           gtk_widget_get_allocated_height(w) * 0.5, r, 0, 2 * M_PI);
+                                 cairo_set_source_rgb(cr, c.red / 255.0, c.green / 255.0, c.blue / 255.0);
+                                 cairo_fill_preserve(cr);
+                                 cairo_set_source_rgba(cr, 0.1, 0.15, 0.25, 0.22);
+                                 cairo_set_line_width(cr, 1.0);
+                                 cairo_stroke(cr);
+                                 return FALSE;
+                             }),
+                             nullptr);
+            gtk_container_add(GTK_CONTAINER(cBtn), dot);
+            auto* cctx = new MarkupColorCtx{this, m.id, sw.color, popover};
+            auto onColorClick = +[](GtkButton*, gpointer p) {
+                auto* c = static_cast<MarkupColorCtx*>(p);
+                Document* doc = c->view->xournal->getControl()->getDocument();
+                std::optional<PdfTextMarkup> before;
+                std::optional<PdfTextMarkup> after;
+                doc->lock();
+                if (const auto* old = c->view->page->findTextMarkupById(c->id)) {
+                    before = *old;
+                    PdfTextMarkup upd = *old;
+                    upd.color = c->color;
+                    upd.color.alpha = 0xFFU;
+                    upd.dirty = true;
+                    c->view->page->addOrUpdateTextMarkup(upd);
+                    after = upd;
+                }
+                doc->unlock();
+                if (before && after) {
+                    c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
+                            std::make_unique<TextMarkupUndoAction>(c->view->page, before, after, "修改标记颜色"));
+                }
+                c->view->page->firePageChanged();
+                if (auto* win = c->view->xournal->getControl()->getWindow()) {
+                    win->refreshAnnotationsSidebar();
+                }
+                gtk_popover_popdown(GTK_POPOVER(c->popover));
+            };
+            g_signal_connect_data(
+                    cBtn, "clicked", G_CALLBACK(onColorClick),
+                    cctx, [](gpointer p, GClosure*) { delete static_cast<MarkupColorCtx*>(p); }, GConnectFlags(0));
+            gtk_box_pack_start(GTK_BOX(colorRow), cBtn, FALSE, FALSE, 0);
+        }
+        gtk_box_pack_start(GTK_BOX(box), colorRow, FALSE, FALSE, 0);
+
+        GtkWidget* tv = gtk_text_view_new();
+        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
+        gtk_text_view_set_editable(GTK_TEXT_VIEW(tv), TRUE);
+        gtk_text_view_set_left_margin(GTK_TEXT_VIEW(tv), 10);
+        gtk_text_view_set_right_margin(GTK_TEXT_VIEW(tv), 10);
+        gtk_text_view_set_top_margin(GTK_TEXT_VIEW(tv), 8);
+        gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 8);
+        gtk_style_context_add_class(gtk_widget_get_style_context(tv), "translate-result-view");
+        GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv));
+        gtk_text_buffer_set_text(buf, m.noteText.c_str(), static_cast<gint>(m.noteText.size()));
+        GtkWidget* sc = gtk_scrolled_window_new(nullptr, nullptr);
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sc), 160);
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sc), TRUE);
+        gtk_container_add(GTK_CONTAINER(sc), tv);
+        gtk_box_pack_start(GTK_BOX(box), sc, TRUE, TRUE, 0);
+
+        GtkWidget* btnRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget* btnDel = gtk_button_new_with_label("删除标记");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btnDel), "translate-footer-btn");
+        GtkWidget* btnSave = gtk_button_new_with_label("保存备注");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btnSave), "translate-primary-btn");
+
+        struct MarkupEditCtx {
+            XojPageView* view;
+            std::string id;
+            GtkTextBuffer* buf;
+            GtkWidget* popover;
+        };
+        auto* ectx = new MarkupEditCtx{this, m.id, buf, popover};
+        auto onDelMarkup = +[](GtkButton*, gpointer p) {
+            auto* c = static_cast<MarkupEditCtx*>(p);
+            Document* doc = c->view->xournal->getControl()->getDocument();
+            std::optional<PdfTextMarkup> before;
+            doc->lock();
+            if (const auto* old = c->view->page->findTextMarkupById(c->id)) {
+                before = *old;
+            }
+            c->view->page->removeTextMarkup(c->id);
+            doc->unlock();
+            if (before) {
+                c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
+                        std::make_unique<TextMarkupUndoAction>(c->view->page, before, std::nullopt, "删除文本标记"));
+            }
+            c->view->page->firePageChanged();
+            if (auto* win = c->view->xournal->getControl()->getWindow()) {
+                win->refreshAnnotationsSidebar();
+            }
+            gtk_popover_popdown(GTK_POPOVER(c->popover));
+        };
+        auto onSaveMarkup = +[](GtkButton*, gpointer p) {
+            auto* c = static_cast<MarkupEditCtx*>(p);
+            GtkTextIter st, en;
+            gtk_text_buffer_get_bounds(c->buf, &st, &en);
+            gchar* txt = gtk_text_buffer_get_text(c->buf, &st, &en, FALSE);
+            Document* doc = c->view->xournal->getControl()->getDocument();
+            std::optional<PdfTextMarkup> before, after;
+            doc->lock();
+            if (const auto* old = c->view->page->findTextMarkupById(c->id)) {
+                before = *old;
+                PdfTextMarkup upd = *old;
+                upd.noteText = txt ? txt : "";
+                upd.dirty = true;
+                c->view->page->addOrUpdateTextMarkup(upd);
+                after = upd;
+            }
+            doc->unlock();
+            g_free(txt);
+            if (before && after) {
+                c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
+                        std::make_unique<TextMarkupUndoAction>(c->view->page, before, after, "修改标记备注"));
+            }
+            c->view->page->firePageChanged();
+            if (auto* win = c->view->xournal->getControl()->getWindow()) {
+                win->refreshAnnotationsSidebar();
+            }
+            gtk_popover_popdown(GTK_POPOVER(c->popover));
+        };
+        g_signal_connect(btnDel, "clicked", G_CALLBACK(onDelMarkup), ectx);
+        g_signal_connect_data(btnSave, "clicked", G_CALLBACK(onSaveMarkup), ectx,
+                              [](gpointer p, GClosure*) { delete static_cast<MarkupEditCtx*>(p); }, GConnectFlags(0));
+
+        gtk_box_pack_start(GTK_BOX(btnRow), btnDel, FALSE, FALSE, 0);
+        gtk_box_pack_end(GTK_BOX(btnRow), btnSave, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(box), btnRow, FALSE, FALSE, 0);
+
+        gtk_widget_show_all(popover);
+        gtk_popover_popup(GTK_POPOVER(popover));
+        return true;
     }
     return false;
 }

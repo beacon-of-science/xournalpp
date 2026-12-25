@@ -139,6 +139,35 @@ void AcademicTranslatePopover::buildUi() {
     gtk_box_pack_start(GTK_BOX(header), btnClose, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->card), header, FALSE, FALSE, 0);
 
+    // Privacy scope bar: local/online badge + paper context toggle
+    GtkWidget* privacyRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_style_context_add_class(gtk_widget_get_style_context(privacyRow), "translate-privacy-bar");
+    this->privacyBadgeLabel = gtk_label_new("联网服务 · 仅发送选区");
+    gtk_label_set_xalign(GTK_LABEL(this->privacyBadgeLabel), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(this->privacyBadgeLabel), PANGO_ELLIPSIZE_END);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->privacyBadgeLabel), "translate-privacy-badge");
+
+    this->chkIncludeContext = gtk_check_button_new_with_label("附带论文语境");
+    gtk_widget_set_can_focus(this->chkIncludeContext, FALSE);
+    gtk_widget_set_tooltip_text(this->chkIncludeContext,
+                                "开启后会附带首页摘要与当前邻段消解多义词；关闭后仅发送当前选区");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->chkIncludeContext), "translate-privacy-chk");
+    g_signal_connect(this->chkIncludeContext, "toggled",
+                     G_CALLBACK(+[](GtkToggleButton* tb, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->syncingCombo || !self->control || !self->control->getSettings()) {
+                             return;
+                         }
+                         auto cfg = self->control->getSettings()->getTranslateConfig();
+                         cfg.includePaperContext = gtk_toggle_button_get_active(tb) != FALSE;
+                         self->control->getSettings()->setTranslateConfig(cfg);
+                         self->updatePrivacyBar();
+                     }),
+                     this);
+    gtk_box_pack_start(GTK_BOX(privacyRow), this->privacyBadgeLabel, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(privacyRow), this->chkIncludeContext, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->card), privacyRow, FALSE, FALSE, 0);
+
     // Status pill row wrapped in an invisible event box so dragging it repositions the floating card
     GtkWidget* dragHandle = gtk_event_box_new();
     gtk_event_box_set_visible_window(GTK_EVENT_BOX(dragHandle), FALSE);
@@ -332,6 +361,8 @@ void AcademicTranslatePopover::buildUi() {
                              note.author = "Xournal++ Studio";
                              note.color = Color{0xFFFFDC33U};
                              note.modDate = makeModDateString();
+                             note.isTranslationNote = true;
+                             note.dirty = true;
                              targetPage->addOrUpdateStickyNote(note);
                              newNote = note;
                          }
@@ -612,6 +643,9 @@ void AcademicTranslatePopover::refreshConfigFieldsFromSettings() {
     const auto& cfg = this->control->getSettings()->getTranslateConfig();
     this->syncingCombo = true;
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(this->providerCombo), cfg.provider.c_str());
+    if (this->chkIncludeContext) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->chkIncludeContext), cfg.includePaperContext);
+    }
     this->syncingCombo = false;
 
     const auto& preset = AcademicTranslate::findProviderPreset(cfg.provider);
@@ -671,6 +705,37 @@ void AcademicTranslatePopover::updateProviderFieldVisibility() {
     gtk_label_set_text(GTK_LABEL(this->lblConfigHint),
                        isTrad ? "百度/有道为传统句级机翻（已去断词），复杂学术长难句推荐切换 DeepSeek / 通义千问。"
                               : "密钥经 Windows DPAPI 本机加密保存；支持自动注入首页摘要与上下文语境。");
+    updatePrivacyBar();
+}
+
+void AcademicTranslatePopover::updatePrivacyBar() {
+    if (!this->privacyBadgeLabel || !this->chkIncludeContext || !this->control || !this->control->getSettings()) {
+        return;
+    }
+    const auto& cfg = this->control->getSettings()->getTranslateConfig();
+    const auto& preset = AcademicTranslate::findProviderPreset(cfg.provider);
+    const bool isLocal = (cfg.provider == "ollama");
+    const bool isTrad = preset.isTraditionalMt;
+
+    gtk_widget_set_sensitive(this->chkIncludeContext, !isTrad);
+    const bool sendCtx = !isTrad && cfg.includePaperContext;
+    const std::string scope = sendCtx ? "含摘要与邻段" : "仅发送选区";
+
+    std::string text;
+    if (isLocal) {
+        text = "本机离线 · Ollama（" + scope + "）";
+    } else if (isTrad) {
+        text = std::string("联网机翻 · ") + preset.displayName + "（仅发送选区）";
+    } else {
+        text = std::string("联网服务 · ") + preset.displayName + "（" + scope + "）";
+    }
+    gtk_label_set_text(GTK_LABEL(this->privacyBadgeLabel), text.c_str());
+    GtkStyleContext* sc = gtk_widget_get_style_context(this->privacyBadgeLabel);
+    if (isLocal) {
+        gtk_style_context_add_class(sc, "local-offline");
+    } else {
+        gtk_style_context_remove_class(sc, "local-offline");
+    }
 }
 
 void AcademicTranslatePopover::saveConfigFieldsToSettings() {
@@ -743,7 +808,7 @@ void AcademicTranslatePopover::executeCurrentTranslation() {
     req.rawText = this->currentRawText;
     req.granularity = this->currentGranularity;
     req.visionPngBase64 = this->currentVisionBase64;
-    if (!preset.isTraditionalMt && this->control->getDocument()) {
+    if (!preset.isTraditionalMt && cfg.includePaperContext && this->control->getDocument()) {
         req.context = AcademicTranslate::DocumentContextExtractor::instance().buildSnapshot(
                 this->control->getDocument(), this->currentPdfPageNr, this->currentCleanedText);
     }

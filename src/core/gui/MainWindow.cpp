@@ -45,6 +45,7 @@
 #include "gui/widgets/SpinPageAdapter.h"                // for SpinPageAdapter
 #include "gui/widgets/XournalWidget.h"                  // for gtk_xournal_get_l...
 #include "model/Document.h"                             // for Document
+#include "model/StrokeStyle.h"                          // for StrokeStyle
 #include "undo/UndoRedoHandler.h"                       // for UndoRedoHandler
 #include "util/GListView.h"                             // for GListView, GListV...
 #include "util/GtkUtil.h"                               // for getWidgetDPI
@@ -1600,6 +1601,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     this->pillExitFocusBox = get("pillExitFocusBox");
     if (this->topPillContainer) {
         gtk_style_context_add_class(gtk_widget_get_style_context(this->topPillContainer), "pill-size-lg");
+        initFavoritePenCluster();
     }
     if (GtkWidget* btnExitFocus = get("btnExitFocusPill")) {
         g_signal_connect(btnExitFocus, "clicked",
@@ -1849,6 +1851,12 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 (key->keyval == GDK_KEY_F || key->keyval == GDK_KEY_f)) {
                 win->toggleFocusMode();
                 return TRUE;
+            }
+            const bool textEditorOpen = win->xournal && win->xournal->getTextEditor() != nullptr;
+            const bool widgetEditableFocused =
+                    focused && (GTK_IS_EDITABLE(focused) || (GTK_IS_TEXT_VIEW(focused) && !textEditorOpen));
+            if (widgetEditableFocused) {
+                return gtk_window_propagate_key_event(GTK_WINDOW(w), key);
             }
         }
         return FALSE;
@@ -2570,8 +2578,7 @@ void MainWindow::updatePanedPosition(int contentWidth) {
 }
 
 void MainWindow::updateTopPillVisibility() {
-    const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
-                          gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+    const bool showPill = isTopPillVisible();
     if (this->topPillRevealer) {
         gtk_widget_set_visible(this->topPillRevealer, showPill);
         gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
@@ -4403,6 +4410,61 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                              self->setReaderMode(true);
                          }),
                          this);
+        gtk_widget_add_events(this->btnModeRead, GDK_BUTTON_PRESS_MASK);
+        g_signal_connect(this->btnModeRead, "button-press-event",
+                         G_CALLBACK(+[](GtkWidget* widget, GdkEventButton* ev, gpointer selfPtr) -> gboolean {
+                             if (!ev || ev->button != 3) {
+                                 return FALSE;
+                             }
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             Settings* s = self->control ? self->control->getSettings() : nullptr;
+                             if (!s) {
+                                 return FALSE;
+                             }
+                             GtkWidget* menu = gtk_menu_new();
+                             GtkWidget* itemLock = gtk_check_menu_item_new_with_label(
+                                     "纯阅读锁定（数位笔点击不自动切回手写）");
+                             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(itemLock),
+                                                            s->isLockReaderStylusWake());
+                             g_signal_connect(itemLock, "toggled",
+                                              G_CALLBACK(+[](GtkCheckMenuItem* mi, gpointer p) {
+                                                  auto* w = static_cast<MainWindow*>(p);
+                                                  if (auto* st = w->control ? w->control->getSettings() : nullptr) {
+                                                      const bool locked = gtk_check_menu_item_get_active(mi) != FALSE;
+                                                      st->setLockReaderStylusWake(locked);
+                                                      w->showQuickToolToast(
+                                                              locked ? "已开启纯阅读锁定" : "已恢复数位笔自动唤醒手写",
+                                                              Color{0xFF295FCFU}, false);
+                                                  }
+                                              }),
+                                              self);
+                             gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemLock);
+
+                             GtkWidget* itemHold = gtk_check_menu_item_new_with_label(
+                                     "停笔自动拉直（画线停顿 0.36s 自动规整）");
+                             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(itemHold),
+                                                            s->isHoldToStraightenEnabled());
+                             g_signal_connect(itemHold, "toggled",
+                                              G_CALLBACK(+[](GtkCheckMenuItem* mi, gpointer p) {
+                                                  auto* w = static_cast<MainWindow*>(p);
+                                                  if (auto* st = w->control ? w->control->getSettings() : nullptr) {
+                                                      const bool on = gtk_check_menu_item_get_active(mi) != FALSE;
+                                                      st->setHoldToStraightenEnabled(on);
+                                                      w->showQuickToolToast(
+                                                              on ? "已开启停笔自动拉直" : "已关闭停笔自动拉直",
+                                                              Color{0xFF295FCFU}, false);
+                                                  }
+                                              }),
+                                              self);
+                             gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemHold);
+
+                             gtk_widget_show_all(menu);
+                             g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
+                             gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_WEST,
+                                                      GDK_GRAVITY_NORTH_WEST, reinterpret_cast<const GdkEvent*>(ev));
+                             return TRUE;
+                         }),
+                         this);
 
         gtk_box_pack_start(GTK_BOX(dualModeBox), this->btnModeWrite, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(dualModeBox), this->btnModeRead, FALSE, FALSE, 0);
@@ -4654,44 +4716,74 @@ void MainWindow::initFloatingSearchCard(GtkOverlay* overlay) {
     }
     g_list_free(oldChildren);
 
-    gtk_orientable_set_orientation(GTK_ORIENTABLE(searchBar), GTK_ORIENTATION_HORIZONTAL);
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(searchBar), GTK_ORIENTATION_VERTICAL);
     gtk_box_set_spacing(GTK_BOX(searchBar), 6);
     gtk_style_context_add_class(gtk_widget_get_style_context(searchBar), "floating-search-card");
 
+    GtkWidget* topRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     if (entry) {
-        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "查找 PDF 正文或笔记文字…");
-        gtk_widget_set_size_request(entry, 200, -1);
-        gtk_box_pack_start(GTK_BOX(searchBar), entry, TRUE, TRUE, 0);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "全文查找 PDF 正文或笔记…");
+        gtk_widget_set_size_request(entry, 220, -1);
+        gtk_box_pack_start(GTK_BOX(topRow), entry, TRUE, TRUE, 0);
         g_object_unref(entry);
     }
     if (stateLbl) {
         gtk_label_set_text(GTK_LABEL(stateLbl), "");
         gtk_widget_set_valign(stateLbl, GTK_ALIGN_CENTER);
         gtk_style_context_add_class(gtk_widget_get_style_context(stateLbl), "floating-search-state");
-        gtk_box_pack_start(GTK_BOX(searchBar), stateLbl, FALSE, FALSE, 2);
+        gtk_box_pack_start(GTK_BOX(topRow), stateLbl, FALSE, FALSE, 2);
         g_object_unref(stateLbl);
     }
+    GtkWidget* caseBtn = gtk_toggle_button_new_with_label("Aa");
+    gtk_button_set_relief(GTK_BUTTON(caseBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(caseBtn, FALSE);
+    gtk_widget_set_tooltip_text(caseBtn, "区分大小写");
+    gtk_style_context_add_class(gtk_widget_get_style_context(caseBtn), "floating-search-case-btn");
+    gtk_box_pack_start(GTK_BOX(topRow), caseBtn, FALSE, FALSE, 0);
+
     if (btPrev) {
         gtk_button_set_relief(GTK_BUTTON(btPrev), GTK_RELIEF_NONE);
         gtk_widget_set_tooltip_text(btPrev, "上一处匹配 (Shift+Enter)");
         gtk_style_context_add_class(gtk_widget_get_style_context(btPrev), "floating-search-btn");
-        gtk_box_pack_start(GTK_BOX(searchBar), btPrev, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(topRow), btPrev, FALSE, FALSE, 0);
         g_object_unref(btPrev);
     }
     if (btNext) {
         gtk_button_set_relief(GTK_BUTTON(btNext), GTK_RELIEF_NONE);
         gtk_widget_set_tooltip_text(btNext, "下一处匹配 (Enter)");
         gtk_style_context_add_class(gtk_widget_get_style_context(btNext), "floating-search-btn");
-        gtk_box_pack_start(GTK_BOX(searchBar), btNext, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(topRow), btNext, FALSE, FALSE, 0);
         g_object_unref(btNext);
     }
     if (btClose) {
         gtk_button_set_relief(GTK_BUTTON(btClose), GTK_RELIEF_NONE);
         gtk_widget_set_tooltip_text(btClose, "关闭查找 (Esc)");
         gtk_style_context_add_class(gtk_widget_get_style_context(btClose), "floating-search-btn");
-        gtk_box_pack_start(GTK_BOX(searchBar), btClose, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(topRow), btClose, FALSE, FALSE, 0);
         g_object_unref(btClose);
     }
+    gtk_box_pack_start(GTK_BOX(searchBar), topRow, FALSE, FALSE, 0);
+
+    GtkWidget* resultsRevealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(resultsRevealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(resultsRevealer), 150);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(resultsRevealer), FALSE);
+
+    GtkWidget* resultsScroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(resultsScroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(resultsScroll), 340);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(resultsScroll), TRUE);
+    gtk_widget_set_size_request(resultsScroll, 380, -1);
+
+    GtkWidget* resultsList = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_style_context_add_class(gtk_widget_get_style_context(resultsList), "floating-search-results");
+    gtk_container_add(GTK_CONTAINER(resultsScroll), resultsList);
+    gtk_container_add(GTK_CONTAINER(resultsRevealer), resultsScroll);
+    gtk_box_pack_start(GTK_BOX(searchBar), resultsRevealer, FALSE, FALSE, 0);
+
+    g_object_set_data(G_OBJECT(searchBar), "search-case-btn", caseBtn);
+    g_object_set_data(G_OBJECT(searchBar), "search-results-revealer", resultsRevealer);
+    g_object_set_data(G_OBJECT(searchBar), "search-results-list", resultsList);
 
     this->searchBarRevealer = gtk_revealer_new();
     gtk_widget_set_name(this->searchBarRevealer, "searchBarRevealer");
@@ -4807,7 +4899,7 @@ void MainWindow::updateFloatingExitFocusVisibility() {
     const bool topPillShowingExit = isTopPillVisible();
     const bool dockShowingExit =
             this->studioDockMode && this->floatingToolbox && !this->floatingToolbox->isCollapsed();
-    const bool showFallback = this->focusMode && !topPillShowingExit && !dockShowingExit;
+    const bool showFallback = this->focusMode && (this->readerMode || (!topPillShowingExit && !dockShowingExit));
     gtk_widget_set_visible(this->floatingExitFocusBtn, showFallback);
 }
 
@@ -4863,8 +4955,8 @@ void MainWindow::setFocusMode(bool enabled) {
             const int winW = gtk_widget_get_allocated_width(this->window);
             if (winW > 200) {
                 const PillScaleTier targetTier =
-                        (winW < 860) ? PillScaleTier::Compact :
-                        ((winW < 1140) ? PillScaleTier::Medium : PillScaleTier::Large);
+                        (winW < 1020) ? PillScaleTier::Compact :
+                        ((winW < 1340) ? PillScaleTier::Medium : PillScaleTier::Large);
                 if (targetTier != this->pillScaleTier) {
                     this->pillScaleTier = targetTier;
                     applyTopPillScaleTier(targetTier);
@@ -5154,6 +5246,18 @@ void MainWindow::showQuickToolToast(const std::string& label, Color accentColor,
         const int ah = gtk_widget_get_allocated_height(anchor);
         if (gtk_widget_translate_coordinates(anchor, GTK_WIDGET(this->mainOverlayWidget), 0, ah, &ax, &ay)) {
             topOffset = std::max(16, ay + 14);
+        }
+    }
+    if (this->drawModeBadgeBtn && gtk_widget_get_visible(this->drawModeBadgeBtn)) {
+        int bx = 0;
+        int by = 0;
+        const int bh = gtk_widget_get_allocated_height(this->drawModeBadgeBtn);
+        if (this->mainOverlayWidget && gtk_widget_get_mapped(this->drawModeBadgeBtn) &&
+            gtk_widget_translate_coordinates(this->drawModeBadgeBtn, GTK_WIDGET(this->mainOverlayWidget), 0, bh, &bx,
+                                             &by)) {
+            topOffset = std::max(topOffset, by + 10);
+        } else {
+            topOffset += 50;
         }
     }
     gtk_widget_set_margin_top(this->toolToastWidget, topOffset);
@@ -5638,7 +5742,8 @@ void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride, GtkWidg
 }
 
 bool MainWindow::isTopPillVisible() const {
-    return this->topPillRevealer && !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
+    return this->topPillRevealer && !this->readerMode && !this->studioDockMode &&
+           control->getSettings()->isToolbarVisible() &&
            gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
 }
 
@@ -5651,23 +5756,23 @@ void MainWindow::scheduleTopPillScaleTierForWidth(int vpWidth) {
     PillScaleTier next = this->pillScaleTier;
     switch (this->pillScaleTier) {
         case PillScaleTier::Large:
-            if (vpWidth < 860) {
+            if (vpWidth < 1020) {
                 next = PillScaleTier::Compact;
-            } else if (vpWidth < 1140) {
+            } else if (vpWidth < 1340) {
                 next = PillScaleTier::Medium;
             }
             break;
         case PillScaleTier::Medium:
-            if (vpWidth >= 1180) {
+            if (vpWidth >= 1380) {
                 next = PillScaleTier::Large;
-            } else if (vpWidth < 860) {
+            } else if (vpWidth < 1020) {
                 next = PillScaleTier::Compact;
             }
             break;
         case PillScaleTier::Compact:
-            if (vpWidth >= 1180) {
+            if (vpWidth >= 1380) {
                 next = PillScaleTier::Large;
-            } else if (vpWidth >= 900) {
+            } else if (vpWidth >= 1060) {
                 next = PillScaleTier::Medium;
             }
             break;
@@ -5872,6 +5977,7 @@ void MainWindow::syncToolbarForToolState(bool animate) {
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
+    syncFavoritePenSelection();
 }
 
 void MainWindow::setMenubarVisible(bool visible) {
@@ -6150,6 +6256,247 @@ void MainWindow::showJumpBackChip(size_t fromPageIdx) {
             this);
 }
 
+void MainWindow::initFavoritePenCluster() {
+    if (!this->topPillContainer || this->favPenCluster) {
+        return;
+    }
+    this->favPenCluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_valign(this->favPenCluster, GTK_ALIGN_CENTER);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->favPenCluster), "fav-pen-cluster");
+
+    GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_top(sep, 7);
+    gtk_widget_set_margin_bottom(sep, 7);
+    gtk_widget_set_margin_start(sep, 2);
+    gtk_widget_set_margin_end(sep, 4);
+    gtk_box_pack_start(GTK_BOX(this->favPenCluster), sep, FALSE, FALSE, 0);
+
+    struct SlotCtx {
+        MainWindow* win;
+        size_t idx;
+    };
+
+    for (size_t i = 0; i < Settings::FAVORITE_PEN_COUNT; ++i) {
+        GtkWidget* btn = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, FALSE);
+        gtk_widget_set_size_request(btn, 38, 38);
+        gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "fav-pen-slot");
+
+        GtkWidget* area = gtk_drawing_area_new();
+        gtk_widget_set_size_request(area, 28, 28);
+        gtk_container_add(GTK_CONTAINER(btn), area);
+
+        auto* drawCtx = new SlotCtx{this, i};
+        g_signal_connect_data(
+                area, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                    auto* c = static_cast<SlotCtx*>(p);
+                    if (!c->win->control || !c->win->control->getSettings()) {
+                        return FALSE;
+                    }
+                    const auto& preset = c->win->control->getSettings()->getFavoritePen(c->idx);
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double cx = ww * 0.5;
+                    const double r = ((preset.color >> 16) & 0xFFU) / 255.0;
+                    const double g = ((preset.color >> 8) & 0xFFU) / 255.0;
+                    const double b = (preset.color & 0xFFU) / 255.0;
+                    const bool isHl = (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER));
+                    const bool isLine = (preset.drawingType == static_cast<int>(DRAWING_TYPE_LINE));
+                    const bool isDark = c->win->darkMode;
+
+                    if (isHl) {
+                        // Angled chisel highlighter ribbon
+                        cairo_save(cr);
+                        cairo_translate(cr, cx, hh * 0.44);
+                        cairo_rotate(cr, -0.32);
+                        const double rw = 16.0;
+                        const double rh = 8.0 + std::clamp(preset.size, 0, 4) * 1.1;
+                        cairo_new_sub_path(cr);
+                        cairo_arc(cr, rw * 0.5 - 2.5, -rh * 0.5 + 2.5, 2.5, -M_PI * 0.5, 0.0);
+                        cairo_arc(cr, rw * 0.5 - 2.5, rh * 0.5 - 2.5, 2.5, 0.0, M_PI * 0.5);
+                        cairo_arc(cr, -rw * 0.5 + 2.5, rh * 0.5 - 2.5, 2.5, M_PI * 0.5, M_PI);
+                        cairo_arc(cr, -rw * 0.5 + 2.5, -rh * 0.5 + 2.5, 2.5, M_PI, M_PI * 1.5);
+                        cairo_close_path(cr);
+                        cairo_set_source_rgba(cr, r, g, b, 0.90);
+                        cairo_fill_preserve(cr);
+                        cairo_set_source_rgba(cr, isDark ? 1.0 : 0.1, isDark ? 1.0 : 0.14, isDark ? 1.0 : 0.22, 0.22);
+                        cairo_set_line_width(cr, 1.0);
+                        cairo_stroke(cr);
+                        cairo_restore(cr);
+                    } else {
+                        // Pen ink circle dot
+                        const double dotR = 6.2;
+                        cairo_arc(cr, cx, hh * 0.36, dotR, 0.0, 2.0 * M_PI);
+                        cairo_set_source_rgb(cr, r, g, b);
+                        cairo_fill_preserve(cr);
+                        cairo_set_source_rgba(cr, isDark ? 1.0 : 0.1, isDark ? 1.0 : 0.14, isDark ? 1.0 : 0.22, 0.22);
+                        cairo_set_line_width(cr, 1.0);
+                        cairo_stroke(cr);
+                    }
+
+                    // Bottom stroke thickness bar (or diagonal slash cue if line mode)
+                    const double lineW = 1.6 + std::clamp(preset.size, 0, 4) * 0.75;
+                    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                    cairo_set_line_width(cr, lineW);
+                    cairo_set_source_rgba(cr, r, g, b, isHl ? 0.85 : 0.95);
+                    if (isLine) {
+                        cairo_move_to(cr, cx - 7.0, hh * 0.86);
+                        cairo_line_to(cr, cx + 7.0, hh * 0.72);
+                    } else {
+                        cairo_move_to(cr, cx - 7.0, hh * 0.81);
+                        cairo_line_to(cr, cx + 7.0, hh * 0.81);
+                    }
+                    cairo_stroke(cr);
+                    return FALSE;
+                }),
+                drawCtx, [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
+
+        g_signal_connect_data(
+                btn, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer p) {
+                    auto* c = static_cast<SlotCtx*>(p);
+                    c->win->applyFavoritePenSlot(c->idx);
+                }),
+                new SlotCtx{this, i}, [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
+
+        gtk_widget_add_events(btn, GDK_BUTTON_PRESS_MASK);
+        g_signal_connect_data(
+                btn, "button-press-event",
+                G_CALLBACK(+[](GtkWidget* widget, GdkEventButton* ev, gpointer p) -> gboolean {
+                    if (!ev || ev->button != 3) {
+                        return FALSE;
+                    }
+                    auto* c = static_cast<SlotCtx*>(p);
+                    GtkWidget* menu = gtk_menu_new();
+
+                    GtkWidget* itemSave = gtk_menu_item_new_with_label("将当前画笔存入此槽位");
+                    g_signal_connect_data(
+                            itemSave, "activate",
+                            G_CALLBACK(+[](GtkMenuItem*, gpointer sp) {
+                                auto* sc = static_cast<SlotCtx*>(sp);
+                                sc->win->saveCurrentToFavoritePenSlot(sc->idx);
+                            }),
+                            new SlotCtx{c->win, c->idx},
+                            [](gpointer sp, GClosure*) { delete static_cast<SlotCtx*>(sp); }, GConnectFlags(0));
+                    gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemSave);
+
+                    GtkWidget* itemReset = gtk_menu_item_new_with_label("恢复 4 支默认收藏笔");
+                    g_signal_connect(itemReset, "activate",
+                                     G_CALLBACK(+[](GtkMenuItem*, gpointer wp) {
+                                         auto* w = static_cast<MainWindow*>(wp);
+                                         if (auto* st = w->control ? w->control->getSettings() : nullptr) {
+                                             st->resetFavoritePenDefaults();
+                                             st->save();
+                                             w->syncFavoritePenSelection();
+                                             w->showQuickToolToast("已恢复 4 支默认收藏笔", Color{0xFF295FCFU}, false);
+                                         }
+                                     }),
+                                     c->win);
+                    gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemReset);
+
+                    gtk_widget_show_all(menu);
+                    g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
+                    gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+                                             reinterpret_cast<const GdkEvent*>(ev));
+                    return TRUE;
+                }),
+                new SlotCtx{this, i}, [](gpointer p, GClosure*) { delete static_cast<SlotCtx*>(p); }, GConnectFlags(0));
+
+        this->favPenBtns[i] = btn;
+        this->favPenAreas[i] = area;
+        gtk_box_pack_start(GTK_BOX(this->favPenCluster), btn, FALSE, FALSE, 0);
+    }
+
+    gtk_widget_show_all(this->favPenCluster);
+    gtk_box_pack_start(GTK_BOX(this->topPillContainer), this->favPenCluster, FALSE, FALSE, 0);
+    gtk_box_reorder_child(GTK_BOX(this->topPillContainer), this->favPenCluster, 1);
+    syncFavoritePenSelection();
+}
+
+void MainWindow::applyFavoritePenSlot(size_t idx) {
+    if (!this->control || !this->control->getSettings() || !this->control->getToolHandler()) {
+        return;
+    }
+    if (this->readerMode) {
+        setReaderMode(false);
+    }
+    const auto& preset = this->control->getSettings()->getFavoritePen(idx);
+    ToolHandler* th = this->control->getToolHandler();
+    const ToolType tt = (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER)) ? TOOL_HIGHLIGHTER : TOOL_PEN;
+    th->selectTool(tt);
+    th->setColor(Color(preset.color), true);
+    th->setSize(static_cast<ToolSize>(std::clamp(preset.size, 0, 4)));
+    th->setLineStyle(StrokeStyle::parseStyle(preset.lineStyle));
+    th->setDrawingType(static_cast<DrawingType>(preset.drawingType));
+    th->fireToolChanged();
+    syncToolbarForToolState(true);
+    showQuickToolToast("收藏笔 · " + preset.label, Color(preset.color), false);
+}
+
+void MainWindow::saveCurrentToFavoritePenSlot(size_t idx) {
+    if (!this->control || !this->control->getSettings() || !this->control->getToolHandler()) {
+        return;
+    }
+    ToolHandler* th = this->control->getToolHandler();
+    ToolType tt = th->getToolbarToolType();
+    if (tt != TOOL_PEN && tt != TOOL_HIGHLIGHTER) {
+        tt = th->getLastWritingToolType();
+        if (tt != TOOL_PEN && tt != TOOL_HIGHLIGHTER) {
+            tt = TOOL_PEN;
+        }
+    }
+    Settings::FavoritePenPreset preset;
+    preset.toolType = static_cast<int>(tt);
+    preset.color = static_cast<uint32_t>(th->getTool(tt).getColor()) | 0xFF000000U;
+    preset.size = static_cast<int>(th->getTool(tt).getSize());
+    preset.lineStyle = StrokeStyle::formatStyle(th->getTool(tt).getLineStyle());
+    preset.drawingType = static_cast<int>(th->getTool(tt).getDrawingType());
+    const char* sizeLbl = (preset.size <= 1) ? "细" : ((preset.size == 2) ? "中" : "粗");
+    preset.label = std::string(tt == TOOL_HIGHLIGHTER ? "荧光笔" : "钢笔") + " · " + sizeLbl;
+    this->control->getSettings()->setFavoritePen(idx, preset);
+    syncFavoritePenSelection();
+    showQuickToolToast("已存入收藏槽 " + std::to_string(idx + 1) + " · " + preset.label, Color(preset.color), false);
+}
+
+void MainWindow::syncFavoritePenSelection() {
+    if (!this->control || !this->control->getSettings() || !this->control->getToolHandler()) {
+        return;
+    }
+    Settings* s = this->control->getSettings();
+    ToolHandler* th = this->control->getToolHandler();
+    const ToolType curType = th->getToolbarToolType();
+    const uint32_t curColor = static_cast<uint32_t>(th->getColorMaskAlpha()) & 0x00FFFFFFU;
+    const int curSize = static_cast<int>(th->getSize(SelectedTool::toolbar));
+    const int curDraw = static_cast<int>(th->getDrawingType(SelectedTool::toolbar));
+    const bool isWriting = (curType == TOOL_PEN || curType == TOOL_HIGHLIGHTER);
+
+    for (size_t i = 0; i < Settings::FAVORITE_PEN_COUNT; ++i) {
+        if (!this->favPenBtns[i]) {
+            continue;
+        }
+        const auto& preset = s->getFavoritePen(i);
+        const std::string tip =
+                "收藏笔 " + std::to_string(i + 1) + " · " + preset.label + "\n左键一键切换 · 右键存入当前画笔";
+        gtk_widget_set_tooltip_text(this->favPenBtns[i], tip.c_str());
+
+        const bool matched = isWriting && (preset.toolType == static_cast<int>(curType)) &&
+                             ((preset.color & 0x00FFFFFFU) == curColor) && (preset.size == curSize) &&
+                             (preset.drawingType == curDraw);
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->favPenBtns[i]);
+        if (matched) {
+            gtk_style_context_add_class(sc, "active");
+        } else {
+            gtk_style_context_remove_class(sc, "active");
+        }
+        if (this->favPenAreas[i]) {
+            gtk_widget_queue_draw(this->favPenAreas[i]);
+        }
+    }
+}
+
 void MainWindow::toggleReaderMode() { setReaderMode(!this->readerMode, false); }
 
 void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
@@ -6159,35 +6506,67 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
         if (this->btnModeRead) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeRead), isRead);
         this->syncingReaderModeBtns = false;
     };
-    if (this->readerMode == enabled) {
-        syncButtons(enabled);
-        return;
-    }
+    const int oldShelfH = (this->topPillShelf && gtk_widget_get_visible(this->topPillShelf))
+                                  ? gtk_widget_get_allocated_height(this->topPillShelf)
+                                  : 0;
+    const bool unchanged = (this->readerMode == enabled);
     this->readerMode = enabled;
     syncButtons(enabled);
+    if (unchanged) {
+        updateTopPillVisibility();
+        updateFloatingExitFocusVisibility();
+        updateSearchCardOffset();
+        return;
+    }
+
+    auto compensateScroll = [this, oldShelfH]() {
+        if (!this->xournal || !this->xournal->getWidget()) {
+            return;
+        }
+        GtkWidget* sw = gtk_widget_get_ancestor(this->xournal->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
+        if (!sw) {
+            return;
+        }
+        GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sw));
+        if (!vadj) {
+            return;
+        }
+        int newShelfH = 0;
+        if (this->topPillShelf && gtk_widget_get_visible(this->topPillShelf)) {
+            int natH = 0;
+            gtk_widget_get_preferred_height(this->topPillShelf, nullptr, &natH);
+            newShelfH = std::max(gtk_widget_get_allocated_height(this->topPillShelf), natH);
+        }
+        const int delta = newShelfH - oldShelfH;
+        if (delta != 0) {
+            const double cur = gtk_adjustment_get_value(vadj);
+            const double upper = gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj);
+            gtk_adjustment_set_value(vadj, std::clamp(cur + delta, 0.0, std::max(0.0, upper)));
+        }
+    };
 
     ToolHandler* th = this->control ? this->control->getToolHandler() : nullptr;
     if (enabled) {
         if (th) {
             this->toolBeforeReaderMode = static_cast<int>(th->getToolbarToolType());
-            if ((th->getToolType() == TOOL_PEN || th->getToolType() == TOOL_HIGHLIGHTER) &&
-                th->getDrawingType(SelectedTool::toolbar) != DRAWING_TYPE_DEFAULT) {
-                this->control->setToolDrawingType(DRAWING_TYPE_DEFAULT);
-            }
+            this->penDrawingTypeBeforeReader = static_cast<int>(th->getTool(TOOL_PEN).getDrawingType());
+            this->hlDrawingTypeBeforeReader = static_cast<int>(th->getTool(TOOL_HIGHLIGHTER).getDrawingType());
             th->selectTool(TOOL_SELECT_PDF_TEXT_LINEAR);
             th->fireToolChanged();
         }
-        if (this->topPillRevealer) {
-            gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), FALSE);
-        }
+        updateTopPillVisibility();
+        updateFloatingExitFocusVisibility();
         if (this->drawModeBadgeBtn) {
             gtk_widget_hide(this->drawModeBadgeBtn);
         }
+        compensateScroll();
         updateSearchCardOffset();
         showQuickToolToast("阅读模式 · 划词翻译与链接直跳", Color{0xFF295FCFU}, false);
     } else {
-        if (this->topPillRevealer && !this->studioDockMode && !this->focusMode) {
-            gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), TRUE);
+        updateTopPillVisibility();
+        updateFloatingExitFocusVisibility();
+        if (this->focusMode && this->pillExitFocusRevealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(this->pillExitFocusRevealer), TRUE);
         }
         if (this->pdfFloatingToolBox) {
             this->pdfFloatingToolBox->userCancelSelection();
@@ -6198,8 +6577,11 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
                 restore = th->getLastWritingToolType();
             }
             th->selectTool(restore);
+            th->getTool(TOOL_PEN).setDrawingType(static_cast<DrawingType>(this->penDrawingTypeBeforeReader));
+            th->getTool(TOOL_HIGHLIGHTER).setDrawingType(static_cast<DrawingType>(this->hlDrawingTypeBeforeReader));
             th->fireToolChanged();
         }
+        compensateScroll();
         updateSearchCardOffset();
         syncToolbarForToolState(true);
         if (fromStylusAutoWake) {

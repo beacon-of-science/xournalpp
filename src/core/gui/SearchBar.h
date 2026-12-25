@@ -11,6 +11,10 @@
 
 #pragma once
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 #include <gtk/gtk.h>             // for GtkButton, GtkEntry
 #include <gtk/gtkcssprovider.h>  // for GtkCssProvider
 
@@ -25,42 +29,40 @@ public:
     void showSearchBar(bool show);
 
 private:
+    struct HitItem {
+        size_t pageIdx = 0;
+        size_t occInPage = 1;  // 1-based match index inside page
+        std::string markupSnippet;
+    };
+
     static void buttonCloseSearchClicked(GtkButton* button, SearchBar* searchBar);
     static void searchTextChangedCallback(GtkSearchEntry* entry, SearchBar* searchBar);
 
     static void buttonNextSearchClicked(GtkButton* button, SearchBar* searchBar);
     static void buttonPreviousSearchClicked(GtkButton* button, SearchBar* searchBar);
 
-    /**
-     * @brief Searches the entire document until a match is found, starting from `page = next(currentPage)` and
-     * iterating through the pages via page = next(page). The search stops after the first page with at least one match.
-     * All the match on that page are stored in XojPageView::search of the corresponding page. The current page is not
-     * search!
-     * @param next The parameter `next` must be convertible to size_t(size_t) and satisfy the following assertions
-     *              * Iterating from page = next(currentPage) by page = next(page) must reach page == currentPage at
-     * some point.
-     *              * If page is a valid page number, then so is next(page).
-     */
     template <class Fun>
     void search(Fun next);
 
-    /**
-     * @brief Named specialization of search(), where next(page) = (page + 1) % pageCount
-     */
     void searchNext();
-    /**
-     * @brief Named specialization of search(), where next(page) = (page + pageCount - 1) % pageCount
-     */
     void searchPrevious();
 
     void search(const char* text);
+    void rebuildResultsList(const std::string& query);
+    void clearResultsList();
+    void jumpToHit(size_t pageIdx, size_t occInPage);
     bool searchTextOnCurrentPage(const char* text, size_t index, size_t* occurrences, XojPdfRectangle* matchRect);
 
 private:
     Control* control;
     GtkCssProvider* cssTextFild;
+    GtkWidget* caseBtn = nullptr;
+    GtkWidget* resultsRevealer = nullptr;
+    GtkWidget* resultsList = nullptr;
+    std::vector<HitItem> hits;
     size_t page = 0;
     size_t indexInPage = 0;
     size_t occurrences = 0;
+    bool caseSensitive = false;
     bool searchActive = false;
 };

@@ -405,6 +405,15 @@ private:
     bool syncingReaderModeBtns = false;
     bool spacePanHeld = false;
     int toolBeforeReaderMode = 0;
+    int penDrawingTypeBeforeReader = 0;
+    int hlDrawingTypeBeforeReader = 0;
+    GtkWidget* favPenCluster = nullptr;
+    GtkWidget* favPenBtns[4]{};
+    GtkWidget* favPenAreas[4]{};
+    void initFavoritePenCluster();
+    void applyFavoritePenSlot(size_t idx);
+    void saveCurrentToFavoritePenSlot(size_t idx);
+    void syncFavoritePenSelection();
     GtkWidget* btnModeWrite = nullptr;
     GtkWidget* btnModeRead = nullptr;
     GtkWidget* btnHeaderTranslate = nullptr;

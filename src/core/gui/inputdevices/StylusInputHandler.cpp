@@ -20,6 +20,9 @@
 #include "gui/inputdevices/InputEvents.h"        // for InputEvent, BUTTON_P...
 #include "gui/inputdevices/PenInputHandler.h"    // for PenInputHandler
 #include "gui/inputdevices/PositionInputData.h"  // for PositionInputData
+#include "model/Document.h"
+#include "model/XojPage.h"
+#include "pdf/base/XojPdfPage.h"
 #include "gui/widgets/XournalWidget.h"           // for GtkXournal
 
 #include "InputContext.h"  // for InputContext
@@ -38,14 +41,80 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
 
     // Smart mouse/stylus separation:
     // - Hovering (PROXIMITY_IN / MOTION) must NEVER wake Reader mode.
-    // - Only a physical stylus touch-down (BUTTON_PRESS with positive pressure) exits Reader mode into handwriting.
-    if (event.type == BUTTON_PRESS_EVENT && event.deviceClass == INPUT_DEVICE_PEN && event.button == 1 &&
-        !this->modifier2 && !this->modifier3 && event.pressure > 0.005) {
-        if (auto* ctrl = this->inputContext->getXournal()->view->getControl()) {
-            if (auto* win = ctrl->getWindow(); win && win->isReaderMode()) {
-                win->setReaderMode(false, /*fromStylusAutoWake=*/true);
+    // - If Reader Lock is enabled, stylus stays in Reader mode.
+    // - Otherwise, clicking on an internal PDF link, sticky note, or text markup keeps Reader interaction;
+    //   a physical stylus touch-down (BUTTON_PRESS with positive pressure, or a delayed motion frame with pressure > 0.005)
+    //   exits Reader mode into handwriting.
+    auto tryWakeReaderMode = [&](double pressure, bool allowHitGuard) -> bool {
+        if (event.deviceClass != INPUT_DEVICE_PEN || this->modifier2 || this->modifier3 || pressure <= 0.005) {
+            return false;
+        }
+        Settings* settings = this->inputContext->getSettings();
+        if (settings && settings->isLockReaderStylusWake()) {
+            return false;
+        }
+        auto* ctrl = this->inputContext->getXournal()->view->getControl();
+        auto* win = ctrl ? ctrl->getWindow() : nullptr;
+        if (!win || !win->isReaderMode()) {
+            return false;
+        }
+        if (allowHitGuard) {
+            if (XojPageView* pv = getPageAtCurrentPosition(event)) {
+                PositionInputData pos = this->getInputDataRelativeToCurrentPage(pv, event);
+                const double zoom = this->inputContext->getXournal()->view->getZoom();
+                if (zoom > 0.01) {
+                    const double px = pos.x / zoom;
+                    const double py = pos.y / zoom;
+                    bool hitReaderTarget = false;
+                    PageRef pg = pv->getPage();
+                    for (const auto& note: pg->getStickyNotes()) {
+                        if (px >= note.x - 4.0 && px <= note.x + 26.0 && py >= note.y - 4.0 && py <= note.y + 26.0) {
+                            hitReaderTarget = true;
+                            break;
+                        }
+                    }
+                    if (!hitReaderTarget) {
+                        for (const auto& mk: pg->getTextMarkups()) {
+                            for (const auto& q: mk.quads) {
+                                if (px >= q.x1 - 2.0 && px <= q.x2 + 2.0 && py >= q.y1 - 2.0 && py <= q.y2 + 2.0) {
+                                    hitReaderTarget = true;
+                                    break;
+                                }
+                            }
+                            if (hitReaderTarget) break;
+                        }
+                    }
+                    if (!hitReaderTarget) {
+                        if (auto pdfNr = pg->getPdfPageNr(); pdfNr != npos && ctrl->getDocument()) {
+                            ctrl->getDocument()->lock_shared();
+                            if (auto pdfPg = ctrl->getDocument()->getPdfPage(pdfNr)) {
+                                for (const auto& lk: pdfPg->getLinks()) {
+                                    if (px >= std::min(lk.bounds.x1, lk.bounds.x2) &&
+                                        px <= std::max(lk.bounds.x1, lk.bounds.x2) &&
+                                        py >= std::min(lk.bounds.y1, lk.bounds.y2) &&
+                                        py <= std::max(lk.bounds.y1, lk.bounds.y2)) {
+                                        hitReaderTarget = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            ctrl->getDocument()->unlock_shared();
+                        }
+                    }
+                    if (hitReaderTarget) {
+                        return false;
+                    }
+                }
             }
         }
+        win->setReaderMode(false, /*fromStylusAutoWake=*/true);
+        return true;
+    };
+
+    if (event.type == BUTTON_PRESS_EVENT && event.button == 1) {
+        tryWakeReaderMode(event.pressure, true);
+    } else if (event.type == MOTION_EVENT && this->deviceClassPressed && event.pressure > 0.005) {
+        tryWakeReaderMode(event.pressure, false);
     }
 
     if ((event.type == PROXIMITY_IN_EVENT || event.type == BUTTON_PRESS_EVENT) &&

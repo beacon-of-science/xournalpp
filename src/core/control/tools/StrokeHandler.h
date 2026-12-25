@@ -102,6 +102,20 @@ private:
 
     std::shared_ptr<xoj::util::DispatchPool<xoj::view::StrokeToolView>> viewPool;
 
+    // Hold-to-Straighten state
+    guint holdTimerId = 0;
+    bool holdSnappedLine = false;
+    Point holdAnchorStart{};
+    Point holdLastRawPos{};
+    double holdSnappedWidth = 0.0;
+    double currentZoom = 1.0;
+
+    void cancelHoldTimer();
+    void armHoldTimer();
+    bool trySnapToStraightLine();
+    void updateSnappedLineEndpoint(const Point& rawPagePt);
+    static gboolean onHoldTimerFired(gpointer userData);
+
     friend class StrokeStabilizer::Active;
 
     static constexpr double MAX_WIDTH_VARIATION = 0.3;

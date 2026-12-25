@@ -415,9 +415,9 @@ window.darkMode toolbar button.modern-thickness-btn:checked {
 }
 
 .modern-pill-island.pill-size-md toolbar button {
-    min-width: 36px;
+    min-width: 32px;
     min-height: 38px;
-    padding: 4px 3px;
+    padding: 4px 2px;
     margin: 1px 1px;
     border-radius: 10px;
 }
@@ -432,7 +432,7 @@ window.darkMode toolbar button.modern-thickness-btn:checked {
 
 .modern-pill-island.pill-size-md toolbar separator {
     min-height: 22px;
-    margin: 6px 8px;
+    margin: 6px 5px;
 }
 
 .modern-pill-island.pill-size-sm toolbar button {
@@ -475,9 +475,9 @@ toolbar button.modern-color-swatch:active {
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:hover,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:checked,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:active {
-    min-width: 34px;
+    min-width: 30px;
     min-height: 38px;
-    margin: 0 1px;
+    margin: 0;
 }
 
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch,
@@ -1236,6 +1236,83 @@ window.darkMode #searchTextField {
     background-color: #1A1E26;
     border-color: #343C4B;
     color: @studio_text_dark;
+}
+
+togglebutton.floating-search-case-btn {
+    min-width: 34px;
+    min-height: 32px;
+    padding: 2px 6px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #57677D;
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+}
+
+togglebutton.floating-search-case-btn:checked {
+    color: #295FCF;
+    background-color: #E7EFFF;
+    border-color: rgba(41, 95, 207, 0.35);
+}
+
+window.darkMode togglebutton.floating-search-case-btn {
+    color: #94A3B8;
+}
+
+window.darkMode togglebutton.floating-search-case-btn:checked {
+    color: #9EC0FF;
+    background-color: rgba(41, 95, 207, 0.28);
+    border-color: rgba(130, 173, 255, 0.35);
+}
+
+.floating-search-results {
+    border-top: 1px solid #E2E8F0;
+    padding-top: 6px;
+    margin-top: 2px;
+}
+
+window.darkMode .floating-search-results {
+    border-top-color: #343B4A;
+}
+
+label.floating-search-group {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #295FCF;
+    padding: 4px 6px 2px 6px;
+}
+
+window.darkMode label.floating-search-group {
+    color: #82ADFF;
+}
+
+button.floating-search-hit {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+button.floating-search-hit:hover {
+    background-color: #EEF4FF;
+}
+
+window.darkMode button.floating-search-hit:hover {
+    background-color: rgba(41, 95, 207, 0.20);
+}
+
+label.floating-search-snippet {
+    font-size: 13.5px;
+    color: #334155;
+}
+
+window.darkMode label.floating-search-snippet {
+    color: #DCE3EE;
 }
 
 window.darkMode #searchTextField:focus {
@@ -2610,13 +2687,119 @@ button.sidebar-annot-jump {
 }
 
 label.sidebar-annot-badge {
-    font-size: 15px;
+    font-size: 14.5px;
     font-weight: 700;
     color: #295FCF;
 }
 
 window.darkMode label.sidebar-annot-badge {
     color: #82ADFF;
+}
+
+label.sidebar-annot-badge-trans {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #B45309;
+}
+
+window.darkMode label.sidebar-annot-badge-trans {
+    color: #FBBF24;
+}
+
+button.sidebar-annot-export {
+    padding: 3px 9px;
+    min-height: 28px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #295FCF;
+    background-image: none;
+    background-color: #E7EFFF;
+    border: 1px solid rgba(41, 95, 207, 0.22);
+    box-shadow: none;
+}
+
+button.sidebar-annot-export:hover {
+    background-color: #D6E6FF;
+}
+
+window.darkMode button.sidebar-annot-export {
+    color: #A8C7FF;
+    background-color: rgba(41, 95, 207, 0.24);
+    border-color: rgba(130, 173, 255, 0.30);
+}
+
+button.sidebar-annot-chip {
+    padding: 3px 9px;
+    min-height: 26px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #475569;
+    background-image: none;
+    background-color: #EEF2F7;
+    border: 1px solid transparent;
+    box-shadow: none;
+}
+
+button.sidebar-annot-chip:hover {
+    background-color: #E2E8F0;
+}
+
+button.sidebar-annot-chip.active {
+    color: #295FCF;
+    background-color: #E7EFFF;
+    border-color: rgba(41, 95, 207, 0.35);
+}
+
+window.darkMode button.sidebar-annot-chip {
+    color: #CBD5E1;
+    background-color: #2A3140;
+}
+
+window.darkMode button.sidebar-annot-chip.active {
+    color: #A8C7FF;
+    background-color: rgba(41, 95, 207, 0.28);
+    border-color: rgba(130, 173, 255, 0.38);
+}
+
+button.sidebar-annot-color-all {
+    padding: 2px 7px;
+    min-height: 24px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    color: #475569;
+    background-image: none;
+    background-color: #EEF2F7;
+    border: 1px solid transparent;
+    box-shadow: none;
+}
+
+button.sidebar-annot-color-all.active {
+    color: #295FCF;
+    background-color: #E7EFFF;
+    border-color: rgba(41, 95, 207, 0.35);
+}
+
+window.darkMode button.sidebar-annot-color-all {
+    color: #CBD5E1;
+    background-color: #2A3140;
+}
+
+button.sidebar-annot-color-dot {
+    padding: 2px;
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 999px;
+    background-image: none;
+    background-color: transparent;
+    border: 2px solid transparent;
+    box-shadow: none;
+}
+
+button.sidebar-annot-color-dot.active {
+    border-color: #295FCF;
+    background-color: #E7EFFF;
 }
 
 label.sidebar-annot-quote {
@@ -2674,4 +2857,135 @@ label.sidebar-annot-count,
 label.sidebar-annot-empty {
     font-size: 15px;
     color: #64748B;
+}
+
+/* =========================================================
+ * Smart Eraser Popover & Favorite Pen Cluster
+ * ========================================================= */
+
+button.smart-eraser-mode-btn {
+    padding: 8px 12px;
+    min-height: 36px;
+    border-radius: 10px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #24344A;
+    background-image: none;
+    background-color: #F4F7FC;
+    border: 1px solid #E2E8F0;
+    box-shadow: none;
+}
+
+button.smart-eraser-mode-btn:hover {
+    background-color: #E7EFFF;
+}
+
+button.smart-eraser-mode-btn.active {
+    color: #295FCF;
+    background-color: #E7EFFF;
+    border-color: rgba(41, 95, 207, 0.42);
+}
+
+window.darkMode button.smart-eraser-mode-btn {
+    color: #E2E8F0;
+    background-color: #2A3140;
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+window.darkMode button.smart-eraser-mode-btn:hover {
+    background-color: #343E52;
+}
+
+window.darkMode button.smart-eraser-mode-btn.active {
+    color: #A8C7FF;
+    background-color: rgba(41, 95, 207, 0.30);
+    border-color: rgba(130, 173, 255, 0.45);
+}
+
+.fav-pen-cluster {
+    padding-right: 4px;
+}
+
+button.fav-pen-slot {
+    min-width: 38px;
+    min-height: 38px;
+    padding: 2px;
+    border-radius: 10px;
+    background-image: none;
+    background-color: transparent;
+    border: 1.5px solid transparent;
+    box-shadow: none;
+}
+
+button.fav-pen-slot:hover {
+    background-color: rgba(36, 52, 74, 0.07);
+}
+
+button.fav-pen-slot.active {
+    background-color: #E7EFFF;
+    border-color: #295FCF;
+}
+
+.modern-pill-island.pill-size-md button.fav-pen-slot {
+    min-width: 32px;
+    min-height: 34px;
+    padding: 1px;
+}
+
+.modern-pill-island.pill-size-sm button.fav-pen-slot {
+    min-width: 28px;
+    min-height: 30px;
+    padding: 0;
+}
+
+window.darkMode button.fav-pen-slot:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+}
+
+window.darkMode button.fav-pen-slot.active {
+    background-color: rgba(41, 95, 207, 0.28);
+    border-color: #6B9BFF;
+}
+
+/* =========================================================
+ * Academic Translate Privacy Scope Bar
+ * ========================================================= */
+
+.translate-privacy-bar {
+    background-color: #F4F7FC;
+    border: 1px solid #E2E8F0;
+    border-radius: 9px;
+    padding: 5px 10px;
+}
+
+window.darkMode .translate-privacy-bar {
+    background-color: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+label.translate-privacy-badge {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #475569;
+}
+
+window.darkMode label.translate-privacy-badge {
+    color: #CBD5E1;
+}
+
+label.translate-privacy-badge.local-offline {
+    color: #15803D;
+}
+
+window.darkMode label.translate-privacy-badge.local-offline {
+    color: #4ADE80;
+}
+
+checkbutton.translate-privacy-chk {
+    font-size: 12.5px;
+    color: #334155;
+}
+
+window.darkMode checkbutton.translate-privacy-chk {
+    color: #E2E8F0;
 }

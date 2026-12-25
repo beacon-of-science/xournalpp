@@ -460,6 +460,21 @@ auto Control::cut() -> bool {
 }
 
 auto Control::paste() -> bool {
+    if (this->win && this->win->getWindow()) {
+        GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(this->win->getWindow()));
+        const bool textEditorOpen = this->win->getXournal() && this->win->getXournal()->getTextEditor() != nullptr;
+        if (focused && GTK_IS_EDITABLE(focused)) {
+            gtk_editable_paste_clipboard(GTK_EDITABLE(focused));
+            return true;
+        }
+        if (focused && GTK_IS_TEXT_VIEW(focused) && !textEditorOpen) {
+            if (gtk_text_view_get_editable(GTK_TEXT_VIEW(focused))) {
+                GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(focused));
+                gtk_text_buffer_paste_clipboard(buf, gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), nullptr, TRUE);
+            }
+            return true;
+        }
+    }
     if (this->win && this->win->getXournal()->paste()) {
         return true;
     }
@@ -1161,11 +1176,15 @@ void Control::undoRedoChanged() {
     win->setRedoDescription(undoRedo->redoDescription());
 
     updateWindowTitle();
+    win->refreshAnnotationsSidebar();
 }
 
 void Control::undoRedoPageChanged(PageRef page) {
     if (std::find(begin(this->changedPages), end(this->changedPages), page) == end(this->changedPages)) {
         this->changedPages.emplace_back(std::move(page));
+    }
+    if (win) {
+        win->refreshAnnotationsSidebar();
     }
 }
 
@@ -2542,6 +2561,19 @@ void Control::clipboardCutCopyEnabled(bool enabled) {
 void Control::clipboardPasteEnabled(bool enabled) { this->actionDB->enableAction(Action::PASTE, enabled); }
 
 void Control::clipboardPasteText(string text) {
+    if (this->win && this->win->getWindow()) {
+        GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(this->win->getWindow()));
+        const bool textEditorOpen = this->win->getXournal() && this->win->getXournal()->getTextEditor() != nullptr;
+        if (focused && GTK_IS_EDITABLE(focused)) {
+            gint pos = gtk_editable_get_position(GTK_EDITABLE(focused));
+            gtk_editable_insert_text(GTK_EDITABLE(focused), text.c_str(), static_cast<gint>(text.size()), &pos);
+            gtk_editable_set_position(GTK_EDITABLE(focused), pos);
+            return;
+        }
+        if (this->win->isReaderMode() && !textEditorOpen) {
+            return;
+        }
+    }
     auto t = std::make_unique<Text>();
     t->setText(std::move(text));
     t->setFont(settings->getFont());

@@ -121,6 +121,8 @@ public:
 
     bool actionDelete();
 
+    bool tryOpenStickyNoteAt(double pageX, double pageY);
+    bool tryOpenTextMarkupAt(double pageX, double pageY);
     void deleteViewBuffer() override;
 
     /**
@@ -323,7 +325,6 @@ private:
     double readerPressX = 0.0;
     double readerPressY = 0.0;
 
-    bool tryOpenStickyNoteAt(double pageX, double pageY);
     bool tryDirectJumpLinkAt(double pageX, double pageY);
     void paintStickyNotesAndAltOverlay(cairo_t* cr) const;
 };

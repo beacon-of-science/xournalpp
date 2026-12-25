@@ -380,11 +380,13 @@ std::string buildAcademicSystemPrompt(const TranslationRequest& req) {
 
 std::string buildAcademicUserContent(const TranslationRequest& req) {
     std::ostringstream oss;
-    if (!req.context.paperOverview.empty()) {
-        oss << "<paper_context>\n" << req.context.paperOverview << "\n</paper_context>\n\n";
-    }
-    if (!req.context.surroundingParagraph.empty()) {
-        oss << "<surrounding_paragraph>\n" << req.context.surroundingParagraph << "\n</surrounding_paragraph>\n\n";
+    if (req.config.includePaperContext) {
+        if (!req.context.paperOverview.empty()) {
+            oss << "<paper_context>\n" << req.context.paperOverview << "\n</paper_context>\n\n";
+        }
+        if (!req.context.surroundingParagraph.empty()) {
+            oss << "<surrounding_paragraph>\n" << req.context.surroundingParagraph << "\n</surrounding_paragraph>\n\n";
+        }
     }
     if (!req.context.glossary.empty()) {
         oss << "<glossary>\n";
@@ -939,7 +941,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         }
         TranslateCrypto::secureZero(apiKey);
 
-        const bool usedCtx = !req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty();
+        const bool usedCtx = req.config.includePaperContext &&
+                             (!req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty());
         std::string sseLineBuffer;
         std::string utf8TailBuffer;
         std::string fullResponse;
