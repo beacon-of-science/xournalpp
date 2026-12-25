@@ -98,9 +98,8 @@ struct Win32SubclassEntry {
 };
 
 static std::unordered_map<HWND, Win32SubclassEntry> g_win32Subclasses;
-
-constexpr DWORD WIN32_AERO_FRAME_STYLES =
-        WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+static HHOOK g_win32SnapKeyHook = nullptr;
+constexpr UINT WM_APP_WIN32_SNAP_KEY = WM_APP + 0x51;
 
 HMODULE getDwmapiModule() {
     HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll");
@@ -123,6 +122,97 @@ void applyWin32CornerPref(HWND hwnd, DWORD roundPref) {
     }
 }
 
+LRESULT CALLBACK win32SnapKeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+        HWND fg = GetForegroundWindow();
+        if (g_win32Subclasses.find(fg) != g_win32Subclasses.end()) {
+            const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+            const bool winDown = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                 ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+            const bool otherMods = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) ||
+                                   ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) ||
+                                   ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+            if (winDown && !otherMods &&
+                (kb->vkCode == VK_LEFT || kb->vkCode == VK_RIGHT || kb->vkCode == VK_UP || kb->vkCode == VK_DOWN)) {
+                PostMessageW(fg, WM_APP_WIN32_SNAP_KEY, kb->vkCode, 0);
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(g_win32SnapKeyHook, nCode, wParam, lParam);
+}
+
+MainWindow::Win32SnapZone computeSnapZoneForCursor(POINT pt, RECT& outTargetRect) {
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return MainWindow::Win32SnapZone::None;
+    }
+    const RECT wa = mi.rcWork;
+    const int W = wa.right - wa.left;
+    const int H = wa.bottom - wa.top;
+    const int halfW = W / 2;
+    const int halfH = H / 2;
+
+    if (pt.x <= wa.left + 20 && pt.y <= wa.top + 48) {
+        outTargetRect = RECT{wa.left, wa.top, wa.left + halfW, wa.top + halfH};
+        return MainWindow::Win32SnapZone::TopLeft;
+    }
+    if (pt.x <= wa.left + 20 && pt.y >= wa.bottom - 48) {
+        outTargetRect = RECT{wa.left, wa.top + halfH, wa.left + halfW, wa.bottom};
+        return MainWindow::Win32SnapZone::BottomLeft;
+    }
+    if (pt.x >= wa.right - 20 && pt.y <= wa.top + 48) {
+        outTargetRect = RECT{wa.left + halfW, wa.top, wa.right, wa.top + halfH};
+        return MainWindow::Win32SnapZone::TopRight;
+    }
+    if (pt.x >= wa.right - 20 && pt.y >= wa.bottom - 48) {
+        outTargetRect = RECT{wa.left + halfW, wa.top + halfH, wa.right, wa.bottom};
+        return MainWindow::Win32SnapZone::BottomRight;
+    }
+    if (pt.y <= wa.top + 10) {
+        outTargetRect = wa;
+        return MainWindow::Win32SnapZone::Maximize;
+    }
+    if (pt.x <= wa.left + 14) {
+        outTargetRect = RECT{wa.left, wa.top, wa.left + halfW, wa.bottom};
+        return MainWindow::Win32SnapZone::Left;
+    }
+    if (pt.x >= wa.right - 14) {
+        outTargetRect = RECT{wa.left + halfW, wa.top, wa.right, wa.bottom};
+        return MainWindow::Win32SnapZone::Right;
+    }
+    return MainWindow::Win32SnapZone::None;
+}
+
+HWND ensureSnapPreviewWindow(void*& slot) {
+    if (slot) {
+        return static_cast<HWND>(slot);
+    }
+    static bool classRegistered = false;
+    static const wchar_t* CLASS_NAME = L"XournalppSnapPreviewOverlay";
+    if (!classRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hbrBackground = CreateSolidBrush(RGB(59, 113, 224));  // #3B71E0
+        wc.lpszClassName = CLASS_NAME;
+        RegisterClassExW(&wc);
+        classRegistered = true;
+    }
+    HWND pw = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            CLASS_NAME, L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (pw) {
+        SetLayeredWindowAttributes(pw, 0, 72, LWA_ALPHA);
+        applyWin32CornerPref(pw, 2);  // DWMWCP_ROUND
+        slot = pw;
+    }
+    return pw;
+}
+
 LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto it = g_win32Subclasses.find(hwnd);
     if (it == g_win32Subclasses.end()) {
@@ -131,56 +221,25 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
     WNDPROC orig = it->second.origProc;
     MainWindow* win = it->second.win;
 
-    if (msg == WM_STYLECHANGING && wParam == static_cast<WPARAM>(GWL_STYLE) && lParam != 0 && win &&
-        !win->isWin32TrueFullscreen()) {
-        auto* ss = reinterpret_cast<STYLESTRUCT*>(lParam);
-        // Keep THICKFRAME/MAXIMIZEBOX/MINIMIZEBOX/SYSMENU for Aero Snap & Win+Left/Right,
-        // without WS_CAPTION so Windows never paints a classic titlebar over our GTK header.
-        ss->styleNew |= WIN32_AERO_FRAME_STYLES;
-        ss->styleNew &= ~(WS_CAPTION | WS_POPUP);
+    if (msg == WM_APP_WIN32_SNAP_KEY && win) {
+        win->handleWin32SnapHotkey(static_cast<unsigned long>(wParam));
         return 0;
     }
 
-    if (msg == WM_GETMINMAXINFO && lParam != 0 && win) {
+    if (msg == WM_GETMINMAXINFO && lParam != 0 && win && win->isWin32TrueFullscreen()) {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
         HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         if (GetMonitorInfoW(mon, &mi)) {
-            if (win->isWin32TrueFullscreen()) {
-                mmi->ptMaxPosition.x = 0;
-                mmi->ptMaxPosition.y = 0;
-                mmi->ptMaxSize.x = mi.rcMonitor.right - mi.rcMonitor.left;
-                mmi->ptMaxSize.y = mi.rcMonitor.bottom - mi.rcMonitor.top;
-                mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
-                mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
-                return 0;
-            }
-            mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
-            mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
-            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
-            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            mmi->ptMaxPosition.x = 0;
+            mmi->ptMaxPosition.y = 0;
+            mmi->ptMaxSize.x = mi.rcMonitor.right - mi.rcMonitor.left;
+            mmi->ptMaxSize.y = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
+            mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
             return 0;
         }
-    }
-
-    if (msg == WM_NCCALCSIZE && wParam == TRUE && lParam != 0) {
-        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(mon, &mi)) {
-            if (win && win->isWin32TrueFullscreen()) {
-                params->rgrc[0] = mi.rcMonitor;
-                return 0;
-            }
-            if (IsZoomed(hwnd)) {
-                params->rgrc[0] = mi.rcWork;
-                return 0;
-            }
-        }
-        // Full window rect == client rect (0px border, 0px classic caption offset)
-        return 0;
     }
 
     if (msg == WM_NCPAINT) {
@@ -188,20 +247,15 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
     }
 
     if (msg == WM_NCACTIVATE) {
-        // Prevent classic Win32 non-client repainting a bar on focus change
         return TRUE;
     }
 
     if (msg == WM_NCHITTEST && win) {
-        if (win->isWin32TrueFullscreen()) {
-            return HTCLIENT;
-        }
-        RECT rc{};
-        GetWindowRect(hwnd, &rc);
-        const int x = GET_X_LPARAM(lParam);
-        const int y = GET_Y_LPARAM(lParam);
-
-        if (!IsZoomed(hwnd)) {
+        if (!win->isWin32TrueFullscreen() && !IsZoomed(hwnd) && !win->isWin32MaximizedOrFullSnap()) {
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            const int x = GET_X_LPARAM(lParam);
+            const int y = GET_Y_LPARAM(lParam);
             const int border = 8;
             const bool left = (x >= rc.left && x < rc.left + border);
             const bool right = (x <= rc.right && x > rc.right - border);
@@ -232,11 +286,6 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
             if (bottom) {
                 return HTBOTTOM;
             }
-        }
-
-        POINT pt{x, y};
-        if (ScreenToClient(hwnd, &pt) && win->isWin32CaptionDragPoint(pt.x, pt.y)) {
-            return HTCAPTION;
         }
         return HTCLIENT;
     }
@@ -1413,6 +1462,14 @@ bool MainWindow::isWin32TrueFullscreen() const {
 #endif
 }
 
+bool MainWindow::isWin32MaximizedOrFullSnap() const {
+#ifdef _WIN32
+    return this->currentSnapZone != Win32SnapZone::None;
+#else
+    return false;
+#endif
+}
+
 bool MainWindow::isWin32CaptionDragPoint(int clientX, int clientY) const {
     if (this->focusMode || this->modalSheetActive || !this->window || !this->headerBarOverlay ||
         !gtk_widget_get_mapped(this->headerBarOverlay)) {
@@ -1483,6 +1540,138 @@ void MainWindow::syncWin32WindowCornerPreference(void* hwndPtr) {
     }
 }
 
+void MainWindow::hideSnapPreviewOverlay() {
+    this->previewSnapZone = Win32SnapZone::None;
+    if (this->snapPreviewHwnd) {
+        ShowWindow(static_cast<HWND>(this->snapPreviewHwnd), SW_HIDE);
+    }
+}
+
+void MainWindow::toggleWin32MaximizeOrRestore() {
+    if (!this->window || !gtk_widget_get_realized(this->window)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    if (this->focusMode || this->gtkFullscreenRequested) {
+        this->gtkFullscreenRequested = false;
+        setFocusMode(false);
+        updateTrueFullscreenState();
+        return;
+    }
+    if (IsZoomed(hwnd) || this->currentSnapZone != Win32SnapZone::None) {
+        if (IsZoomed(hwnd)) {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        this->currentSnapZone = Win32SnapZone::None;
+        SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
+                     std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc)) {
+            this->savedFloatingLeft = rc.left;
+            this->savedFloatingTop = rc.top;
+            this->savedFloatingWidth = rc.right - rc.left;
+            this->savedFloatingHeight = rc.bottom - rc.top;
+        }
+        this->currentSnapZone = Win32SnapZone::Maximize;
+        ShowWindow(hwnd, SW_MAXIMIZE);
+    }
+    syncWin32WindowState(hwnd);
+}
+
+void MainWindow::handleWin32SnapHotkey(unsigned long vkCode) {
+    if (!this->window || !gtk_widget_get_realized(this->window) || this->win32TrueFullscreen) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return;
+    }
+    const RECT wa = mi.rcWork;
+    const int workW = wa.right - wa.left;
+    const int workH = wa.bottom - wa.top;
+    const int halfW = workW / 2;
+
+    auto saveFloatingIfNeeded = [&]() {
+        if (!IsZoomed(hwnd) && this->currentSnapZone == Win32SnapZone::None) {
+            RECT rc{};
+            if (GetWindowRect(hwnd, &rc)) {
+                this->savedFloatingLeft = rc.left;
+                this->savedFloatingTop = rc.top;
+                this->savedFloatingWidth = rc.right - rc.left;
+                this->savedFloatingHeight = rc.bottom - rc.top;
+            }
+        }
+    };
+
+    if (vkCode == VK_UP) {
+        if (!IsZoomed(hwnd)) {
+            saveFloatingIfNeeded();
+            this->currentSnapZone = Win32SnapZone::Maximize;
+            ShowWindow(hwnd, SW_MAXIMIZE);
+        }
+    } else if (vkCode == VK_DOWN) {
+        if (IsZoomed(hwnd) || this->currentSnapZone != Win32SnapZone::None) {
+            if (IsZoomed(hwnd)) {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            this->currentSnapZone = Win32SnapZone::None;
+            SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
+                         std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            ShowWindow(hwnd, SW_MINIMIZE);
+        }
+    } else if (vkCode == VK_LEFT) {
+        if (this->currentSnapZone == Win32SnapZone::Right) {
+            this->currentSnapZone = Win32SnapZone::None;
+            SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
+                         std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            saveFloatingIfNeeded();
+            if (IsZoomed(hwnd)) {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            this->currentSnapZone = Win32SnapZone::Left;
+            SetWindowPos(hwnd, nullptr, wa.left, wa.top, halfW, workH, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    } else if (vkCode == VK_RIGHT) {
+        if (this->currentSnapZone == Win32SnapZone::Left) {
+            this->currentSnapZone = Win32SnapZone::None;
+            SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
+                         std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            saveFloatingIfNeeded();
+            if (IsZoomed(hwnd)) {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            this->currentSnapZone = Win32SnapZone::Right;
+            SetWindowPos(hwnd, nullptr, wa.left + halfW, wa.top, workW - halfW, workH, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    syncWin32WindowState(hwnd);
+}
+
 void MainWindow::syncWin32WindowState(void* hwndPtr) {
     HWND hwnd = static_cast<HWND>(hwndPtr);
     if (!hwnd) {
@@ -1492,6 +1681,11 @@ void MainWindow::syncWin32WindowState(void* hwndPtr) {
     if (zoomed != this->maximized) {
         this->maximized = zoomed;
         refreshWinMaximizeGlyph();
+    }
+    if (zoomed) {
+        this->currentSnapZone = Win32SnapZone::Maximize;
+    } else if (this->currentSnapZone == Win32SnapZone::Maximize && !this->win32DraggingCaption) {
+        this->currentSnapZone = Win32SnapZone::None;
     }
     syncWin32WindowCornerPreference(hwnd);
 }
@@ -1517,16 +1711,18 @@ void MainWindow::installWin32BorderlessSubclass() {
             g_win32Subclasses[hwnd] = Win32SubclassEntry{orig, this};
         }
     }
-    if (!this->win32TrueFullscreen) {
-        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        style |= WIN32_AERO_FRAME_STYLES;
-        style &= ~(WS_CAPTION | WS_POPUP);
+    if (!g_win32SnapKeyHook) {
+        g_win32SnapKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, win32SnapKeyboardHookProc, GetModuleHandleW(nullptr), 0);
+    }
+    // Keep gdk-win32's pure 0px borderless style (NO WS_CAPTION / NO WS_THICKFRAME)
+    // so AdjustWindowRectEx inside GTK/Wintab always returns 0px offset (1:1 pen accuracy).
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & (WS_CAPTION | WS_THICKFRAME)) != 0) {
+        style &= ~(WS_CAPTION | WS_THICKFRAME);
         SetWindowLongPtrW(hwnd, GWL_STYLE, style);
     }
     this->lastWin32CornerPref = 0;
     syncWin32WindowCornerPreference(hwnd);
-    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     if (this->focusMode || this->gtkFullscreenRequested) {
         updateTrueFullscreenState();
     }
@@ -1535,6 +1731,11 @@ void MainWindow::installWin32BorderlessSubclass() {
 
 void MainWindow::uninstallWin32BorderlessSubclass() {
 #ifdef _WIN32
+    hideSnapPreviewOverlay();
+    if (this->snapPreviewHwnd) {
+        DestroyWindow(static_cast<HWND>(this->snapPreviewHwnd));
+        this->snapPreviewHwnd = nullptr;
+    }
     for (auto it = g_win32Subclasses.begin(); it != g_win32Subclasses.end();) {
         if (it->second.win == this) {
             SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second.origProc));
@@ -1542,6 +1743,10 @@ void MainWindow::uninstallWin32BorderlessSubclass() {
         } else {
             ++it;
         }
+    }
+    if (g_win32Subclasses.empty() && g_win32SnapKeyHook) {
+        UnhookWindowsHookEx(g_win32SnapKeyHook);
+        g_win32SnapKeyHook = nullptr;
     }
 #endif
 }
@@ -1920,17 +2125,37 @@ gboolean MainWindow::onCaptionButtonPress(GtkWidget*, GdkEventButton* event, gpo
     }
     if (event->type == GDK_2BUTTON_PRESS && event->button == 1) {
         self->captionDragPending = false;
+#ifdef _WIN32
+        self->win32DraggingCaption = false;
+        self->hideSnapPreviewOverlay();
+        self->toggleWin32MaximizeOrRestore();
+        return TRUE;
+#else
         if (self->isMaximized()) {
             gtk_window_unmaximize(GTK_WINDOW(self->window));
         } else {
             gtk_window_maximize(GTK_WINDOW(self->window));
         }
         return TRUE;
+#endif
     }
     if (event->type == GDK_BUTTON_PRESS && event->button == 1) {
         self->captionDragPending = true;
         self->captionDragStartX = event->x_root;
         self->captionDragStartY = event->y_root;
+#ifdef _WIN32
+        self->win32DraggingCaption = false;
+        self->hideSnapPreviewOverlay();
+        if (GdkWindow* gdkWin = gtk_widget_get_window(self->window); gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
+            HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+            POINT pt{};
+            RECT rc{};
+            if (GetCursorPos(&pt) && GetWindowRect(hwnd, &rc)) {
+                self->dragGrabOffsetX = pt.x - rc.left;
+                self->dragGrabOffsetY = pt.y - rc.top;
+            }
+        }
+#endif
         return TRUE;
     }
 #ifdef _WIN32
@@ -1938,13 +2163,43 @@ gboolean MainWindow::onCaptionButtonPress(GtkWidget*, GdkEventButton* event, gpo
         GdkWindow* gdkWin = gtk_widget_get_window(self->window);
         if (gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
             HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
-            if (HMENU sysMenu = GetSystemMenu(hwnd, FALSE)) {
+            HMENU menu = CreatePopupMenu();
+            if (menu) {
+                const bool isMaxOrSnap = (IsZoomed(hwnd) != FALSE) || self->currentSnapZone != Win32SnapZone::None;
+                AppendMenuW(menu, isMaxOrSnap ? MF_STRING : MF_STRING | MF_GRAYED, 1, L"还原");
+                AppendMenuW(menu, (IsZoomed(hwnd) != FALSE) ? MF_STRING | MF_GRAYED : MF_STRING, 2, L"最大化");
+                AppendMenuW(menu, MF_STRING, 3, L"贴靠左半屏");
+                AppendMenuW(menu, MF_STRING, 4, L"贴靠右半屏");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, 5, L"最小化");
+                AppendMenuW(menu, MF_STRING, 6, L"关闭");
                 POINT pt{};
                 GetCursorPos(&pt);
-                const UINT cmd =
-                        TrackPopupMenu(sysMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
-                if (cmd != 0) {
-                    PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
+                const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(menu);
+                switch (cmd) {
+                    case 1:
+                        self->handleWin32SnapHotkey(VK_DOWN);
+                        break;
+                    case 2:
+                        self->handleWin32SnapHotkey(VK_UP);
+                        break;
+                    case 3:
+                        self->currentSnapZone = Win32SnapZone::None;
+                        self->handleWin32SnapHotkey(VK_LEFT);
+                        break;
+                    case 4:
+                        self->currentSnapZone = Win32SnapZone::None;
+                        self->handleWin32SnapHotkey(VK_RIGHT);
+                        break;
+                    case 5:
+                        ShowWindow(hwnd, SW_MINIMIZE);
+                        break;
+                    case 6:
+                        self->control->quit();
+                        break;
+                    default:
+                        break;
                 }
             }
         }
@@ -1956,7 +2211,81 @@ gboolean MainWindow::onCaptionButtonPress(GtkWidget*, GdkEventButton* event, gpo
 
 gboolean MainWindow::onCaptionMotion(GtkWidget*, GdkEventMotion* event, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
-    if (!self || !self->captionDragPending || !event) {
+    if (!self || !event) {
+        return FALSE;
+    }
+#ifdef _WIN32
+    if (!self->captionDragPending && !self->win32DraggingCaption) {
+        return FALSE;
+    }
+    if ((event->state & GDK_BUTTON1_MASK) == 0) {
+        self->captionDragPending = false;
+        self->win32DraggingCaption = false;
+        self->hideSnapPreviewOverlay();
+        return FALSE;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(self->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return FALSE;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd || self->win32TrueFullscreen) {
+        return FALSE;
+    }
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return FALSE;
+    }
+    if (!self->win32DraggingCaption) {
+        const double dx = std::abs(event->x_root - self->captionDragStartX);
+        const double dy = std::abs(event->y_root - self->captionDragStartY);
+        if (dx <= 4.0 && dy <= 4.0) {
+            return FALSE;
+        }
+        self->captionDragPending = false;
+        self->win32DraggingCaption = true;
+
+        // Tear-off restore when dragging away from maximized or snapped state
+        if (IsZoomed(hwnd) || self->currentSnapZone != Win32SnapZone::None) {
+            RECT curRc{};
+            GetWindowRect(hwnd, &curRc);
+            const double ratio = std::clamp(
+                    static_cast<double>(pt.x - curRc.left) / static_cast<double>(std::max(1L, curRc.right - curRc.left)),
+                    0.12, 0.88);
+            if (IsZoomed(hwnd)) {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            self->currentSnapZone = Win32SnapZone::None;
+            const int targetW = std::max(480, self->savedFloatingWidth);
+            const int targetH = std::max(360, self->savedFloatingHeight);
+            self->dragGrabOffsetX = static_cast<int>(ratio * targetW);
+            self->dragGrabOffsetY = std::clamp(static_cast<int>(pt.y - curRc.top), 12, 48);
+            SetWindowPos(hwnd, nullptr, pt.x - self->dragGrabOffsetX, pt.y - self->dragGrabOffsetY, targetW, targetH,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            self->syncWin32WindowState(hwnd);
+        }
+    }
+
+    SetWindowPos(hwnd, nullptr, pt.x - self->dragGrabOffsetX, pt.y - self->dragGrabOffsetY, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+    RECT targetRect{};
+    const Win32SnapZone zone = computeSnapZoneForCursor(pt, targetRect);
+    if (zone != self->previewSnapZone) {
+        self->previewSnapZone = zone;
+        if (zone == Win32SnapZone::None) {
+            self->hideSnapPreviewOverlay();
+        } else if (HWND pw = ensureSnapPreviewWindow(self->snapPreviewHwnd)) {
+            const int pad = 8;
+            SetWindowPos(pw, HWND_TOPMOST, targetRect.left + pad, targetRect.top + pad,
+                         std::max(40L, targetRect.right - targetRect.left - pad * 2),
+                         std::max(40L, targetRect.bottom - targetRect.top - pad * 2),
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+    return TRUE;
+#else
+    if (!self->captionDragPending) {
         return FALSE;
     }
     if ((event->state & GDK_BUTTON1_MASK) == 0) {
@@ -1967,24 +2296,48 @@ gboolean MainWindow::onCaptionMotion(GtkWidget*, GdkEventMotion* event, gpointer
     const double dy = std::abs(event->y_root - self->captionDragStartY);
     if (dx > 3.0 || dy > 3.0) {
         self->captionDragPending = false;
-#ifdef _WIN32
-        GdkWindow* gdkWin = gtk_widget_get_window(self->window);
-        if (gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
-            HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
-            ReleaseCapture();
-            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-            return TRUE;
-        }
-#endif
         gtk_window_begin_move_drag(GTK_WINDOW(self->window), 1, static_cast<gint>(event->x_root),
                                    static_cast<gint>(event->y_root), event->time);
         return TRUE;
     }
     return FALSE;
+#endif
 }
 
 gboolean MainWindow::onCaptionButtonRelease(GtkWidget*, GdkEventButton*, gpointer userData) {
-    static_cast<MainWindow*>(userData)->captionDragPending = false;
+    auto* self = static_cast<MainWindow*>(userData);
+    if (!self) {
+        return FALSE;
+    }
+    self->captionDragPending = false;
+#ifdef _WIN32
+    if (self->win32DraggingCaption) {
+        self->win32DraggingCaption = false;
+        const Win32SnapZone zone = self->previewSnapZone;
+        self->hideSnapPreviewOverlay();
+        if (zone != Win32SnapZone::None) {
+            GdkWindow* gdkWin = gtk_widget_get_window(self->window);
+            if (gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
+                HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+                POINT pt{};
+                RECT targetRect{};
+                if (hwnd && GetCursorPos(&pt) && computeSnapZoneForCursor(pt, targetRect) != Win32SnapZone::None) {
+                    if (zone == Win32SnapZone::Maximize) {
+                        self->currentSnapZone = Win32SnapZone::Maximize;
+                        ShowWindow(hwnd, SW_MAXIMIZE);
+                    } else {
+                        self->currentSnapZone = zone;
+                        SetWindowPos(hwnd, nullptr, targetRect.left, targetRect.top,
+                                     targetRect.right - targetRect.left, targetRect.bottom - targetRect.top,
+                                     SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                    self->syncWin32WindowState(hwnd);
+                }
+            }
+        }
+        return TRUE;
+    }
+#endif
     return FALSE;
 }
 
@@ -2308,12 +2661,10 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     if (this->docTabStripBox) {
         GtkWidget* tabEvt = gtk_event_box_new();
         gtk_event_box_set_visible_window(GTK_EVENT_BOX(tabEvt), FALSE);
-#ifndef _WIN32
         gtk_widget_add_events(tabEvt, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
         g_signal_connect(tabEvt, "button-press-event", G_CALLBACK(onCaptionButtonPress), this);
         g_signal_connect(tabEvt, "motion-notify-event", G_CALLBACK(onCaptionMotion), this);
         g_signal_connect(tabEvt, "button-release-event", G_CALLBACK(onCaptionButtonRelease), this);
-#endif
 
         this->docTabCard = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
         gtk_widget_set_name(this->docTabCard, "docTabCard");
@@ -2367,8 +2718,7 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         gtk_widget_show_all(this->docTabStripBox);
     }
 
-    // 3. Center blank drag strip (Win32 uses native HTCAPTION for full Aero Snap & double-click maximize)
-#ifndef _WIN32
+    // 3. Center blank drag strip (drives zero-offset Win32 Aero Snap & double-click maximize)
     if (this->captionDragBox) {
         gtk_widget_add_events(this->captionDragBox,
                               GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
@@ -2376,7 +2726,6 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         g_signal_connect(this->captionDragBox, "motion-notify-event", G_CALLBACK(onCaptionMotion), this);
         g_signal_connect(this->captionDragBox, "button-release-event", G_CALLBACK(onCaptionButtonRelease), this);
     }
-#endif
 
     // 4. Right cluster: Search + Layout + Theme (circular reveal origin) + Focus diagonal arrows + Window controls
     GtkWidget* controls = get("headerRightControls");
@@ -2395,12 +2744,17 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         };
 
         this->searchIconArea = makeHeaderGlyphArea(this, HeaderGlyph::Search);
-        GtkWidget* btnSearch = makeHeaderBtn("btnHeaderSearch", "查找文本 (Ctrl+F)", this->searchIconArea);
+        GtkWidget* btnSearch =
+                makeHeaderBtn("btnHeaderSearch", "查找 PDF 正文或笔记文字 (Ctrl+F)", this->searchIconArea);
         g_signal_connect(btnSearch, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
                              if (self->control && self->control->getSearchBar()) {
-                                 self->control->getSearchBar()->showSearchBar(true);
+                                 const bool revealed = self->searchBarRevealer &&
+                                                       gtk_revealer_get_reveal_child(GTK_REVEALER(self->searchBarRevealer));
+                                 GtkWidget* entry = self->get("searchTextField");
+                                 const bool focused = entry && gtk_widget_has_focus(entry);
+                                 self->control->getSearchBar()->showSearchBar(!(revealed && focused));
                              }
                          }),
                          this);
@@ -2473,25 +2827,22 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         g_signal_connect(this->winMaxBtn, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
+#ifdef _WIN32
+                             self->toggleWin32MaximizeOrRestore();
+                             return;
+#else
                              if (self->focusMode || self->gtkFullscreenRequested) {
                                  self->gtkFullscreenRequested = false;
                                  self->setFocusMode(false);
                                  self->updateTrueFullscreenState();
                                  return;
                              }
-#ifdef _WIN32
-                             if (GdkWindow* gdkWin = gtk_widget_get_window(self->window);
-                                 gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
-                                 HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
-                                 ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
-                                 return;
-                             }
-#endif
                              if (self->isMaximized()) {
                                  gtk_window_unmaximize(GTK_WINDOW(self->window));
                              } else {
                                  gtk_window_maximize(GTK_WINDOW(self->window));
                              }
+#endif
                          }),
                          this);
 
@@ -2558,6 +2909,9 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     gtk_widget_hide(this->floatingExitFocusBtn);
     gtk_overlay_add_overlay(overlay, this->floatingExitFocusBtn);
 
+    // Reparent legacy bottom searchBar into a top-right floating search card right below the Search icon
+    initFloatingSearchCard(overlay);
+
     // Native borderless in-window modal sheet (sits below theme reveal overlay)
     initModalSheetOverlay(overlay);
 
@@ -2573,6 +2927,115 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     gtk_widget_hide(this->themeRevealArea);
     gtk_overlay_add_overlay(overlay, this->themeRevealArea);
     gtk_overlay_set_overlay_pass_through(overlay, this->themeRevealArea, TRUE);
+}
+
+void MainWindow::initFloatingSearchCard(GtkOverlay* overlay) {
+    GtkWidget* searchBar = get("searchBar");
+    if (!overlay || !searchBar) {
+        return;
+    }
+    this->searchBarWidget = searchBar;
+
+    GtkWidget* entry = get("searchTextField");
+    GtkWidget* stateLbl = get("lbSearchState");
+    GtkWidget* btPrev = get("btSearchBack");
+    GtkWidget* btNext = get("btSearchForward");
+    GtkWidget* btClose = get("buttonCloseSearch");
+
+    // Helper to detach existing Glade widgets safely without destroying them
+    auto detachKeepRef = [](GtkWidget* w) {
+        if (!w) {
+            return;
+        }
+        g_object_ref(w);
+        if (GtkWidget* p = gtk_widget_get_parent(w)) {
+            gtk_container_remove(GTK_CONTAINER(p), w);
+        }
+    };
+
+    detachKeepRef(searchBar);
+    detachKeepRef(entry);
+    detachKeepRef(stateLbl);
+    detachKeepRef(btPrev);
+    detachKeepRef(btNext);
+    detachKeepRef(btClose);
+
+    // Clear old bottom toolbar/separator chrome inside searchBar
+    GList* oldChildren = gtk_container_get_children(GTK_CONTAINER(searchBar));
+    for (GList* it = oldChildren; it != nullptr; it = it->next) {
+        gtk_container_remove(GTK_CONTAINER(searchBar), GTK_WIDGET(it->data));
+    }
+    g_list_free(oldChildren);
+
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(searchBar), GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_set_spacing(GTK_BOX(searchBar), 6);
+    gtk_style_context_add_class(gtk_widget_get_style_context(searchBar), "floating-search-card");
+
+    if (entry) {
+        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "查找 PDF 正文或笔记文字…");
+        gtk_widget_set_size_request(entry, 200, -1);
+        gtk_box_pack_start(GTK_BOX(searchBar), entry, TRUE, TRUE, 0);
+        g_object_unref(entry);
+    }
+    if (stateLbl) {
+        gtk_label_set_text(GTK_LABEL(stateLbl), "");
+        gtk_widget_set_valign(stateLbl, GTK_ALIGN_CENTER);
+        gtk_style_context_add_class(gtk_widget_get_style_context(stateLbl), "floating-search-state");
+        gtk_box_pack_start(GTK_BOX(searchBar), stateLbl, FALSE, FALSE, 2);
+        g_object_unref(stateLbl);
+    }
+    if (btPrev) {
+        gtk_button_set_relief(GTK_BUTTON(btPrev), GTK_RELIEF_NONE);
+        gtk_widget_set_tooltip_text(btPrev, "上一处匹配 (Shift+Enter)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btPrev), "floating-search-btn");
+        gtk_box_pack_start(GTK_BOX(searchBar), btPrev, FALSE, FALSE, 0);
+        g_object_unref(btPrev);
+    }
+    if (btNext) {
+        gtk_button_set_relief(GTK_BUTTON(btNext), GTK_RELIEF_NONE);
+        gtk_widget_set_tooltip_text(btNext, "下一处匹配 (Enter)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btNext), "floating-search-btn");
+        gtk_box_pack_start(GTK_BOX(searchBar), btNext, FALSE, FALSE, 0);
+        g_object_unref(btNext);
+    }
+    if (btClose) {
+        gtk_button_set_relief(GTK_BUTTON(btClose), GTK_RELIEF_NONE);
+        gtk_widget_set_tooltip_text(btClose, "关闭查找 (Esc)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btClose), "floating-search-btn");
+        gtk_box_pack_start(GTK_BOX(searchBar), btClose, FALSE, FALSE, 0);
+        g_object_unref(btClose);
+    }
+
+    this->searchBarRevealer = gtk_revealer_new();
+    gtk_widget_set_name(this->searchBarRevealer, "searchBarRevealer");
+    gtk_revealer_set_transition_type(GTK_REVEALER(this->searchBarRevealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(this->searchBarRevealer), 170);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(this->searchBarRevealer), FALSE);
+    gtk_widget_set_halign(this->searchBarRevealer, GTK_ALIGN_END);
+    gtk_widget_set_valign(this->searchBarRevealer, GTK_ALIGN_START);
+    gtk_widget_set_margin_end(this->searchBarRevealer, 20);
+    gtk_widget_set_margin_top(this->searchBarRevealer, 74);
+
+    gtk_widget_show_all(searchBar);
+    gtk_container_add(GTK_CONTAINER(this->searchBarRevealer), searchBar);
+    gtk_widget_show(this->searchBarRevealer);
+    gtk_overlay_add_overlay(overlay, this->searchBarRevealer);
+    g_object_unref(searchBar);
+}
+
+void MainWindow::updateSearchCardOffset() {
+    if (!this->searchBarRevealer) {
+        return;
+    }
+    int top = 16;
+    if (!this->focusMode) {
+        top = 74;
+        if (this->appMenubarRevealer && gtk_revealer_get_reveal_child(GTK_REVEALER(this->appMenubarRevealer))) {
+            const int mh = gtk_widget_get_allocated_height(this->appMenubarRevealer);
+            top += (mh > 10 ? mh : 42);
+        }
+    }
+    gtk_widget_set_margin_top(this->searchBarRevealer, top);
 }
 
 void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified, bool hasDiskPath) {
@@ -2730,6 +3193,7 @@ void MainWindow::setFocusMode(bool enabled) {
         this->floatingToolbox->setFocusMode(enabled);
     }
     updateFloatingExitFocusVisibility();
+    updateSearchCardOffset();
     updateTrueFullscreenState();
     if (this->xournal) {
         this->xournal->layoutPages();
@@ -3570,6 +4034,7 @@ void MainWindow::setMenubarVisible(bool visible) {
     if (this->appMenubarRevealer) {
         gtk_revealer_set_reveal_child(GTK_REVEALER(this->appMenubarRevealer), visible);
     }
+    updateSearchCardOffset();
 }
 
 void MainWindow::setMaximized(bool maximized) { this->maximized = maximized; }
@@ -3615,9 +4080,6 @@ void MainWindow::updateTrueFullscreenState() {
         }
 
         this->win32TrueFullscreen = true;
-        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        style &= ~(WIN32_AERO_FRAME_STYLES | WS_MAXIMIZE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
         syncWin32WindowCornerPreference(hwnd);
 
         HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -3630,11 +4092,6 @@ void MainWindow::updateTrueFullscreenState() {
         }
     } else {
         this->win32TrueFullscreen = false;
-        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        style |= WIN32_AERO_FRAME_STYLES;
-        style &= ~(WS_CAPTION | WS_POPUP);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-
         if (this->savedBeforeFsZoomed) {
             WINDOWPLACEMENT wp{};
             wp.length = sizeof(wp);

@@ -224,40 +224,8 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
 
     this->control->getZoomControl()->addZoomListener(this);
 
-    // Observe bottom searchBar visibility/height so FloatingHud always clears search count & close button
-    if (this->mainWindow) {
-        this->searchBarWidget = this->mainWindow->get("searchBar");
-        if (this->searchBarWidget) {
-            this->searchBarVisible = gtk_widget_get_visible(this->searchBarWidget) != FALSE;
-            this->searchBarHeight = gtk_widget_get_allocated_height(this->searchBarWidget);
-            this->searchAllocHandlerId = g_signal_connect(
-                    this->searchBarWidget, "size-allocate",
-                    G_CALLBACK(+[](GtkWidget*, GtkAllocation* alloc, gpointer selfPtr) {
-                        auto* self = static_cast<FloatingHud*>(selfPtr);
-                        if (alloc && alloc->height > 0 && self->searchBarHeight != alloc->height) {
-                            self->searchBarHeight = alloc->height;
-                            if (self->searchBarVisible) {
-                                self->updateBottomMargin();
-                            }
-                        }
-                    }),
-                    this);
-            this->searchShowHandlerId = g_signal_connect(
-                    this->searchBarWidget, "show",
-                    G_CALLBACK(+[](GtkWidget* w, gpointer selfPtr) {
-                        auto* self = static_cast<FloatingHud*>(selfPtr);
-                        self->setSearchBarVisible(true, gtk_widget_get_allocated_height(w));
-                    }),
-                    this);
-            this->searchHideHandlerId = g_signal_connect(
-                    this->searchBarWidget, "hide",
-                    G_CALLBACK(+[](GtkWidget*, gpointer selfPtr) {
-                        static_cast<FloatingHud*>(selfPtr)->setSearchBarVisible(false, 0);
-                    }),
-                    this);
-            updateBottomMargin();
-        }
-    }
+    // searchBar now floats as a top-right card below the Search icon, so it no longer occupies bottom space.
+    updateBottomMargin();
 
     updateZoomLabel();
     scheduleAutoHide();

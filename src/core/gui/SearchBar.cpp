@@ -80,6 +80,8 @@ auto SearchBar::searchTextOnCurrentPage(const char* text, size_t index, size_t* 
 void SearchBar::search(const char* text) {
     MainWindow* win = control->getWindow();
     GtkWidget* lbSearchState = win->get("lbSearchState");
+    GtkWidget* searchTextField = win->get("searchTextField");
+    GtkStyleContext* stateCtx = lbSearchState ? gtk_widget_get_style_context(lbSearchState) : nullptr;
 
     bool found = true;
     this->indexInPage = 0;
@@ -87,26 +89,80 @@ void SearchBar::search(const char* text) {
     if (*text != 0) {
         found = searchTextOnCurrentPage(text, 1, &this->occurrences, nullptr);
         if (found) {
-            if (occurrences == 1) {
-                gtk_label_set_text(GTK_LABEL(lbSearchState), _("Text found once on this page"));
-            } else {
-                char* msg = g_strdup_printf(_("Text found %zu times on this page"), occurrences);
-                gtk_label_set_text(GTK_LABEL(lbSearchState), msg);
-                g_free(msg);
+            if (stateCtx) {
+                gtk_style_context_remove_class(stateCtx, "search-no-match");
             }
+            const std::string msg = "本页 " + std::to_string(occurrences) + " 处";
+            gtk_label_set_text(GTK_LABEL(lbSearchState), msg.c_str());
         } else {
-            gtk_label_set_text(GTK_LABEL(lbSearchState), _("Text not found"));
+            // Check other pages so users immediately see cross-page matches instead of a scary red "not found"
+            const size_t pageCount = control->getDocument()->getPageCount();
+            size_t firstOtherPage = pageCount;
+            size_t firstOtherCount = 0;
+            for (size_t i = 0; i < pageCount; ++i) {
+                if (i == this->page) {
+                    continue;
+                }
+                size_t cnt = 0;
+                if (control->searchTextOnPage(text, i, 0, &cnt, nullptr) && cnt > 0) {
+                    firstOtherPage = i;
+                    firstOtherCount = cnt;
+                    break;
+                }
+            }
+            if (firstOtherPage < pageCount) {
+                if (stateCtx) {
+                    gtk_style_context_remove_class(stateCtx, "search-no-match");
+                }
+                // Clear current empty state and jump smoothly to first matching page
+                this->page = firstOtherPage;
+                this->indexInPage = 1;
+                XojPdfRectangle matchRect{};
+                if (control->searchTextOnPage(text, firstOtherPage, 1, &this->occurrences, &matchRect)) {
+                    if (FloatingHud* hud = win->getFloatingHud()) {
+                        hud->setSearchNavigating(true);
+                    }
+                    control->getScrollHandler()->scrollToPage(firstOtherPage, matchRect);
+                    if (FloatingHud* hud = win->getFloatingHud()) {
+                        hud->setSearchNavigating(false);
+                    }
+                    const std::string msg = "第 " + std::to_string(firstOtherPage + 1) + " 页 · 1/" +
+                                            std::to_string(this->occurrences);
+                    gtk_label_set_text(GTK_LABEL(lbSearchState), msg.c_str());
+                    if (searchTextField) {
+                        gtk_widget_grab_focus(searchTextField);
+                        gtk_editable_set_position(GTK_EDITABLE(searchTextField), -1);
+                    }
+                } else {
+                    const std::string msg = "第 " + std::to_string(firstOtherPage + 1) + " 页有 " +
+                                            std::to_string(firstOtherCount) + " 处匹配";
+                    gtk_label_set_text(GTK_LABEL(lbSearchState), msg.c_str());
+                }
+                found = true;
+            } else {
+                if (stateCtx) {
+                    gtk_style_context_add_class(stateCtx, "search-no-match");
+                }
+                gtk_label_set_text(GTK_LABEL(lbSearchState), "未找到匹配");
+            }
         }
     } else {
         searchTextOnCurrentPage("", 1, nullptr, nullptr);
+        if (stateCtx) {
+            gtk_style_context_remove_class(stateCtx, "search-no-match");
+        }
         gtk_label_set_text(GTK_LABEL(lbSearchState), "");
     }
 
-    if (found) {
-        gtk_css_provider_load_from_data(cssTextFild, "GtkSearchEntry {}", -1, nullptr);
-    } else {
-        gtk_css_provider_load_from_data(cssTextFild, "GtkSearchEntry { color: #ff0000; }", -1, nullptr);
+    if (searchTextField) {
+        GtkStyleContext* entryCtx = gtk_widget_get_style_context(searchTextField);
+        if (found) {
+            gtk_style_context_remove_class(entryCtx, "search-no-match");
+        } else {
+            gtk_style_context_add_class(entryCtx, "search-no-match");
+        }
     }
+    gtk_css_provider_load_from_data(cssTextFild, "", -1, nullptr);
 }
 
 void SearchBar::searchTextChangedCallback(GtkSearchEntry* entry, SearchBar* searchBar) {
@@ -147,14 +203,19 @@ void SearchBar::search(Fun next) {
             if (FloatingHud* hud = win->getFloatingHud()) {
                 hud->setSearchNavigating(false);
             }
-            gtk_label_set_text(GTK_LABEL(lbSearchState),
-                               (occurrences == 1 ? FC(_F("Text found once on page {1}") % (page + 1)) :
-                                                   FC(_F("Text found {1} times on page {2} ({3} of {1})") %
-                                                      occurrences % (page + 1) % indexInPage)));
+            if (GtkStyleContext* stateCtx = lbSearchState ? gtk_widget_get_style_context(lbSearchState) : nullptr) {
+                gtk_style_context_remove_class(stateCtx, "search-no-match");
+            }
+            const std::string msg = "第 " + std::to_string(page + 1) + " 页 · " + std::to_string(indexInPage) + "/" +
+                                    std::to_string(occurrences);
+            gtk_label_set_text(GTK_LABEL(lbSearchState), msg.c_str());
             return;
         }
         if (page == originalPage) {
-            gtk_label_set_text(GTK_LABEL(lbSearchState), _("Text not found, searched on all pages"));
+            if (GtkStyleContext* stateCtx = lbSearchState ? gtk_widget_get_style_context(lbSearchState) : nullptr) {
+                gtk_style_context_add_class(stateCtx, "search-no-match");
+            }
+            gtk_label_set_text(GTK_LABEL(lbSearchState), "未找到匹配");
             return;
         }
     }
@@ -193,21 +254,29 @@ void SearchBar::searchPrevious() {
 
 void SearchBar::showSearchBar(bool show) {
     MainWindow* win = control->getWindow();
+    GtkWidget* revealer = win->getSearchBarRevealer();
     GtkWidget* searchBar = win->get("searchBar");
 
     if (show) {
+        win->updateSearchCardOffset();
         GtkWidget* searchTextField = win->get("searchTextField");
-        gtk_widget_show_all(searchBar);
-        if (FloatingHud* hud = win->getFloatingHud()) {
-            hud->setSearchBarVisible(true, gtk_widget_get_allocated_height(searchBar));
+        if (searchBar) {
+            gtk_widget_show_all(searchBar);
         }
-        gtk_widget_grab_focus(searchTextField);
+        if (revealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), TRUE);
+        }
+        if (searchTextField) {
+            gtk_widget_grab_focus(searchTextField);
+            gtk_editable_set_position(GTK_EDITABLE(searchTextField), -1);
+        }
         this->indexInPage = 0;
     } else {
         searchActive = false;
-        gtk_widget_hide(searchBar);
-        if (FloatingHud* hud = win->getFloatingHud()) {
-            hud->setSearchBarVisible(false, 0);
+        if (revealer) {
+            gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), FALSE);
+        } else if (searchBar) {
+            gtk_widget_hide(searchBar);
         }
         const size_t pageCount = control->getDocument()->getPageCount();
         for (size_t i = pageCount - 1; i < pageCount; i--) {

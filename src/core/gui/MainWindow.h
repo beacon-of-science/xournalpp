@@ -122,10 +122,17 @@ public:
     void dismissModalSheet(int response);
     bool isModalSheetActive() const { return modalSheetActive; }
     bool isWin32TrueFullscreen() const;
+    bool isWin32MaximizedOrFullSnap() const;
     bool isWin32CaptionDragPoint(int clientX, int clientY) const;
+    GtkWidget* getSearchBarRevealer() const { return searchBarRevealer; }
+    void updateSearchCardOffset();
+    void toggleWin32MaximizeOrRestore();
 #ifdef _WIN32
+    enum class Win32SnapZone { None, Maximize, Left, Right, TopLeft, BottomLeft, TopRight, BottomRight };
     void syncWin32WindowCornerPreference(void* hwndPtr);
     void syncWin32WindowState(void* hwndPtr);
+    void handleWin32SnapHotkey(unsigned long vkCode);
+    void hideSnapPreviewOverlay();
 #endif
 
     void updateScrollbarSidebarPosition();
@@ -165,6 +172,7 @@ private:
 
     void initXournalWidget();
     void initModernHeaderControls(GtkOverlay* overlay);
+    void initFloatingSearchCard(GtkOverlay* overlay);
     void initNewWindowPopover(GtkWidget* relativeBtn);
     void refreshNewWindowPopover();
     void refreshUndoRedoGlyphs();
@@ -280,6 +288,8 @@ private:
     GtkWidget* btnHeaderMode = nullptr;
     GtkWidget* btnHeaderTheme = nullptr;
     GtkWidget* floatingExitFocusBtn = nullptr;
+    GtkWidget* searchBarRevealer = nullptr;
+    GtkWidget* searchBarWidget = nullptr;
     GtkWidget* headerRightControls = nullptr;
     bool gtkFullscreenRequested = false;
 #ifdef _WIN32
@@ -289,6 +299,16 @@ private:
     int savedBeforeFsTop = 80;
     int savedBeforeFsWidth = 1520;
     int savedBeforeFsHeight = 980;
+    Win32SnapZone currentSnapZone = Win32SnapZone::None;
+    Win32SnapZone previewSnapZone = Win32SnapZone::None;
+    bool win32DraggingCaption = false;
+    int dragGrabOffsetX = 0;
+    int dragGrabOffsetY = 0;
+    int savedFloatingLeft = 160;
+    int savedFloatingTop = 90;
+    int savedFloatingWidth = 1520;
+    int savedFloatingHeight = 980;
+    void* snapPreviewHwnd = nullptr;
     unsigned long lastWin32CornerPref = 0;
 #endif
     bool docModified = false;
