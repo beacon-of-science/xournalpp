@@ -1,6 +1,7 @@
 #include "ToolHandler.h"
 
 #include <algorithm>  // for clamp
+#include <cmath>      // for lround
 #include <cstdint>    // for uint32_t
 #include <cstdio>     // for size_t
 #include <optional>   // for nullopt, optional
@@ -55,7 +56,7 @@ void ToolHandler::initTools() {
     thickness[TOOL_SIZE_MEDIUM] = 1.50;
     thickness[TOOL_SIZE_THICK] = 2.35;
     thickness[TOOL_SIZE_VERY_THICK] = 4.50;
-    tools[TOOL_PEN - TOOL_PEN] = std::make_unique<Tool>("pen", TOOL_PEN, Color(0xFF245BCFU), thickness);
+    tools[TOOL_PEN - TOOL_PEN] = std::make_unique<Tool>("pen", TOOL_PEN, DEFAULT_PEN_INK_COLOR, thickness);
     tools[TOOL_PEN - TOOL_PEN]->setSize(TOOL_SIZE_FINE);
 
     // Distinct eraser thickness ladder (pt)
@@ -73,8 +74,10 @@ void ToolHandler::initTools() {
     thickness[TOOL_SIZE_MEDIUM] = 15.0;
     thickness[TOOL_SIZE_THICK] = 22.0;
     thickness[TOOL_SIZE_VERY_THICK] = 32.0;
+    Color defaultHlColor = HIGHLIGHTER_SWATCHES[0].color;
+    defaultHlColor.alpha = getHighlighterOpacityAlpha();
     tools[TOOL_HIGHLIGHTER - TOOL_PEN] =
-            std::make_unique<Tool>("highlighter", TOOL_HIGHLIGHTER, Colors::yellow, thickness);
+            std::make_unique<Tool>("highlighter", TOOL_HIGHLIGHTER, defaultHlColor, thickness);
     tools[TOOL_HIGHLIGHTER - TOOL_PEN]->setSize(TOOL_SIZE_MEDIUM);
 
     tools[TOOL_TEXT - TOOL_PEN] = std::make_unique<Tool>("text", TOOL_TEXT, Colors::black, std::nullopt);
@@ -298,6 +301,50 @@ void ToolHandler::setHighlighterFill(int alpha) { this->tools[TOOL_HIGHLIGHTER -
 
 auto ToolHandler::getHighlighterFill() const -> int { return this->tools[TOOL_HIGHLIGHTER - TOOL_PEN]->getFillAlpha(); }
 
+auto ToolHandler::getHighlighterOpacityPercent() const -> int {
+    return std::clamp(this->highlighterOpacityPercent, MIN_HIGHLIGHTER_OPACITY_PERCENT,
+                      MAX_HIGHLIGHTER_OPACITY_PERCENT);
+}
+
+auto ToolHandler::getHighlighterOpacityAlpha() const -> uint8_t {
+    const int p = getHighlighterOpacityPercent();
+    return static_cast<uint8_t>(std::clamp<int>(std::lround(p * 255.0 / 100.0), 51, 179));
+}
+
+void ToolHandler::setHighlighterOpacityPercent(int percent, bool persist) {
+    const int clamped = std::clamp(percent, MIN_HIGHLIGHTER_OPACITY_PERCENT, MAX_HIGHLIGHTER_OPACITY_PERCENT);
+    if (this->highlighterOpacityPercent == clamped && !persist) {
+        return;
+    }
+    this->highlighterOpacityPercent = clamped;
+    const uint8_t alpha = getHighlighterOpacityAlpha();
+
+    auto syncHlAlpha = [alpha](Tool* t) {
+        if (t && t->type == TOOL_HIGHLIGHTER) {
+            Color c = t->getColor();
+            c.alpha = alpha;
+            t->setColor(c);
+        }
+    };
+    syncHlAlpha(this->tools[TOOL_HIGHLIGHTER - TOOL_PEN].get());
+    syncHlAlpha(this->eraserButtonTool.get());
+    syncHlAlpha(this->stylusButton1Tool.get());
+    syncHlAlpha(this->stylusButton2Tool.get());
+    syncHlAlpha(this->mouseLeftButtonTool.get());
+    syncHlAlpha(this->mouseMiddleButtonTool.get());
+    syncHlAlpha(this->mouseRightButtonTool.get());
+    syncHlAlpha(this->mouseButton4Tool.get());
+    syncHlAlpha(this->mouseButton5Tool.get());
+    syncHlAlpha(this->touchDrawingButtonTool.get());
+
+    if (this->stateChangeListener) {
+        this->stateChangeListener->toolColorChanged();
+    }
+    if (persist) {
+        this->saveState();
+    }
+}
+
 static void inline setColorAlpha(Tool& tool, int alpha) {
     if (tool.hasCapability(TOOL_CAP_COLOR)) {
         Color color = tool.getColor();
@@ -373,16 +420,26 @@ void ToolHandler::setLineStyle(const LineStyle& style) {
 }
 
 void ToolHandler::setColor(Color color, bool userSelection) {
+    Tool* targetTool = this->activeTool;
     if (this->activeTool != this->toolbarSelectedTool && !this->hasCapability(TOOL_CAP_COLOR, SelectedTool::active)) {
-        this->toolbarSelectedTool->setColor(color);
+        targetTool = this->toolbarSelectedTool;
     }
-    Tool* tool = this->activeTool;
-    int currentAlpha = tool->getColor().alpha;
-    tool->setColor(color);
+    if (targetTool && targetTool->type == TOOL_HIGHLIGHTER) {
+        color.alpha = getHighlighterOpacityAlpha();
+    } else if (targetTool && targetTool->type != TOOL_SELECT_PDF_TEXT_LINEAR &&
+               targetTool->type != TOOL_SELECT_PDF_TEXT_RECT) {
+        color.alpha = 0xFFU;
+    }
+    if (targetTool) {
+        targetTool->setColor(color);
+    }
+    if (this->activeTool && this->activeTool != targetTool &&
+        this->activeTool->type == targetTool->type && this->activeTool->hasCapability(TOOL_CAP_COLOR)) {
+        this->activeTool->setColor(color);
+    }
+    this->saveState();
     this->stateChangeListener->toolColorChanged();
     if (userSelection) {
-        // ensure that tool color alpha is re-applied on new selected color;
-        setColorAlpha(*tool, currentAlpha);
         this->stateChangeListener->changeColorOfSelection();
     }
 }
@@ -453,6 +510,8 @@ void ToolHandler::saveState() const {
     s.clear();
 
     s.setString("current", this->activeTool->getName());
+    s.setInt("highlighterOpacityPercent", getHighlighterOpacityPercent());
+    s.setInt("dualPaletteV1", 1);
 
     for (auto&& tool: tools) {
         SElement& st = s.child(tool->getName());
@@ -526,6 +585,17 @@ void ToolHandler::saveState() const {
 
 void ToolHandler::loadState() {
     SElement& s = settings->getCustomElement("tools");
+
+    int loadedOpacity = DEFAULT_HIGHLIGHTER_OPACITY_PERCENT;
+    if (s.getInt("highlighterOpacityPercent", loadedOpacity)) {
+        this->highlighterOpacityPercent =
+                std::clamp(loadedOpacity, MIN_HIGHLIGHTER_OPACITY_PERCENT, MAX_HIGHLIGHTER_OPACITY_PERCENT);
+    } else {
+        this->highlighterOpacityPercent = DEFAULT_HIGHLIGHTER_OPACITY_PERCENT;
+    }
+
+    int dualPaletteFlag = 0;
+    const bool needsDualPaletteMigration = !(s.getInt("dualPaletteV1", dualPaletteFlag) && dualPaletteFlag == 1);
 
     std::string selectedTool;
     if (s.getString("current", selectedTool)) {
@@ -608,6 +678,26 @@ void ToolHandler::loadState() {
             }
         }
     }
+
+    if (needsDualPaletteMigration) {
+        this->highlighterOpacityPercent = DEFAULT_HIGHLIGHTER_OPACITY_PERCENT;
+        this->tools[TOOL_PEN - TOOL_PEN]->setColor(DEFAULT_PEN_INK_COLOR);
+        Color hlColor = HIGHLIGHTER_SWATCHES[0].color;
+        hlColor.alpha = getHighlighterOpacityAlpha();
+        this->tools[TOOL_HIGHLIGHTER - TOOL_PEN]->setColor(hlColor);
+    } else {
+        Color penColor = this->tools[TOOL_PEN - TOOL_PEN]->getColor();
+        penColor.alpha = 0xFFU;
+        this->tools[TOOL_PEN - TOOL_PEN]->setColor(penColor);
+
+        Color hlColor = this->tools[TOOL_HIGHLIGHTER - TOOL_PEN]->getColor();
+        hlColor.alpha = getHighlighterOpacityAlpha();
+        this->tools[TOOL_HIGHLIGHTER - TOOL_PEN]->setColor(hlColor);
+    }
+
+    // Never persist line-drawing mode across sessions so freehand is always the safe startup default
+    this->tools[TOOL_PEN - TOOL_PEN]->setDrawingType(DRAWING_TYPE_DEFAULT);
+    this->tools[TOOL_HIGHLIGHTER - TOOL_PEN]->setDrawingType(DRAWING_TYPE_DEFAULT);
 }
 
 void ToolHandler::loadButtonSettings() {

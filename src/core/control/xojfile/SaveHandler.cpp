@@ -120,7 +120,8 @@ void SaveHandler::visitStroke(XmlPointNode* stroke, const Stroke* s) {
     if (t == StrokeTool::PEN) {
         writeAudio(stroke, *s);
     } else if (t == StrokeTool::HIGHLIGHTER) {
-        alpha = 0x7f;
+        const uint8_t ca = s->getColor().alpha;
+        alpha = (ca > 0 && ca < 0xff) ? ca : 0x66;
     }
 
     stroke->setAttrib(xoj::xml_attrs::COLOR_STR, getColorStr(s->getColor(), alpha).c_str());

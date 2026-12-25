@@ -647,6 +647,7 @@ void Control::setToolDrawingType(DrawingType type) {
             }
         }
         this->toolHandler->setDrawingType(type);
+        toolChanged();
     }
 }
 
@@ -1187,7 +1188,11 @@ void Control::selectTool(ToolType type) {
         }
     }
 
+    // Explicitly selecting any tool always exits Draw Line / shape modes so only explicit selection draws lines
+    toolHandler->getTool(TOOL_PEN).setDrawingType(DRAWING_TYPE_DEFAULT);
+    toolHandler->getTool(TOOL_HIGHLIGHTER).setDrawingType(DRAWING_TYPE_DEFAULT);
     toolHandler->selectTool(type);
+    toolHandler->getActiveTool()->setDrawingType(DRAWING_TYPE_DEFAULT);
     toolHandler->fireToolChanged();
 }
 
@@ -1205,7 +1210,8 @@ void Control::toolChanged() {
 
     this->actionDB->setActionState(Action::SELECT_TOOL, type);
 
-    this->actionDB->enableAction(Action::TOOL_DRAW_LINE, toolHandler->hasCapability(TOOL_CAP_RULER));
+    // Keep Draw Line always clickable so clicking it from Eraser/Hand/Select switches back to the active pen
+    this->actionDB->enableAction(Action::TOOL_DRAW_LINE, true);
     this->actionDB->enableAction(Action::TOOL_DRAW_RECTANGLE, toolHandler->hasCapability(TOOL_CAP_RECTANGLE));
     this->actionDB->enableAction(Action::TOOL_DRAW_ELLIPSE, toolHandler->hasCapability(TOOL_CAP_ELLIPSE));
     this->actionDB->enableAction(Action::TOOL_DRAW_ARROW, toolHandler->hasCapability(TOOL_CAP_ARROW));
@@ -1275,6 +1281,9 @@ void Control::toolChanged() {
             win->getXournal()->endSplineAllPages();
         }
     }
+    if (this->win) {
+        this->win->syncToolbarForToolState();
+    }
 }
 
 void Control::eraserSizeChanged() {
@@ -1310,6 +1319,9 @@ void Control::toolFillChanged() {
 void Control::toolLineStyleChanged() {
     std::optional<string> style = getLineStyleToSelect();
     this->actionDB->setActionState(Action::TOOL_PEN_LINE_STYLE, style ? style->c_str() : "none");
+    if (this->win) {
+        this->win->syncToolbarForToolState();
+    }
 }
 
 void Control::eraserTypeChanged() {

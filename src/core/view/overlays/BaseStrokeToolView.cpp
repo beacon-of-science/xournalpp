@@ -25,7 +25,11 @@ BaseStrokeToolView::~BaseStrokeToolView() noexcept = default;
 Color BaseStrokeToolView::strokeColorWithAlpha(const Stroke& s) {
     Color c = s.getColor();
     if (s.getToolType() == StrokeTool::HIGHLIGHTER) {
-        c.alpha = s.getFill() == -1 ? 120U : static_cast<uint8_t>(s.getFill());
+        if (s.getFill() != -1) {
+            c.alpha = static_cast<uint8_t>(s.getFill());
+        } else if (c.alpha == 0 || c.alpha == 255) {
+            c.alpha = 102U;  // Default 40% highlighter opacity
+        }
     } else {
         c.alpha = 255U;
     }

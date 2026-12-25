@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>       // for array
+#include <cstdint>     // for uint8_t
 #include <functional>  // for function
 #include <memory>      // for unique_ptr
 #include <vector>      // for vector
@@ -62,6 +63,24 @@ public:
 
 class ToolHandler {
 public:
+    struct SwatchSpec {
+        Color color;
+        const char* name;
+    };
+
+    static constexpr Color DEFAULT_PEN_INK_COLOR{0xFF222F40U};
+    static constexpr int DEFAULT_HIGHLIGHTER_OPACITY_PERCENT = 40;
+    static constexpr int MIN_HIGHLIGHTER_OPACITY_PERCENT = 20;
+    static constexpr int MAX_HIGHLIGHTER_OPACITY_PERCENT = 70;
+    static constexpr std::array<SwatchSpec, 6> HIGHLIGHTER_SWATCHES{{
+            {Color(0xFFFFDC33U), "柠檬黄 · 重点 / 核心概念"},
+            {Color(0xFFFF994DU), "蜜桃橙 · 考点 / 复习内容"},
+            {Color(0xFFFF779DU), "樱花粉 · 易错点 / 疑问"},
+            {Color(0xFFB392FFU), "薰衣草紫 · 补充 / 关联内容"},
+            {Color(0xFF4DBAFFU), "晴空蓝 · 公式 / 推导"},
+            {Color(0xFF48D996U), "薄荷绿 · 定义 / 定理"},
+    }};
+
     using ToolChangedCallback = std::function<void(ToolType)>;
     ToolHandler(ToolListener* stateChangedListener, Settings* settings);
     virtual ~ToolHandler();
@@ -217,6 +236,10 @@ public:
     bool getHighlighterFillEnabled() const;
     void setHighlighterFill(int alpha);
     int getHighlighterFill() const;
+
+    int getHighlighterOpacityPercent() const;
+    uint8_t getHighlighterOpacityAlpha() const;
+    void setHighlighterOpacityPercent(int percent, bool persist = true);
 
     void setSelectPDFTextMarkerOpacity(int alpha);
     int getSelectPDFTextMarkerOpacity() const;
@@ -416,6 +439,9 @@ private:
 
     // remembers the last writing/drawing tool so stylus proximity restores it from Hand mode
     ToolType lastWritingToolType = TOOL_PEN;
+
+    // global highlighter opacity percentage [20, 70], default 40% (alpha=102)
+    int highlighterOpacityPercent = DEFAULT_HIGHLIGHTER_OPACITY_PERCENT;
 
     // tools set for the different Buttons
     std::unique_ptr<Tool> stylusButton1Tool;

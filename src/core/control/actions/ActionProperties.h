@@ -715,6 +715,12 @@ struct ActionPropDrawingTypes {
         g_simple_action_set_state(ga, p);
         bool enabled = g_variant_get_boolean(p);
 
+        if (enabled && !ctrl->getToolHandler()->hasCapability(TOOL_CAP_RULER)) {
+            const ToolType writeTool =
+                    (ctrl->getToolHandler()->getLastWritingToolType() == TOOL_HIGHLIGHTER) ? TOOL_HIGHLIGHTER :
+                                                                                             TOOL_PEN;
+            ctrl->selectTool(writeTool);
+        }
         ctrl->setToolDrawingType(enabled ? type : DRAWING_TYPE_DEFAULT);
     }
 };

@@ -36,8 +36,10 @@ private:
     const Stroke* s;
 
 public:
-    static constexpr double OPACITY_HIGHLIGHTER = 0.47;
+    static constexpr double OPACITY_HIGHLIGHTER = 0.40;
     static constexpr double MINIMAL_ALPHA = 0.04;
+
+    static double getEffectiveHighlighterAlpha(const Stroke* s);
 
     //  Must match the enum StrokeCapStyle in Stroke.h
     static constexpr cairo_line_cap_t CAIRO_LINE_CAP[] = {CAIRO_LINE_CAP_ROUND, CAIRO_LINE_CAP_BUTT,

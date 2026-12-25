@@ -115,6 +115,7 @@ public:
     bool isTopPillVisible() const;
     int getTopPillClearance() const;
     void notifyToolColorChanged();
+    void syncToolbarForToolState(bool animate = true);
     void showQuickToolToast(const std::string& label, Color accentColor, bool isEraser);
     double getThemeGlyphProgress() const { return themeGlyphProgress; }
     bool showModalSheet(const std::string& markupMain, const std::string& secondary,
@@ -380,6 +381,15 @@ private:
     bool toolToastIsEraser = false;
     gint64 toolToastStartUs = 0;
     guint toolToastTickId = 0;
+
+    // Persistent interactive Draw Line mode badge at canvas top-center
+    GtkWidget* drawModeBadgeBtn = nullptr;
+    GtkWidget* drawModeBadgeIcon = nullptr;
+    GtkWidget* drawModeBadgeLabel = nullptr;
+    Color drawModeBadgeColor{0xFF222F40U};
+    bool drawModeBadgeIsHl = false;
+    int lastSyncedPaletteMode = -1;  // -1=unset, 0=pen, 1=highlighter
+    int lastSyncedHideSizes = -1;    // -1=unset, 0=shown, 1=hidden
 
     // Native borderless in-window modal sheet state
     GtkWidget* modalScrimEventBox = nullptr;

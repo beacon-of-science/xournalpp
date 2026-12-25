@@ -34,6 +34,8 @@ public:
     std::string getToolDisplayName() const override;
     GtkWidget* getNewToolIcon() const override;
 
+    static void setGlobalHighlighterMode(bool isHighlighter, bool animate);
+
     xoj::util::WidgetSPtr createItem(bool horizontal) override;
 
 private:

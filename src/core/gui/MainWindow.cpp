@@ -1635,6 +1635,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     const EraserType et = th->getEraserType();
                     st.eraserType = (et == ERASER_TYPE_DELETE_STROKE) ? 1 : ((et == ERASER_TYPE_WHITEOUT) ? 2 : 0);
                 }
+                st.isHighlighter = (tt == TOOL_HIGHLIGHTER);
+                st.isDrawLine = ((tt == TOOL_PEN || tt == TOOL_HIGHLIGHTER) &&
+                                 th->getDrawingType(SelectedTool::toolbar) == DRAWING_TYPE_LINE);
+                st.activeColor = th->getColorMaskAlpha();
                 if (st.isPen) {
                     st.penDashes = th->getLineStyle().getDashes();
                 }
@@ -1650,6 +1654,30 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
             }
         }
         return {};
+    });
+    ToolButton::setThicknessPreviewProvider([this]() -> ToolButton::ThicknessPreviewState {
+        ToolButton::ThicknessPreviewState st{};
+        if (this->control) {
+            if (Settings* s = this->control->getSettings()) {
+                st.reduceMotion = s->isReduceMotionEnabled();
+            }
+            if (ToolHandler* th = this->control->getToolHandler()) {
+                const ToolType tb = th->getToolbarToolType();
+                const ToolType act = th->getToolType();
+                const bool isHl = (act == TOOL_HIGHLIGHTER) ||
+                                  (act != TOOL_PEN && tb == TOOL_HIGHLIGHTER) ||
+                                  (act == TOOL_HAND && tb != TOOL_PEN &&
+                                   th->getLastWritingToolType() == TOOL_HIGHLIGHTER);
+                st.isHighlighter = isHl;
+                st.highlighterAlpha = th->getHighlighterOpacityAlpha() / 255.0;
+                st.color = th->getTool(isHl ? TOOL_HIGHLIGHTER : TOOL_PEN).getColor();
+                st.color.alpha = 0xFFU;
+                if (!isHl) {
+                    st.dashes = th->getTool(TOOL_PEN).getLineStyle().getDashes();
+                }
+            }
+        }
+        return st;
     });
     for (int idx: {0, 1, 8, 9, 10, 11}) {
         if (idx < TOOLBAR_DEFINITIONS_LEN && this->toolbarWidgets[idx]) {
@@ -1756,6 +1784,14 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
 #endif
                 const bool editableActive =
                         (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (!editableActive && win->control && win->control->getToolHandler()) {
+                    ToolHandler* th = win->control->getToolHandler();
+                    if ((th->getToolType() == TOOL_PEN || th->getToolType() == TOOL_HIGHLIGHTER) &&
+                        th->getDrawingType(SelectedTool::toolbar) == DRAWING_TYPE_LINE) {
+                        win->control->setToolDrawingType(DRAWING_TYPE_DEFAULT);
+                        return TRUE;
+                    }
+                }
                 if (!editableActive && win->focusMode) {
                     win->setFocusMode(false);
                     return TRUE;
@@ -4316,6 +4352,83 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     gtk_overlay_add_overlay(overlay, this->toolToastWidget);
     gtk_overlay_set_overlay_pass_through(overlay, this->toolToastWidget, TRUE);
 
+    // Persistent interactive Draw Line mode badge at canvas top-center
+    this->drawModeBadgeBtn = gtk_button_new();
+    gtk_widget_set_name(this->drawModeBadgeBtn, "drawModeBadge");
+    gtk_button_set_relief(GTK_BUTTON(this->drawModeBadgeBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->drawModeBadgeBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->drawModeBadgeBtn, "点击退出直线绘制，返回自由书写 (Esc)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->drawModeBadgeBtn), "draw-mode-badge");
+    gtk_widget_set_halign(this->drawModeBadgeBtn, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(this->drawModeBadgeBtn, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(this->drawModeBadgeBtn, 176);
+
+    GtkWidget* badgeBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    this->drawModeBadgeIcon = gtk_drawing_area_new();
+    gtk_widget_set_size_request(this->drawModeBadgeIcon, 20, 18);
+    g_signal_connect(
+            this->drawModeBadgeIcon, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<MainWindow*>(selfPtr);
+                const int width = gtk_widget_get_allocated_width(w);
+                const int height = gtk_widget_get_allocated_height(w);
+                const Color col = self->drawModeBadgeColor;
+                const double r = col.red / 255.0;
+                const double g = col.green / 255.0;
+                const double b = col.blue / 255.0;
+
+                const double x0 = 3.5;
+                const double y0 = height - 4.0;
+                const double x1 = width - 3.5;
+                const double y1 = 4.0;
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                if (self->drawModeBadgeIsHl) {
+                    cairo_set_source_rgba(cr, r, g, b, 0.72);
+                    cairo_set_line_width(cr, 4.8);
+                } else {
+                    cairo_set_source_rgba(cr, r, g, b, 0.96);
+                    cairo_set_line_width(cr, 2.2);
+                }
+                cairo_move_to(cr, x0, y0);
+                cairo_line_to(cr, x1, y1);
+                cairo_stroke(cr);
+
+                // Endpoints
+                for (auto [px, py]: {std::pair{x0, y0}, std::pair{x1, y1}}) {
+                    cairo_arc(cr, px, py, 2.6, 0.0, 2.0 * M_PI);
+                    cairo_set_source_rgb(cr, r, g, b);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.92);
+                    cairo_set_line_width(cr, 0.9);
+                    cairo_stroke(cr);
+                }
+                return FALSE;
+            }),
+            this);
+
+    this->drawModeBadgeLabel = gtk_label_new("直线绘制 · 钢笔");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->drawModeBadgeLabel), "draw-mode-badge-label");
+
+    GtkWidget* closeIcon = gtk_label_new("×");
+    gtk_style_context_add_class(gtk_widget_get_style_context(closeIcon), "draw-mode-badge-close");
+
+    gtk_box_pack_start(GTK_BOX(badgeBox), this->drawModeBadgeIcon, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(badgeBox), this->drawModeBadgeLabel, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(badgeBox), closeIcon, FALSE, FALSE, 2);
+    gtk_container_add(GTK_CONTAINER(this->drawModeBadgeBtn), badgeBox);
+    g_signal_connect(this->drawModeBadgeBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<MainWindow*>(selfPtr);
+                         if (self->control) {
+                             self->control->setToolDrawingType(DRAWING_TYPE_DEFAULT);
+                         }
+                     }),
+                     this);
+    gtk_widget_show_all(this->drawModeBadgeBtn);
+    gtk_widget_set_no_show_all(this->drawModeBadgeBtn, TRUE);
+    gtk_widget_hide(this->drawModeBadgeBtn);
+    gtk_overlay_add_overlay(overlay, this->drawModeBadgeBtn);
+
     // Fallback floating "退出专注" button for Focus Mode when top pill is hidden (e.g., dock puck mode)
     this->floatingExitFocusBtn = gtk_button_new_with_label("退出专注");
     gtk_widget_set_name(this->floatingExitFocusBtn, "floatingExitFocusBtn");
@@ -4472,6 +4585,25 @@ void MainWindow::updateSearchCardOffset() {
         }
     }
     gtk_widget_set_margin_top(this->searchBarRevealer, top);
+
+    if (this->drawModeBadgeBtn) {
+        int badgeTop = this->focusMode ? 112 : 176;
+        if (!this->focusMode && this->appMenubarRevealer &&
+            gtk_revealer_get_reveal_child(GTK_REVEALER(this->appMenubarRevealer))) {
+            const int mh = gtk_widget_get_allocated_height(this->appMenubarRevealer);
+            badgeTop += (mh > 10 ? mh : 42);
+        }
+        GtkWidget* anchor = isTopPillVisible() ? this->topPillContainer : this->headerBarOverlay;
+        if (anchor && this->mainOverlayWidget && gtk_widget_get_mapped(anchor)) {
+            int ax = 0;
+            int ay = 0;
+            const int ah = gtk_widget_get_allocated_height(anchor);
+            if (gtk_widget_translate_coordinates(anchor, GTK_WIDGET(this->mainOverlayWidget), 0, ah, &ax, &ay)) {
+                badgeTop = std::max(16, ay + 10);
+            }
+        }
+        gtk_widget_set_margin_top(this->drawModeBadgeBtn, badgeTop);
+    }
 }
 
 void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified, bool hasDiskPath) {
@@ -5468,10 +5600,131 @@ void MainWindow::applyTopPillScaleTier(PillScaleTier tier) {
 }
 
 void MainWindow::notifyToolColorChanged() {
+    syncToolbarForToolState(true);
+    syncWin32ImmersiveDarkTitleBar(this->window, this->darkMode);
+}
+
+void MainWindow::syncToolbarForToolState(bool animate) {
+    if (!this->control || !this->control->getToolHandler()) {
+        return;
+    }
+    ToolHandler* th = this->control->getToolHandler();
+    const ToolType actType = th->getToolType();
+    const ToolType tbType = th->getToolbarToolType();
+
+    const bool isEraser = (actType == TOOL_ERASER) || (tbType == TOOL_ERASER);
+    const bool isHighlighterPalette =
+            (actType == TOOL_HIGHLIGHTER) ||
+            (actType != TOOL_PEN && tbType == TOOL_HIGHLIGHTER) ||
+            (actType == TOOL_HAND && tbType != TOOL_PEN && th->getLastWritingToolType() == TOOL_HIGHLIGHTER);
+
+    const int nextModeInt = isHighlighterPalette ? 1 : 0;
+    if (this->toolbar) {
+        const bool modeChanged = (nextModeInt != this->lastSyncedPaletteMode);
+        this->lastSyncedPaletteMode = nextModeInt;
+        this->toolbar->setHighlighterPaletteMode(isHighlighterPalette, animate && modeChanged);
+    }
+
+    // Hide thickness (line-style) selector group & its immediately preceding separator while Eraser is active
+    const int nextHideSizes = isEraser ? 1 : 0;
+    if (nextHideSizes != this->lastSyncedHideSizes) {
+        this->lastSyncedHideSizes = nextHideSizes;
+        auto isSizeToolItem = [](GtkToolItem* it) -> bool {
+            if (!it || GTK_IS_SEPARATOR_TOOL_ITEM(it)) {
+                return false;
+            }
+            std::function<bool(GtkWidget*)> check = [&](GtkWidget* w) -> bool {
+                if (!w) {
+                    return false;
+                }
+                if (GTK_IS_ACTIONABLE(w)) {
+                    const char* name = gtk_actionable_get_action_name(GTK_ACTIONABLE(w));
+                    if (name && std::strcmp(name, "win.tool-size") == 0) {
+                        return true;
+                    }
+                }
+                if (GTK_IS_CONTAINER(w)) {
+                    GList* ch = gtk_container_get_children(GTK_CONTAINER(w));
+                    bool hit = false;
+                    for (GList* p = ch; p != nullptr && !hit; p = p->next) {
+                        hit = check(GTK_WIDGET(p->data));
+                    }
+                    g_list_free(ch);
+                    return hit;
+                }
+                return false;
+            };
+            return check(GTK_WIDGET(it));
+        };
+
+        for (int idx: {1, 8, 9, 10, 11}) {
+            if (idx >= TOOLBAR_DEFINITIONS_LEN || !this->toolbarWidgets[idx]) {
+                continue;
+            }
+            GtkToolbar* tb = GTK_TOOLBAR(this->toolbarWidgets[idx].get());
+            const int n = gtk_toolbar_get_n_items(tb);
+            bool sawSize = false;
+            for (int i = 0; i < n; ++i) {
+                GtkToolItem* it = gtk_toolbar_get_nth_item(tb, i);
+                if (!it) {
+                    continue;
+                }
+                if (isSizeToolItem(it)) {
+                    if (!sawSize && i > 0) {
+                        GtkToolItem* prev = gtk_toolbar_get_nth_item(tb, i - 1);
+                        if (prev && GTK_IS_SEPARATOR_TOOL_ITEM(prev)) {
+                            gtk_widget_set_visible(GTK_WIDGET(prev), !isEraser);
+                        }
+                    }
+                    sawSize = true;
+                    gtk_widget_set_visible(GTK_WIDGET(it), !isEraser);
+                }
+            }
+        }
+        if (this->topPillRevealer) {
+            gtk_widget_queue_resize(this->topPillRevealer);
+        }
+        if (this->floatingToolbox) {
+            this->floatingToolbox->flagRecalculateSizeRequired();
+        }
+    }
+
+    // Update persistent Draw Line mode badge at canvas top-center
+    if (this->drawModeBadgeBtn) {
+        const bool showLineBadge = (actType == TOOL_PEN || actType == TOOL_HIGHLIGHTER) &&
+                                   (th->getDrawingType(SelectedTool::toolbar) == DRAWING_TYPE_LINE);
+        if (showLineBadge) {
+            const bool isHl = (actType == TOOL_HIGHLIGHTER);
+            this->drawModeBadgeIsHl = isHl;
+            this->drawModeBadgeColor = th->getColorMaskAlpha();
+            if (this->drawModeBadgeLabel) {
+                gtk_label_set_text(GTK_LABEL(this->drawModeBadgeLabel),
+                                   isHl ? "直线绘制 · 荧光笔" : "直线绘制 · 钢笔");
+            }
+            if (this->drawModeBadgeIcon) {
+                gtk_widget_queue_draw(this->drawModeBadgeIcon);
+            }
+            int badgeTop = this->focusMode ? 112 : 176;
+            GtkWidget* anchor = isTopPillVisible() ? this->topPillContainer : this->headerBarOverlay;
+            if (anchor && this->mainOverlayWidget && gtk_widget_get_mapped(anchor)) {
+                int ax = 0;
+                int ay = 0;
+                const int ah = gtk_widget_get_allocated_height(anchor);
+                if (gtk_widget_translate_coordinates(anchor, GTK_WIDGET(this->mainOverlayWidget), 0, ah, &ax, &ay)) {
+                    badgeTop = std::max(16, ay + 10);
+                }
+            }
+            gtk_widget_set_margin_top(this->drawModeBadgeBtn, badgeTop);
+            gtk_widget_show(this->drawModeBadgeBtn);
+        } else {
+            gtk_widget_hide(this->drawModeBadgeBtn);
+        }
+    }
+
+    ToolButton::queueRepaintThicknessButtons();
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
-    syncWin32ImmersiveDarkTitleBar(this->window, this->darkMode);
 }
 
 void MainWindow::setMenubarVisible(bool visible) {
@@ -5632,6 +5885,9 @@ void MainWindow::loadToolbar(ToolbarData* d) {
                                d->getId() != "Modern Studio" && control->getSettings()->isToolbarVisible());
     }
     applyTopPillScaleTier(this->pillScaleTier);
+    this->lastSyncedPaletteMode = -1;
+    this->lastSyncedHideSizes = -1;
+    syncToolbarForToolState(false);
 }
 
 void MainWindow::reloadToolbars() {

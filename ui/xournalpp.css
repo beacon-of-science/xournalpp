@@ -2080,3 +2080,130 @@ window.darkMode popover grid togglebutton:checked {
     background-color: rgba(122, 167, 255, 0.22);
     border-color: @studio_accent_dark;
 }
+
+/* =========================================================
+ * Highlighter Opacity Popover (20%~70%, Multiply preview)
+ * ========================================================= */
+popover.highlighter-opacity-popover > contents,
+popover.highlighter-opacity-popover {
+    border-radius: 14px;
+    background-color: rgba(255, 255, 255, 0.98);
+    border: 1px solid @studio_divider_light;
+    box-shadow: 0 10px 28px rgba(24, 38, 63, 0.14);
+}
+
+window.darkMode popover.highlighter-opacity-popover > contents,
+window.darkMode popover.highlighter-opacity-popover {
+    background-color: rgba(36, 41, 51, 0.98);
+    border: 1px solid #343B4A;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+}
+
+label.hl-opacity-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #24344A;
+}
+
+label.hl-opacity-value {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: @studio_accent;
+}
+
+window.darkMode label.hl-opacity-title {
+    color: #E2E8F0;
+}
+
+window.darkMode label.hl-opacity-value {
+    color: @studio_accent_dark;
+}
+
+button.hl-opacity-chip {
+    min-height: 28px;
+    padding: 3px 6px;
+    border-radius: 8px;
+    background-color: #EEF2F7;
+    color: #334155;
+    font-size: 12.5px;
+    font-weight: 500;
+    border: none;
+    box-shadow: none;
+}
+
+button.hl-opacity-chip:hover {
+    background-color: #E2E8F0;
+}
+
+button.hl-opacity-chip.hl-chip-active {
+    background-color: @studio_accent_soft;
+    color: @studio_accent;
+    font-weight: 600;
+}
+
+window.darkMode button.hl-opacity-chip {
+    background-color: #2E3442;
+    color: #CBD5E1;
+}
+
+window.darkMode button.hl-opacity-chip:hover {
+    background-color: #3A4252;
+}
+
+window.darkMode button.hl-opacity-chip.hl-chip-active {
+    background-color: rgba(122, 167, 255, 0.24);
+    color: @studio_accent_dark;
+}
+
+/* =========================================================
+ * Persistent Draw Line Mode Badge (canvas top-center)
+ * ========================================================= */
+button.draw-mode-badge {
+    min-height: 36px;
+    padding: 5px 14px 5px 12px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.96);
+    border: 1.5px solid rgba(41, 95, 207, 0.36);
+    box-shadow: 0 6px 20px rgba(24, 38, 63, 0.12), 0 1px 4px rgba(24, 38, 63, 0.05);
+}
+
+button.draw-mode-badge:hover {
+    background-color: #F4F7FC;
+    border-color: rgba(41, 95, 207, 0.58);
+}
+
+label.draw-mode-badge-label {
+    font-size: 14px;
+    font-weight: 600;
+    color: #1E3354;
+}
+
+label.draw-mode-badge-close {
+    font-size: 16px;
+    font-weight: 600;
+    color: #64748B;
+    padding-left: 2px;
+}
+
+button.draw-mode-badge:hover label.draw-mode-badge-close {
+    color: #D64942;
+}
+
+window.darkMode button.draw-mode-badge {
+    background-color: rgba(34, 40, 52, 0.96);
+    border-color: rgba(122, 167, 255, 0.42);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+window.darkMode button.draw-mode-badge:hover {
+    background-color: rgba(44, 52, 68, 0.98);
+    border-color: rgba(122, 167, 255, 0.70);
+}
+
+window.darkMode label.draw-mode-badge-label {
+    color: #E2E8F0;
+}
+
+window.darkMode label.draw-mode-badge-close {
+    color: #94A3B8;
+}

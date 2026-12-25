@@ -20,6 +20,7 @@
 
 #include "enums/Action.enum.h"  // for Action
 #include "gui/PopoverFactory.h"
+#include "util/Color.h"
 #include "util/raii/GVariantSPtr.h"
 
 #include "AbstractToolItem.h"  // for AbstractToolItem
@@ -27,6 +28,14 @@
 
 class ToolButton: public AbstractToolItem {
 public:
+    struct ThicknessPreviewState {
+        Color color{0xFF222F40U};
+        bool isHighlighter = false;
+        double highlighterAlpha = 0.40;
+        bool reduceMotion = false;
+        std::vector<double> dashes;
+    };
+
     ToolButton(std::string id, Category cat, Action action, std::string iconName, std::string description, bool toggle);
     ToolButton(std::string id, Category cat, Action action, GVariant* target, std::string iconName,
                std::string description);
@@ -34,6 +43,8 @@ public:
 
     /// Optional callback returning active pen dash pattern (empty = solid or non-pen tool)
     static void setActiveDashProvider(std::function<std::vector<double>()> provider);
+    static void setThicknessPreviewProvider(std::function<ThicknessPreviewState()> provider);
+    static void queueRepaintThicknessButtons();
 
 public:
     std::string getToolDisplayName() const override;

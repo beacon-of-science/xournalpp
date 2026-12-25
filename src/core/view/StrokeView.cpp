@@ -23,6 +23,20 @@ using namespace xoj::view;
 
 StrokeView::StrokeView(const Stroke* s): s(s) {}
 
+double StrokeView::getEffectiveHighlighterAlpha(const Stroke* s) {
+    if (!s) {
+        return OPACITY_HIGHLIGHTER;
+    }
+    if (s->getFill() != -1) {
+        return static_cast<double>(s->getFill()) / 255.0;
+    }
+    const uint8_t ca = s->getColor().alpha;
+    if (ca > 0 && ca < 255) {
+        return static_cast<double>(ca) / 255.0;
+    }
+    return OPACITY_HIGHLIGHTER;
+}
+
 void StrokeView::draw(const Context& ctx) const {
 
     if (s->getPointCount() < 2) {
@@ -118,7 +132,7 @@ void StrokeView::draw(const Context& ctx) const {
         /**
          * Highlighter without filling.
          */
-        Util::cairo_set_source_rgbi(cr, s->getColor(), OPACITY_HIGHLIGHTER);
+        Util::cairo_set_source_rgbi(cr, s->getColor(), getEffectiveHighlighterAlpha(s));
         cairo_set_operator(cr, ctx.highlighterOperator);
     } else {
         /**
@@ -149,9 +163,7 @@ void StrokeView::draw(const Context& ctx) const {
          * Highlighter (no filling): OPACITY_HIGHLIGHTER
          * Highlighter (filled)    : s->getFill() / 255
          */
-        double groupAlpha =
-                highlighter ? (filledHighlighter ? static_cast<double>(s->getFill()) / 255.0 : OPACITY_HIGHLIGHTER) :
-                              1.0;
+        double groupAlpha = highlighter ? getEffectiveHighlighterAlpha(s) : 1.0;
 
         // If the stroke has no audio attached, we draw it (even more) translucent
         if (drawTranslucent) {

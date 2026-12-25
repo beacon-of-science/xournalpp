@@ -1,6 +1,8 @@
 #include "ToolMenuHandler.h"
 
 #include <algorithm>  // for max
+#include <array>
+#include <cmath>
 #include <sstream>    // for istringstream
 
 #include "control/Control.h"                         // for Control
@@ -50,6 +52,239 @@
 
 
 using std::string;
+
+namespace {
+class HighlighterOpacityPopoverFactory: public PopoverFactory {
+public:
+    explicit HighlighterOpacityPopoverFactory(Control* control): control(control) {}
+
+    GtkWidget* createPopover() const override {
+        GtkWidget* popover = gtk_popover_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(popover), "highlighter-opacity-popover");
+
+        GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+        gtk_widget_set_size_request(root, 256, -1);
+        gtk_widget_set_margin_start(root, 14);
+        gtk_widget_set_margin_end(root, 14);
+        gtk_widget_set_margin_top(root, 12);
+        gtk_widget_set_margin_bottom(root, 12);
+
+        // Header row: title + live percentage value
+        GtkWidget* header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget* title = gtk_label_new("荧光笔不透明度");
+        gtk_style_context_add_class(gtk_widget_get_style_context(title), "hl-opacity-title");
+        gtk_widget_set_halign(title, GTK_ALIGN_START);
+
+        GtkWidget* valLabel = gtk_label_new("40%");
+        gtk_style_context_add_class(gtk_widget_get_style_context(valLabel), "hl-opacity-value");
+        gtk_widget_set_halign(valLabel, GTK_ALIGN_END);
+
+        gtk_box_pack_start(GTK_BOX(header), title, TRUE, TRUE, 0);
+        gtk_box_pack_end(GTK_BOX(header), valLabel, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(root), header, FALSE, FALSE, 0);
+
+        // Slider 20% ~ 70%
+        GtkWidget* scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL,
+                                                    ToolHandler::MIN_HIGHLIGHTER_OPACITY_PERCENT,
+                                                    ToolHandler::MAX_HIGHLIGHTER_OPACITY_PERCENT, 1.0);
+        gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
+        gtk_range_set_increments(GTK_RANGE(scale), 1.0, 5.0);
+        gtk_widget_set_can_focus(scale, FALSE);
+        gtk_box_pack_start(GTK_BOX(root), scale, FALSE, FALSE, 0);
+
+        // Quick preset chips
+        GtkWidget* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_set_homogeneous(GTK_BOX(presets), TRUE);
+        struct Preset {
+            int pct;
+            const char* label;
+        };
+        static constexpr std::array<Preset, 4> kPresets{{
+                {25, "25%"},
+                {40, "40% 默认"},
+                {55, "55%"},
+                {70, "70%"},
+        }};
+        std::array<GtkWidget*, 4> presetBtns{};
+        for (size_t i = 0; i < kPresets.size(); ++i) {
+            GtkWidget* b = gtk_button_new_with_label(kPresets[i].label);
+            gtk_widget_set_can_focus(b, FALSE);
+            gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "hl-opacity-chip");
+            g_object_set_data(G_OBJECT(b), "hl-preset-pct", GINT_TO_POINTER(kPresets[i].pct));
+            gtk_box_pack_start(GTK_BOX(presets), b, TRUE, TRUE, 0);
+            presetBtns[i] = b;
+        }
+        gtk_box_pack_start(GTK_BOX(root), presets, FALSE, FALSE, 0);
+
+        // Live Multiply white-paper & crisp-black-text preview box
+        GtkWidget* preview = gtk_drawing_area_new();
+        gtk_widget_set_size_request(preview, 228, 40);
+        gtk_box_pack_start(GTK_BOX(root), preview, FALSE, FALSE, 0);
+
+        struct PopoverCtx {
+            Control* ctrl = nullptr;
+            GtkWidget* scale = nullptr;
+            GtkWidget* valLabel = nullptr;
+            GtkWidget* preview = nullptr;
+            std::array<GtkWidget*, 4> presetBtns{};
+            bool syncing = false;
+        };
+        auto* ctx = new PopoverCtx{this->control, scale, valLabel, preview, presetBtns, false};
+
+        g_signal_connect_data(
+                preview, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer ptr) -> gboolean {
+                    auto* c = static_cast<PopoverCtx*>(ptr);
+                    const int pw = gtk_widget_get_allocated_width(w);
+                    const int ph = gtk_widget_get_allocated_height(w);
+                    const double rad = 9.0;
+
+                    auto rrect = [cr](double x, double y, double rw, double rh, double r) {
+                        cairo_new_sub_path(cr);
+                        cairo_arc(cr, x + rw - r, y + r, r, -M_PI * 0.5, 0.0);
+                        cairo_arc(cr, x + rw - r, y + rh - r, r, 0.0, M_PI * 0.5);
+                        cairo_arc(cr, x + r, y + rh - r, r, M_PI * 0.5, M_PI);
+                        cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+                        cairo_close_path(cr);
+                    };
+
+                    // Crisp white paper backdrop
+                    rrect(0.5, 0.5, pw - 1.0, ph - 1.0, rad);
+                    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.14);
+                    cairo_set_line_width(cr, 1.0);
+                    cairo_stroke(cr);
+
+                    // Crisp black text
+                    PangoLayout* layout = pango_cairo_create_layout(cr);
+                    PangoFontDescription* fd = pango_font_description_from_string("Microsoft YaHei UI 10.5");
+                    pango_layout_set_font_description(layout, fd);
+                    pango_font_description_free(fd);
+                    pango_layout_set_text(layout, "重点公式  f(x) = x² + 1", -1);
+                    int tw = 0;
+                    int th = 0;
+                    pango_layout_get_pixel_size(layout, &tw, &th);
+                    const double tx = (pw - tw) * 0.5;
+                    const double ty = (ph - th) * 0.5;
+                    cairo_set_source_rgb(cr, 0.08, 0.10, 0.13);
+                    cairo_move_to(cr, tx, ty);
+                    pango_cairo_show_layout(cr, layout);
+                    g_object_unref(layout);
+
+                    // Real Multiply highlighter band showing black text stays razor sharp
+                    Color hlCol = ToolHandler::HIGHLIGHTER_SWATCHES[0].color;
+                    double alpha = 0.40;
+                    if (c && c->ctrl && c->ctrl->getToolHandler()) {
+                        ToolHandler* thdl = c->ctrl->getToolHandler();
+                        hlCol = thdl->getTool(TOOL_HIGHLIGHTER).getColor();
+                        alpha = thdl->getHighlighterOpacityAlpha() / 255.0;
+                    }
+                    cairo_save(cr);
+                    cairo_set_operator(cr, CAIRO_OPERATOR_MULTIPLY);
+                    const double bx0 = std::max(10.0, tx - 8.0);
+                    const double bx1 = std::min(static_cast<double>(pw - 10), tx + tw + 8.0);
+                    const double by0 = ph * 0.5 - 9.5;
+                    const double by1 = ph * 0.5 + 9.5;
+                    cairo_move_to(cr, bx0 + 4.0, by0);
+                    cairo_line_to(cr, bx1 + 4.0, by0);
+                    cairo_line_to(cr, bx1 - 4.0, by1);
+                    cairo_line_to(cr, bx0 - 4.0, by1);
+                    cairo_close_path(cr);
+                    cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, alpha);
+                    cairo_fill(cr);
+                    cairo_restore(cr);
+
+                    return FALSE;
+                }),
+                ctx, [](gpointer p, GClosure*) { delete static_cast<PopoverCtx*>(p); }, GConnectFlags(0));
+
+        g_signal_connect(scale, "value-changed",
+                         G_CALLBACK(+[](GtkRange* r, gpointer ptr) {
+                             auto* c = static_cast<PopoverCtx*>(ptr);
+                             if (!c || c->syncing || !c->ctrl || !c->ctrl->getToolHandler()) {
+                                 return;
+                             }
+                             const int val = static_cast<int>(std::lround(gtk_range_get_value(r)));
+                             c->ctrl->getToolHandler()->setHighlighterOpacityPercent(val, true);
+                             std::string txt = std::to_string(val) + "%";
+                             gtk_label_set_text(GTK_LABEL(c->valLabel), txt.c_str());
+                             for (GtkWidget* b: c->presetBtns) {
+                                 const int bp = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "hl-preset-pct"));
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(b);
+                                 if (bp == val) {
+                                     gtk_style_context_add_class(sc, "hl-chip-active");
+                                 } else {
+                                     gtk_style_context_remove_class(sc, "hl-chip-active");
+                                 }
+                             }
+                             gtk_widget_queue_draw(c->preview);
+                         }),
+                         ctx);
+
+        for (GtkWidget* b: presetBtns) {
+            g_signal_connect(b, "clicked",
+                             G_CALLBACK(+[](GtkButton* btn, gpointer ptr) {
+                                 auto* c = static_cast<PopoverCtx*>(ptr);
+                                 if (!c || !c->ctrl || !c->ctrl->getToolHandler()) {
+                                     return;
+                                 }
+                                 const int pct = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "hl-preset-pct"));
+                                 c->ctrl->getToolHandler()->setHighlighterOpacityPercent(pct, true);
+                                 c->syncing = true;
+                                 gtk_range_set_value(GTK_RANGE(c->scale), pct);
+                                 c->syncing = false;
+                                 std::string txt = std::to_string(pct) + "%";
+                                 gtk_label_set_text(GTK_LABEL(c->valLabel), txt.c_str());
+                                 for (GtkWidget* pb: c->presetBtns) {
+                                     const int bp = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pb), "hl-preset-pct"));
+                                     GtkStyleContext* sc = gtk_widget_get_style_context(pb);
+                                     if (bp == pct) {
+                                         gtk_style_context_add_class(sc, "hl-chip-active");
+                                     } else {
+                                         gtk_style_context_remove_class(sc, "hl-chip-active");
+                                     }
+                                 }
+                                 gtk_widget_queue_draw(c->preview);
+                             }),
+                             ctx);
+        }
+
+        g_signal_connect(popover, "show",
+                         G_CALLBACK(+[](GtkWidget*, gpointer ptr) {
+                             auto* c = static_cast<PopoverCtx*>(ptr);
+                             if (!c || !c->ctrl || !c->ctrl->getToolHandler()) {
+                                 return;
+                             }
+                             const int pct = c->ctrl->getToolHandler()->getHighlighterOpacityPercent();
+                             c->syncing = true;
+                             gtk_range_set_value(GTK_RANGE(c->scale), pct);
+                             c->syncing = false;
+                             std::string txt = std::to_string(pct) + "%";
+                             gtk_label_set_text(GTK_LABEL(c->valLabel), txt.c_str());
+                             for (GtkWidget* pb: c->presetBtns) {
+                                 const int bp = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pb), "hl-preset-pct"));
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(pb);
+                                 if (bp == pct) {
+                                     gtk_style_context_add_class(sc, "hl-chip-active");
+                                 } else {
+                                     gtk_style_context_remove_class(sc, "hl-chip-active");
+                                 }
+                             }
+                             gtk_widget_queue_draw(c->preview);
+                         }),
+                         ctx);
+
+        gtk_popover_set_child(GTK_POPOVER(popover), root);
+        gtk_widget_show_all(root);
+        return popover;
+    }
+
+private:
+    Control* control = nullptr;
+};
+}  // namespace
 
 ToolMenuHandler::ToolMenuHandler(Control* control, GladeGui* gui):
         parent(GTK_WINDOW(gui->getWindow())),
@@ -134,6 +369,12 @@ void ToolMenuHandler::load(const ToolbarData* d, GtkWidget* toolbar, const char*
 
                     auto it = item->createToolItem(horizontal);
                     gtk_toolbar_insert(GTK_TOOLBAR(toolbar), GTK_TOOL_ITEM(it.get()), -1);
+
+                    const ToolType tbType = this->toolHandler ? this->toolHandler->getToolbarToolType() : TOOL_PEN;
+                    const bool isHl = (tbType == TOOL_HIGHLIGHTER) ||
+                                      (tbType != TOOL_PEN && this->toolHandler &&
+                                       this->toolHandler->getLastWritingToolType() == TOOL_HIGHLIGHTER);
+                    item->setPaletteMode(isHl, false);
 
                     ToolitemDragDrop::attachMetadataColor(it.get(), dataItem.getId(), paletteIndex, item.get());
 
@@ -391,8 +632,9 @@ void ToolMenuHandler::initToolItems() {
                                 _("dotted"));
 
 
-    emplaceCustomItemWithTarget("HIGHLIGHTER", Cat::TOOLS, Action::SELECT_TOOL, TOOL_HIGHLIGHTER, "tool-highlighter",
-                                _("Highlighter"));
+    this->highlighterPopover = std::make_unique<HighlighterOpacityPopoverFactory>(this->control);
+    emplaceCustomItemWithTargetAndMenu("HIGHLIGHTER", Cat::TOOLS, Action::SELECT_TOOL, TOOL_HIGHLIGHTER,
+                                       "tool-highlighter", _("Highlighter"), this->highlighterPopover.get());
 
     emplaceCustomItemWithTarget("TEXT", Cat::TOOLS, Action::SELECT_TOOL, TOOL_TEXT, "tool-text", _("Text"));
     emplaceCustomItemWithTarget("LINK", Cat::TOOLS, Action::SELECT_TOOL, TOOL_LINK, "tool-link", _("Add/Edit Link"));
@@ -545,6 +787,13 @@ void ToolMenuHandler::updateColorToolItemsRecoloring(const std::optional<Recolor
     for (const auto& it: this->toolbarColorItems) {
         it->updateSecondaryColor(recolor);
     }
+}
+
+void ToolMenuHandler::setHighlighterPaletteMode(bool isHighlighter, bool animate) {
+    for (const auto& it: this->toolbarColorItems) {
+        it->setPaletteMode(isHighlighter, animate);
+    }
+    ColorSelectorToolItem::setGlobalHighlighterMode(isHighlighter, animate);
 }
 
 void ToolMenuHandler::setDefaultNewPageType(const std::optional<PageType>& pt) {

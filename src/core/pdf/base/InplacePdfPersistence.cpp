@@ -457,10 +457,17 @@ std::unique_ptr<Stroke> createStrokeFromExternalInk(const ExtractedInkAnnot& ext
                                                     const std::vector<std::pair<double, double>>& subpath,
                                                     const PdfPageTransform& tf) {
     auto s = std::make_unique<Stroke>();
-    s->setColor(ext.color);
+    Color c = ext.color;
+    const bool isHl = ext.alpha < 0.85;
+    if (isHl) {
+        c.alpha = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::lround(ext.alpha * 255.0)), 1, 254));
+    } else {
+        c.alpha = 0xFFU;
+    }
+    s->setColor(c);
     const double wScale = std::max(0.01, tf.widthScale());
     s->setWidth(std::max(0.3, ext.lineWidth / wScale));
-    s->setToolType(ext.alpha < 0.75 ? StrokeTool::HIGHLIGHTER : StrokeTool::PEN);
+    s->setToolType(isHl ? StrokeTool::HIGHLIGHTER : StrokeTool::PEN);
     s->setStrokeCapStyle(StrokeCapStyle::ROUND);
     s->setPointVector(convertPdfSubpathToPoints(subpath, tf));
     return s;
@@ -807,9 +814,7 @@ QPDFObjectHandle createInkAnnotForStroke(QPDF& pdf, const Stroke* s, size_t seq,
 
     const bool isHighlighter = (s->getToolType() == StrokeTool::HIGHLIGHTER);
     const bool hasFill = (s->getFill() != -1);
-    const double strokeAlpha = isHighlighter ?
-                                       (hasFill ? (s->getFill() / 255.0) : xoj::view::StrokeView::OPACITY_HIGHLIGHTER) :
-                                       1.0;
+    const double strokeAlpha = isHighlighter ? xoj::view::StrokeView::getEffectiveHighlighterAlpha(s) : 1.0;
     const double fillAlpha = hasFill ? (s->getFill() / 255.0) : strokeAlpha;
 
     // Build /AP /N appearance stream in exact PDF page coordinates so /BBox == /Rect (identity transform)

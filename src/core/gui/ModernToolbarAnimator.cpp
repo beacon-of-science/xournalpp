@@ -134,7 +134,20 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
         const double barX = this->currX + (this->currW - barW) * 0.5;
         const double barY = this->currY + this->currH - barH - 3.0;
 
-        if (state.isEraser && state.eraserType == 1) {
+        if (state.isDrawLine) {
+            // Draw-line mode: crisp straight line bar with endpoint dots
+            const double cy = barY + barH * 0.5;
+            cairo_set_source_rgba(cr, dark ? 0.478 : 0.161, dark ? 0.655 : 0.373, dark ? 1.0 : 0.812,
+                                  0.98 * this->currAlpha);
+            cairo_set_line_width(cr, 2.1);
+            cairo_move_to(cr, barX + 1.5, cy);
+            cairo_line_to(cr, barX + barW - 1.5, cy);
+            cairo_stroke(cr);
+            cairo_arc(cr, barX + 1.5, cy, 2.1, 0.0, 2.0 * M_PI);
+            cairo_fill(cr);
+            cairo_arc(cr, barX + barW - 1.5, cy, 2.1, 0.0, 2.0 * M_PI);
+            cairo_fill(cr);
+        } else if (state.isEraser && state.eraserType == 1) {
             // Delete-stroke eraser: unmistakable coral segmented bar with center slash
             cairo_set_source_rgba(cr, dark ? 0.941 : 0.851, dark ? 0.459 : 0.282, dark ? 0.431 : 0.231,
                                   0.96 * this->currAlpha);
@@ -294,8 +307,14 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
 
     bool needTick = false;
     GdkRectangle toolRect{};
-    self->toolTrack.syncTarget(self->findActiveRectForAction(self->toolTrack.actionName, toolRect), toolRect,
-                               state.reduceMotion, needTick);
+    bool foundTool = false;
+    if (state.isDrawLine) {
+        foundTool = self->findActiveRectForAction("win.tool-draw-line", toolRect);
+    }
+    if (!foundTool) {
+        foundTool = self->findActiveRectForAction(self->toolTrack.actionName, toolRect);
+    }
+    self->toolTrack.syncTarget(foundTool, toolRect, state.reduceMotion, needTick);
     GdkRectangle sizeRect{};
     self->sizeTrack.syncTarget(self->findActiveRectForAction(self->sizeTrack.actionName, sizeRect), sizeRect,
                                state.reduceMotion, needTick);
@@ -307,6 +326,28 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
     const bool dark = self->isDarkMode ? self->isDarkMode() : false;
     self->toolTrack.draw(cr, dark, state);
     self->sizeTrack.draw(cr, dark, state);
+
+    // Subtle ink/highlighter micro-indicator beneath Pen/Highlighter when Draw Line owns the primary pill
+    if (state.isDrawLine && (state.isPen || state.isHighlighter)) {
+        GdkRectangle penRect{};
+        if (self->findActiveRectForAction("win.select-tool", penRect)) {
+            const double uw = std::min(16.0, std::max(12.0, penRect.width * 0.36));
+            const double uh = 2.8;
+            const double ux = penRect.x + (penRect.width - uw) * 0.5;
+            const double uy = penRect.y + penRect.height - uh - 3.5;
+            cairo_save(cr);
+            drawRoundedRect(cr, ux, uy, uw, uh, uh * 0.5);
+            cairo_set_source_rgba(cr, state.activeColor.red / 255.0, state.activeColor.green / 255.0,
+                                  state.activeColor.blue / 255.0, state.isHighlighter ? 0.88 : 0.92);
+            cairo_fill(cr);
+            if (!dark && state.activeColor.getRelativeLuminance() > 0.72) {
+                cairo_set_source_rgba(cr, 0.25, 0.30, 0.38, 0.42);
+                cairo_set_line_width(cr, 0.75);
+                cairo_stroke(cr);
+            }
+            cairo_restore(cr);
+        }
+    }
 
     // Return FALSE so GTK draws toolbar tool buttons on top of the sliding pills.
     return FALSE;

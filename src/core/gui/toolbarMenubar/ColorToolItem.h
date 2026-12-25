@@ -12,6 +12,7 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include <gtk/gtk.h>  // for GtkWidget
 
@@ -54,10 +55,22 @@ public:
      */
     void updateSecondaryColor(const std::optional<Recolor>& recolor);
 
+    void setPaletteMode(bool isHighlighter, bool animate);
+    bool isHighlighterMode() const { return highlighterMode; }
+
     xoj::util::WidgetSPtr createItem(bool horizontal) override;
 
 private:
-    NamedColor namedColor;
+    struct InstanceRef {
+        GtkWidget* btn = nullptr;
+        GtkWidget* area = nullptr;
+        GtkWidget* proxy = nullptr;
+    };
+
+    NamedColor namedColor;      ///< Active displayed color (pen ink or highlighter swatch)
+    NamedColor inkNamedColor;   ///< Original pen ink palette color
+    bool highlighterMode = false;
+    std::vector<InstanceRef> instances;
     xoj::util::GVariantSPtr target;       ///< Contains the color in ARGB as a uint32_t
     std::optional<Color> secondaryColor;  //< color for small disk when recoloring is active
 };

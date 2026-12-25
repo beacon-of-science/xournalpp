@@ -269,6 +269,11 @@ bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
         return false;
     }
     const ToolType tbType = toolHandler->getToolbarToolType();
+    if ((tbType == TOOL_PEN || tbType == TOOL_HIGHLIGHTER) &&
+        toolHandler->getDrawingType(SelectedTool::toolbar) != DRAWING_TYPE_DEFAULT) {
+        // Explicit Draw Line / shape mode lets mouse left-drag draw precise geometry
+        return false;
+    }
     return ToolHandler::isHandwritingOrDrawingTool(tbType) || tbType == TOOL_HAND;
 }
 

@@ -94,6 +94,7 @@ enum AVAILABLECURSORS {
     CRSR_DRAWDIRSHIFT,      // "
     CRSR_DRAWDIRCTRL,       // "
     CRSR_DRAWDIRSHIFTCTRL,  // "
+    CRSR_DRAWLINE,
     CRSR_RESIZE,
     CRSR_ALIAS,
 
@@ -328,7 +329,8 @@ void XournalppCursor::updateCursor() {
                     break;
             }
         } else if (this->inputDevice == INPUT_DEVICE_MOUSE && control->getSettings()->getMousePanStylusWrite() &&
-                   ToolHandler::isHandwritingOrDrawingTool(type)) {
+                   ToolHandler::isHandwritingOrDrawingTool(type) &&
+                   handler->getDrawingType(SelectedTool::toolbar) != DRAWING_TYPE_LINE) {
             if (this->mouseDown) {
                 setCursor(CRSR_GRABBING);
             } else {
@@ -336,6 +338,9 @@ void XournalppCursor::updateCursor() {
             }
         } else if (!this->insidePage) {
             setCursor(CRSR_DEFAULT);
+        } else if ((type == TOOL_PEN || type == TOOL_HIGHLIGHTER) &&
+                   handler->getDrawingType(SelectedTool::toolbar) == DRAWING_TYPE_LINE) {
+            cursor = getDrawLineCursor();
         } else if (type == TOOL_PEN || type == TOOL_HIGHLIGHTER || type == TOOL_LASER_POINTER_PEN ||
                    type == TOOL_LASER_POINTER_HIGHLIGHTER) {
             if (this->inputDevice == INPUT_DEVICE_MOUSE && !this->mouseDown) {
@@ -663,6 +668,66 @@ void XournalppCursor::setCursor(guint cursorID) {
     }
 }
 
+
+auto XournalppCursor::getDrawLineCursor() -> GdkCursor* {
+    ToolHandler* handler = control->getToolHandler();
+    const Color col = handler->getColorMaskAlpha();
+    const double hwScale = getCursorHardwareScale(control->getWindow()->getXournal()->getWidget());
+    const gulong flavour = static_cast<gulong>(uint32_t(col)) ^ (static_cast<gulong>(hwScale * 100.0) << 24);
+    if (this->currentCursor == CRSR_DRAWLINE && this->currentCursorFlavour == flavour) {
+        return nullptr;
+    }
+    this->currentCursor = CRSR_DRAWLINE;
+    this->currentCursorFlavour = flavour;
+
+    const int size = std::max(28, static_cast<int>(std::lround(30.0 / hwScale)));
+    const double c = size * 0.5;
+    const double arm = c - 3.0;
+    const double gap = 3.2;
+
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+    cairo_t* cr = cairo_create(surf);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+
+    auto drawCross = [&]() {
+        cairo_move_to(cr, c - arm, c);
+        cairo_line_to(cr, c - gap, c);
+        cairo_move_to(cr, c + gap, c);
+        cairo_line_to(cr, c + arm, c);
+        cairo_move_to(cr, c, c - arm);
+        cairo_line_to(cr, c, c - gap);
+        cairo_move_to(cr, c, c + gap);
+        cairo_line_to(cr, c, c + arm);
+    };
+
+    // High-contrast white halo + dark crisp crosshair
+    drawCross();
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.92);
+    cairo_set_line_width(cr, 3.2);
+    cairo_stroke(cr);
+
+    drawCross();
+    cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.96);
+    cairo_set_line_width(cr, 1.4);
+    cairo_stroke(cr);
+
+    // Center dot showing exact active pen/highlighter color
+    cairo_arc(cr, c, c, 2.5, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgb(cr, col.red / 255.0, col.green / 255.0, col.blue / 255.0);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0.08, 0.12, 0.18, 0.55);
+    cairo_set_line_width(cr, 0.7);
+    cairo_stroke(cr);
+
+    cairo_destroy(cr);
+    GdkPixbuf* pixbuf = gdk_pixbuf_get_from_surface(surf, 0, 0, size, size);
+    cairo_surface_destroy(surf);
+    const int hot = size / 2;
+    GdkCursor* cursor = gdk_cursor_new_from_pixbuf(
+            gtk_widget_get_display(control->getWindow()->getXournal()->getWidget()), pixbuf, hot, hot);
+    g_object_unref(pixbuf);
+    return cursor;
+}
 
 auto XournalppCursor::createCustomDrawDirCursor(int size, bool shift, bool ctrl) -> GdkCursor* {
     bool big = control->getSettings()->getStylusCursorType() == STYLUS_CURSOR_BIG;

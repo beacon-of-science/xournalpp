@@ -47,6 +47,7 @@ class PageTypeSelectionPopover;
 class PageType;
 struct Palette;
 class StylePopoverFactory;
+class PopoverFactory;
 class Recolor;
 
 class ToolMenuHandler {
@@ -84,6 +85,8 @@ public:
      * @param recolor
      */
     void updateColorToolItemsRecoloring(const std::optional<Recolor>& recolor);
+
+    void setHighlighterPaletteMode(bool isHighlighter, bool animate);
 
     void initToolItems();
     void addPluginItem(ToolbarButtonEntry* t);
@@ -137,6 +140,7 @@ private:
     std::unique_ptr<PageTypeSelectionPopover> pageTypeSelectionPopup;
     std::unique_ptr<StylePopoverFactory> penLineStylePopover;
     std::unique_ptr<StylePopoverFactory> eraserTypePopover;
+    std::unique_ptr<PopoverFactory> highlighterPopover;
 
     xoj::util::GObjectSPtr<GSimpleAction> gAction;
 };

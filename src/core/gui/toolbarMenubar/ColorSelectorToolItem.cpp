@@ -1,6 +1,8 @@
 #include "ColorSelectorToolItem.h"
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include <cairo.h>
 #include <gtk/gtk.h>
@@ -13,11 +15,48 @@
 
 namespace {
 constexpr int RING_WIDGET_SIZE = 34;
+constexpr gint64 RING_MORPH_US = 150000;
 
 struct ColorRingData {
+    GtkWidget* area = nullptr;
     GAction* action = nullptr;
     Color currentColor{};
+    double shapeMorph = 0.0;
+    double fromShape = 0.0;
+    double targetShape = 0.0;
+    gint64 morphStartUs = 0;
+    guint tickId = 0;
 };
+
+static std::vector<ColorRingData*> g_colorRings;
+static bool g_globalRingHighlighter = false;
+
+void drawRingCenterShape(cairo_t* cr, double cx, double cy, double w, double h, double r) {
+    const double rad = std::min({r, w * 0.5, h * 0.5});
+    const double x = cx - w * 0.5;
+    const double y = cy - h * 0.5;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - rad, y + rad, rad, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - rad, y + h - rad, rad, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + rad, y + h - rad, rad, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + rad, y + rad, rad, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+gboolean onColorRingTick(GtkWidget* widget, GdkFrameClock*, gpointer ptr) {
+    auto* d = static_cast<ColorRingData*>(ptr);
+    const double rawT = std::clamp(static_cast<double>(g_get_monotonic_time() - d->morphStartUs) / RING_MORPH_US, 0.0, 1.0);
+    const double inv = 1.0 - rawT;
+    const double ease = 1.0 - inv * inv * inv;
+    d->shapeMorph = d->fromShape + (d->targetShape - d->fromShape) * ease;
+    gtk_widget_queue_draw(widget);
+    if (rawT >= 1.0) {
+        d->shapeMorph = d->targetShape;
+        d->tickId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
 
 gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     auto* d = static_cast<ColorRingData*>(ptr);
@@ -26,10 +65,17 @@ gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     const double cx = width * 0.5;
     const double cy = height * 0.5;
 
-    // Soft 6-hue color wheel ring matching sibling 25px ink swatches
-    const double outerR = 10.5;
+    const double outerR = 10.6;
     const double ringW = 3.2;
     const double colors[6][3] = {
+            {1.00, 0.86, 0.20},  // lemon yellow
+            {1.00, 0.60, 0.30},  // peach orange
+            {1.00, 0.47, 0.62},  // sakura pink
+            {0.70, 0.57, 1.00},  // lavender
+            {0.30, 0.73, 1.00},  // sky blue
+            {0.28, 0.85, 0.59},  // mint green
+    };
+    const double inkColors[6][3] = {
             {0.84, 0.29, 0.26},  // vermilion
             {0.92, 0.63, 0.16},  // amber
             {0.91, 0.80, 0.24},  // gold
@@ -37,24 +83,29 @@ gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
             {0.16, 0.37, 0.81},  // indigo
             {0.51, 0.31, 0.71},  // violet
     };
+    const double m = std::clamp(d->shapeMorph, 0.0, 1.0);
     cairo_set_line_width(cr, ringW);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
     const double seg = (2.0 * M_PI) / 6.0;
     for (int i = 0; i < 6; ++i) {
         const double a0 = -M_PI * 0.5 + i * seg - 0.02;
         const double a1 = a0 + seg + 0.04;
-        cairo_set_source_rgb(cr, colors[i][0], colors[i][1], colors[i][2]);
+        cairo_set_source_rgb(cr, inkColors[i][0] + (colors[i][0] - inkColors[i][0]) * m,
+                             inkColors[i][1] + (colors[i][1] - inkColors[i][1]) * m,
+                             inkColors[i][2] + (colors[i][2] - inkColors[i][2]) * m);
         cairo_arc(cr, cx, cy, outerR, a0, a1);
         cairo_stroke(cr);
     }
 
-    // Current active ink center dot
-    const double innerR = 5.2;
-    cairo_arc(cr, cx, cy, innerR, 0.0, 2.0 * M_PI);
+    // Center active indicator smoothly morphs between circle (pen) and rounded rect (highlighter)
+    const double cw = 10.4 + (11.6 - 10.4) * m;
+    const double ch = 10.4 + (8.6 - 10.4) * m;
+    const double crd = 5.2 + (2.6 - 5.2) * m;
+    drawRingCenterShape(cr, cx, cy, cw, ch, crd);
     cairo_set_source_rgb(cr, d->currentColor.red / 255.0, d->currentColor.green / 255.0,
                          d->currentColor.blue / 255.0);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.18);
+    cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.22);
     cairo_set_line_width(cr, 0.8);
     cairo_stroke(cr);
     return FALSE;
@@ -64,9 +115,22 @@ GtkWidget* createColorWheelWidget(GAction* action, Color initialColor) {
     GtkWidget* area = gtk_drawing_area_new();
     gtk_widget_set_size_request(area, RING_WIDGET_SIZE, RING_WIDGET_SIZE);
 
-    auto* data = new ColorRingData{action, initialColor};
-    g_signal_connect_data(area, "draw", G_CALLBACK(onColorWheelDraw), data,
-                          [](gpointer ptr, GClosure*) { delete static_cast<ColorRingData*>(ptr); }, GConnectFlags(0));
+    auto* data = new ColorRingData{area, action, initialColor, g_globalRingHighlighter ? 1.0 : 0.0,
+                                   g_globalRingHighlighter ? 1.0 : 0.0, g_globalRingHighlighter ? 1.0 : 0.0, 0, 0};
+    g_colorRings.push_back(data);
+
+    g_signal_connect_data(
+            area, "draw", G_CALLBACK(onColorWheelDraw), data,
+            [](gpointer ptr, GClosure*) {
+                auto* d = static_cast<ColorRingData*>(ptr);
+                if (d->tickId != 0 && d->area) {
+                    gtk_widget_remove_tick_callback(d->area, d->tickId);
+                    d->tickId = 0;
+                }
+                g_colorRings.erase(std::remove(g_colorRings.begin(), g_colorRings.end(), d), g_colorRings.end());
+                delete d;
+            },
+            GConnectFlags(0));
 
     g_signal_connect_object(action, "notify::state", G_CALLBACK(+[](GObject* a, GParamSpec*, gpointer areaPtr) {
                                 GtkWidget* w = GTK_WIDGET(areaPtr);
@@ -84,6 +148,39 @@ GtkWidget* createColorWheelWidget(GAction* action, Color initialColor) {
     return area;
 }
 }  // namespace
+
+void ColorSelectorToolItem::setGlobalHighlighterMode(bool isHighlighter, bool animate) {
+    g_globalRingHighlighter = isHighlighter;
+    gboolean animEnabled = animate ? TRUE : FALSE;
+    if (animEnabled) {
+        if (GtkSettings* gs = gtk_settings_get_default()) {
+            g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+        }
+    }
+    const double target = isHighlighter ? 1.0 : 0.0;
+    for (auto* d: g_colorRings) {
+        if (!d || !d->area) {
+            continue;
+        }
+        if (!animEnabled) {
+            if (d->tickId != 0) {
+                gtk_widget_remove_tick_callback(d->area, d->tickId);
+                d->tickId = 0;
+            }
+            d->shapeMorph = target;
+            d->fromShape = target;
+            d->targetShape = target;
+            gtk_widget_queue_draw(d->area);
+        } else {
+            d->fromShape = d->shapeMorph;
+            d->targetShape = target;
+            d->morphStartUs = g_get_monotonic_time();
+            if (d->tickId == 0) {
+                d->tickId = gtk_widget_add_tick_callback(d->area, onColorRingTick, d, nullptr);
+            }
+        }
+    }
+}
 
 ColorSelectorToolItem::ColorSelectorToolItem(ActionDatabase& db):
         AbstractToolItem("COLOR_SELECT", Category::COLORS), gAction(db.getAction(Action::TOOL_COLOR)) {}
