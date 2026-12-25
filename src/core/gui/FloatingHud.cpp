@@ -41,9 +41,10 @@ GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockP
 
                 const bool dark = d->win && d->win->isDarkTheme();
                 if (dark) {
-                    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.90);
+                    cairo_set_source_rgba(cr, 0.89, 0.91, 0.95, 0.92);
                 } else {
-                    cairo_set_source_rgba(cr, 0.16, 0.21, 0.29, 0.88);
+                    // Prototype primary icon color: #24344A
+                    cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.92);
                 }
                 cairo_set_line_width(cr, 2.1);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -51,38 +52,38 @@ GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockP
 
                 switch (d->glyph) {
                     case HudGlyph::Prev:
-                        cairo_move_to(cr, cx + 3.4, cy - 5.8);
-                        cairo_line_to(cr, cx - 2.8, cy);
-                        cairo_line_to(cr, cx + 3.4, cy + 5.8);
+                        cairo_move_to(cr, cx + 3.2, cy - 5.5);
+                        cairo_line_to(cr, cx - 2.6, cy);
+                        cairo_line_to(cr, cx + 3.2, cy + 5.5);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::Next:
-                        cairo_move_to(cr, cx - 3.4, cy - 5.8);
-                        cairo_line_to(cr, cx + 2.8, cy);
-                        cairo_line_to(cr, cx - 3.4, cy + 5.8);
+                        cairo_move_to(cr, cx - 3.2, cy - 5.5);
+                        cairo_line_to(cr, cx + 2.6, cy);
+                        cairo_line_to(cr, cx - 3.2, cy + 5.5);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ZoomOut:
-                        cairo_move_to(cr, cx - 5.8, cy);
-                        cairo_line_to(cr, cx + 5.8, cy);
+                        cairo_move_to(cr, cx - 5.5, cy);
+                        cairo_line_to(cr, cx + 5.5, cy);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ZoomIn:
-                        cairo_move_to(cr, cx - 5.8, cy);
-                        cairo_line_to(cr, cx + 5.8, cy);
-                        cairo_move_to(cr, cx, cy - 5.8);
-                        cairo_line_to(cr, cx, cy + 5.8);
+                        cairo_move_to(cr, cx - 5.5, cy);
+                        cairo_line_to(cr, cx + 5.5, cy);
+                        cairo_move_to(cr, cx, cy - 5.5);
+                        cairo_line_to(cr, cx, cy + 5.5);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ModeToggle: {
                         const bool isDock = d->modeIsDockPtr && *d->modeIsDockPtr;
-                        cairo_rectangle(cr, cx - 7.4, cy - 6.4, 14.8, 12.8);
+                        cairo_rectangle(cr, cx - 6.4, cy - 5.4, 12.8, 10.8);
                         cairo_stroke(cr);
                         if (isDock) {
-                            cairo_rectangle(cr, cx - 5.2, cy - 4.2, 10.4, 2.8);
+                            cairo_rectangle(cr, cx - 4.4, cy - 3.6, 8.8, 2.4);
                             cairo_fill(cr);
                         } else {
-                            cairo_rectangle(cr, cx - 5.2, cy - 4.0, 3.2, 8.0);
+                            cairo_rectangle(cr, cx - 4.4, cy - 3.4, 2.8, 6.8);
                             cairo_fill(cr);
                         }
                         break;
@@ -199,35 +200,19 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
-    // Studio mode switch button
-    GtkWidget* btnMode =
-            makeHudButton(mainWindow, HudGlyph::ModeToggle, "Toggle Top Pill / Floating Dock mode",
-                          &this->modeIsDock, &this->modeIconArea);
-    g_signal_connect(btnMode, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         auto* self = static_cast<FloatingHud*>(selfPtr);
-                         if (self->onToggleMode) {
-                             self->onToggleMode();
-                         }
-                         self->notifyActivity();
-                     }),
-                     this);
-
     gtk_box_pack_start(GTK_BOX(box), btnPrev, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), this->pageLabel, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(box), this->pageLabel, FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(box), btnNext, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomMenu, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomIn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 4);
-    gtk_box_pack_start(GTK_BOX(box), btnMode, FALSE, FALSE, 0);
 
     this->container = eventBox;
     gtk_widget_set_halign(this->container, GTK_ALIGN_END);
     gtk_widget_set_valign(this->container, GTK_ALIGN_END);
-    gtk_widget_set_margin_end(this->container, 22);
-    gtk_widget_set_margin_bottom(this->container, 22);
+    gtk_widget_set_margin_end(this->container, 24);
+    gtk_widget_set_margin_bottom(this->container, 24);
     gtk_widget_set_opacity(this->container, this->currOpacity);
 
     gtk_overlay_add_overlay(this->overlay, this->container);
@@ -531,8 +516,33 @@ void FloatingHud::zoomChanged() {
     notifyActivity();
 }
 
-void FloatingHud::notifyActivity() {
+void FloatingHud::setSuppressed(bool sup) {
+    if (this->suppressed == sup) {
+        return;
+    }
+    this->suppressed = sup;
     if (!this->container) {
+        return;
+    }
+    if (this->suppressed) {
+        stopAutoHideTimer();
+        stopFade();
+        if (this->zoomPopover) {
+            gtk_popover_popdown(GTK_POPOVER(this->zoomPopover));
+        }
+        this->currOpacity = 0.0;
+        this->fadeTarget = 0.0;
+        gtk_widget_set_opacity(this->container, 0.0);
+        gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
+        gtk_widget_hide(this->container);
+        gtk_widget_queue_draw(GTK_WIDGET(this->overlay));
+    } else {
+        notifyActivity();
+    }
+}
+
+void FloatingHud::notifyActivity() {
+    if (!this->container || this->suppressed) {
         return;
     }
     gtk_overlay_set_overlay_pass_through(this->overlay, this->container, FALSE);
@@ -541,7 +551,7 @@ void FloatingHud::notifyActivity() {
 }
 
 void FloatingHud::notifyPenDown() {
-    if (!this->container || this->popoverOpen) {
+    if (!this->container || this->popoverOpen || this->suppressed) {
         return;
     }
     stopAutoHideTimer();
@@ -575,6 +585,14 @@ void FloatingHud::fadeTo(double targetOpacity, int durationMs) {
     if (!this->container) {
         return;
     }
+    if (this->suppressed && targetOpacity > 0.01) {
+        return;
+    }
+    if (targetOpacity > 0.01 && !gtk_widget_get_visible(this->container)) {
+        this->currOpacity = 0.0;
+        gtk_widget_set_opacity(this->container, 0.0);
+        gtk_widget_show_all(this->container);
+    }
     if (std::abs(this->fadeTarget - targetOpacity) < 0.01 &&
         (this->fadeTickId != 0 || std::abs(this->currOpacity - targetOpacity) < 0.01)) {
         return;
@@ -601,7 +619,11 @@ gboolean FloatingHud::onFadeTick(GtkWidget*, GdkFrameClock*, gpointer userData) 
         self->currOpacity = self->fadeTarget;
         self->fadeTickId = 0;
         if (self->fadeTarget <= 0.01) {
+            // Hide completely on Win32 so zero-opacity CSS box-shadow never leaves a ghost rectangle.
+            gtk_widget_set_opacity(self->container, 0.0);
             gtk_overlay_set_overlay_pass_through(self->overlay, self->container, TRUE);
+            gtk_widget_hide(self->container);
+            gtk_widget_queue_draw(GTK_WIDGET(self->overlay));
         }
         return G_SOURCE_REMOVE;
     }

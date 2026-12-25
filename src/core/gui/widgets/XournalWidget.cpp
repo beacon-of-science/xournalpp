@@ -229,25 +229,49 @@ static void gtk_xournal_realize(GtkWidget* widget) {
 }
 
 static void gtk_xournal_draw_shadow(GtkXournal* xournal, cairo_t* cr, int left, int top, int width, int height,
-                                    bool selected) {
+                                    bool /*selected*/) {
     Settings* settings = xournal->view->getControl()->getSettings();
-    bool showShadow = settings->isShowPageShadow();
-    if (selected) {
-        if (showShadow) {
-            Shadow::drawShadow(cr, left - 2, top - 2, width + 4, height + 4);
+    const bool showShadow = settings->isShowPageShadow();
+    GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(xournal));
+    const bool dark =
+            toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+
+    if (showShadow) {
+        // Soft multi-layer ambient shadow matching prototype (0 12px 28px rgba(24, 38, 63, 0.08))
+        const struct ShadowLayer {
+            double spread;
+            double offsetY;
+            double alpha;
+        } layers[] = {
+                {10.0, 6.0, 0.018},
+                {6.0, 4.0, 0.025},
+                {3.0, 2.0, 0.032},
+                {1.0, 1.0, 0.040},
+        };
+        cairo_save(cr);
+        for (const auto& l: layers) {
+            const double alpha = dark ? l.alpha * 2.8 : l.alpha;
+            cairo_set_source_rgba(cr, 0.094, 0.149, 0.247, alpha);
+            cairo_rectangle(cr, left - l.spread, top + l.offsetY - l.spread * 0.6, width + l.spread * 2.0,
+                            height + l.spread * 1.6);
+            cairo_fill(cr);
         }
-
-        // Draw border
-        Util::cairo_set_source_rgbi(cr, settings->getBorderColor());
-        cairo_set_line_width(cr, 2.0);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_SQUARE);
-        cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
-
-        cairo_rectangle(cr, left - 1, top - 1, width + 2, height + 2);
-        cairo_stroke(cr);
-    } else if (showShadow) {
-        Shadow::drawShadow(cr, left, top, width, height);
+        cairo_restore(cr);
     }
+
+    // Subtle neutral 1px paper edge on every canvas page (blue selection ring stays in sidebar only)
+    cairo_save(cr);
+    if (dark) {
+        cairo_set_source_rgb(cr, 0.180, 0.212, 0.267);  // #2E3644
+    } else {
+        cairo_set_source_rgb(cr, 0.855, 0.878, 0.906);  // #DAE0E7
+    }
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_SQUARE);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
+    cairo_rectangle(cr, left - 0.5, top - 0.5, width + 1.0, height + 1.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
 }
 
 void gtk_xournal_repaint_area(GtkWidget* widget, int x1, int y1, int x2, int y2) {

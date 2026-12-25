@@ -28,11 +28,11 @@ private:
 
 public:
     /* For the style with the page numbers below the preview the widget height has to be extended by this amount */
-    static constexpr int MARGIN_BOTTOM = 20;
+    static constexpr int MARGIN_BOTTOM = 42;
 
 private:
-    /* The font sized used for drawing the page number*/
-    static constexpr double FONT_SIZE = 16.0;
+    /* The font size used for drawing the page number */
+    static constexpr double FONT_SIZE = 18.0;
 
     /* Line width for drawing the circle and the square background*/
     static constexpr double LINE_WIDTH = 1.0;

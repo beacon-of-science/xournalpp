@@ -3,15 +3,20 @@
  * Strict GTK3 CSS syntax: @define-color, rgba(), box-shadow, border-radius, transition.
  */
 
-@define-color studio_accent #2563EB;
-@define-color studio_accent_dark #60A5FA;
-@define-color studio_canvas_light #EEF1F6;
+@define-color studio_accent #295FCF;
+@define-color studio_accent_dark #7AA7FF;
+@define-color studio_accent_soft #E7EFFF;
+@define-color studio_canvas_light #EDF0F4;
 @define-color studio_canvas_dark #16181D;
 @define-color studio_surface_light #FFFFFF;
 @define-color studio_surface_dark #20232C;
-@define-color studio_text_light #1E293B;
+@define-color studio_sidebar_light #F8F9FB;
+@define-color studio_sidebar_dark #181B22;
+@define-color studio_divider_light #DFE4EB;
+@define-color studio_divider_dark #2E3440;
+@define-color studio_text_light #24344A;
 @define-color studio_text_dark #E2E8F0;
-@define-color studio_muted_light #64748B;
+@define-color studio_muted_light #667586;
 @define-color studio_muted_dark #94A3B8;
 
 /* =========================================================
@@ -30,13 +35,23 @@ window#mainWindow.darkMode {
 
 window#mainWindow menubar {
     background-color: rgba(255, 255, 255, 0.96);
-    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
-    padding: 2px 6px;
+    border-bottom: 1px solid @studio_divider_light;
+    padding: 3px 8px;
+}
+
+window#mainWindow menubar > menuitem {
+    font-size: 17.5px;
+    padding: 7px 14px;
+}
+
+menu menuitem {
+    font-size: 17.5px;
+    padding: 8px 16px;
 }
 
 window#mainWindow.darkMode menubar {
     background-color: rgba(28, 31, 39, 0.98);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid @studio_divider_dark;
     color: @studio_text_dark;
 }
 
@@ -49,16 +64,17 @@ menubar, toolbar {
  * ========================================================= */
 
 .modern-header-bar {
-    background-color: rgba(255, 255, 255, 0.96);
-    border-bottom: 1px solid rgba(15, 23, 42, 0.08);
-    padding: 3px 10px;
-    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+    background-color: @studio_surface_light;
+    border-bottom: 1px solid @studio_divider_light;
+    padding: 6px 18px;
+    min-height: 60px;
+    box-shadow: none;
 }
 
 window.darkMode .modern-header-bar {
-    background-color: rgba(32, 35, 44, 0.96);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.30);
+    background-color: @studio_surface_dark;
+    border-bottom: 1px solid @studio_divider_dark;
+    box-shadow: none;
 }
 
 .modern-header-bar toolbar {
@@ -66,69 +82,143 @@ window.darkMode .modern-header-bar {
     background-image: none;
     border: none;
     box-shadow: none;
-    padding: 1px 2px;
+    padding: 0;
+}
+
+.modern-header-bar toolbar button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 6px;
+    margin: 2px 3px;
+    border-radius: 11px;
+}
+
+.modern-header-bar toolbar menubutton.combo-arrow-btn,
+.modern-header-bar toolbar menubutton.combo-arrow-btn button {
+    min-width: 18px;
+    min-height: 44px;
+    padding: 2px 1px;
+    margin: 2px 0;
+}
+
+.header-doc-title {
+    font-size: 19px;
+    font-weight: 700;
+    color: @studio_text_light;
+}
+
+.header-app-suffix {
+    font-size: 17px;
+    font-weight: 500;
+    color: #8190A5;
+}
+
+window.darkMode .header-doc-title {
+    color: @studio_text_dark;
+}
+
+window.darkMode .header-app-suffix {
+    color: #7D899B;
 }
 
 .header-right-controls {
-    padding: 2px 4px;
-    margin-left: 8px;
-    border-radius: 10px;
-    background-color: rgba(15, 23, 42, 0.04);
-}
-
-window.darkMode .header-right-controls {
-    background-color: rgba(255, 255, 255, 0.06);
+    padding: 0;
+    margin-left: 10px;
+    background-color: transparent;
 }
 
 button.modern-header-btn {
-    min-width: 28px;
-    min-height: 28px;
-    padding: 4px;
-    border-radius: 8px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 6px;
+    border-radius: 11px;
     border: 1px solid transparent;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
+    color: @studio_text_light;
     transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 button.modern-header-btn:hover {
-    background-color: rgba(37, 99, 235, 0.10);
-    border-color: rgba(37, 99, 235, 0.18);
+    background-color: @studio_accent_soft;
+    border-color: transparent;
 }
 
 window.darkMode button.modern-header-btn:hover {
-    background-color: rgba(96, 165, 250, 0.18);
-    border-color: rgba(96, 165, 250, 0.25);
+    background-color: rgba(122, 167, 255, 0.16);
+    border-color: transparent;
+}
+
+button.modern-focus-btn {
+    min-height: 42px;
+    padding: 6px 16px;
+    margin-left: 4px;
+    border-radius: 11px;
+    border: 1px solid @studio_divider_light;
+    background-color: #F8FAFC;
+    background-image: none;
+    box-shadow: none;
+    font-size: 17.5px;
+    font-weight: 600;
+    color: @studio_text_light;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+button.modern-focus-btn:hover {
+    background-color: @studio_accent_soft;
+    border-color: @studio_accent;
+    color: @studio_accent;
+}
+
+window.darkMode button.modern-focus-btn {
+    background-color: #262B36;
+    border-color: @studio_divider_dark;
+    color: @studio_text_dark;
+}
+
+window.darkMode button.modern-focus-btn:hover {
+    background-color: rgba(122, 167, 255, 0.16);
+    border-color: @studio_accent_dark;
+    color: @studio_accent_dark;
 }
 
 /* =========================================================
- * GoodNotes 5 / Notability Top Floating Pill Island
+ * Studio Centered Floating Pill Shelf (Non-overlapping)
  * ========================================================= */
 
+.studio-pill-shelf {
+    background-color: @studio_canvas_light;
+    padding: 14px 16px 8px 16px;
+}
+
+window.darkMode .studio-pill-shelf {
+    background-color: @studio_canvas_dark;
+}
+
 .modern-pill-island {
-    background-color: rgba(255, 255, 255, 0.96);
+    background-color: @studio_surface_light;
     border-radius: 20px;
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 5px rgba(15, 23, 42, 0.06);
-    padding: 6px 14px;
-    margin: 2px 2px 8px 2px;
+    border: 1px solid @studio_divider_light;
+    box-shadow: 0 6px 18px rgba(24, 38, 63, 0.08), 0 1px 3px rgba(24, 38, 63, 0.04);
+    padding: 7px 14px;
+    margin: 2px 4px;
 }
 
 .modern-pill-island.pill-size-md {
-    border-radius: 17px;
-    padding: 4px 10px;
+    border-radius: 16px;
+    padding: 5px 10px;
 }
 
 .modern-pill-island.pill-size-sm {
     border-radius: 14px;
-    padding: 3px 7px;
+    padding: 4px 8px;
 }
 
 window.darkMode .modern-pill-island {
-    background-color: rgba(32, 35, 44, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    background-color: @studio_surface_dark;
+    border: 1px solid @studio_divider_dark;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
 }
 
 .modern-pill-island toolbar {
@@ -137,6 +227,39 @@ window.darkMode .modern-pill-island {
     border: none;
     box-shadow: none;
     padding: 0;
+}
+
+separator.pill-focus-sep {
+    background-color: @studio_divider_light;
+    min-width: 1px;
+    min-height: 26px;
+    margin: 0 6px 0 8px;
+}
+
+window.darkMode separator.pill-focus-sep {
+    background-color: @studio_divider_dark;
+}
+
+button.exit-focus-pill-btn {
+    min-height: 42px;
+    padding: 6px 16px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    background-color: @studio_accent_soft;
+    background-image: none;
+    box-shadow: none;
+    font-size: 17px;
+    font-weight: 600;
+    color: @studio_accent;
+}
+
+button.exit-focus-pill-btn:hover {
+    background-color: #DCE7FF;
+}
+
+window.darkMode button.exit-focus-pill-btn {
+    background-color: rgba(122, 167, 255, 0.18);
+    color: @studio_accent_dark;
 }
 
 /* =========================================================
@@ -157,24 +280,24 @@ popover.toolbar button {
 
 toolbar button:hover,
 popover.toolbar button:hover {
-    background-color: rgba(15, 23, 42, 0.06);
+    background-color: rgba(36, 52, 74, 0.06);
 }
 
 window.darkMode toolbar button:hover,
 window.darkMode popover.toolbar button:hover {
-    background-color: rgba(255, 255, 255, 0.09);
+    background-color: rgba(255, 255, 255, 0.08);
 }
 
 toolbar button:checked,
 popover.toolbar button:checked {
-    background-color: rgba(37, 99, 235, 0.12);
-    border-color: rgba(37, 99, 235, 0.24);
+    background-color: @studio_accent_soft;
+    border-color: transparent;
 }
 
 window.darkMode toolbar button:checked,
 window.darkMode popover.toolbar button:checked {
-    background-color: rgba(96, 165, 250, 0.20);
-    border-color: rgba(96, 165, 250, 0.34);
+    background-color: rgba(71, 123, 234, 0.24);
+    border-color: transparent;
 }
 
 /* Primary tool buttons inside animated toolbars let the Cairo sliding pill render behind them */
@@ -184,29 +307,44 @@ toolbar.modern-animated-toolbar button:checked {
     box-shadow: none;
 }
 
+/* Real line-segment thickness buttons keep their crisp soft-blue active pill (#E7EFFF) */
+toolbar.modern-animated-toolbar button.modern-thickness-btn:checked,
+toolbar button.modern-thickness-btn:checked {
+    background-color: @studio_accent_soft;
+    border-color: transparent;
+    border-radius: 9px;
+}
+
+window.darkMode toolbar.modern-animated-toolbar button.modern-thickness-btn:checked,
+window.darkMode toolbar button.modern-thickness-btn:checked {
+    background-color: rgba(71, 123, 234, 0.26);
+    border-color: transparent;
+}
+
 .modern-pill-island toolbar button,
 #floatingToolbox toolbar button {
-    min-width: 38px;
-    min-height: 38px;
-    padding: 6px 7px;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 7px 8px;
     margin: 2px 2px;
-    border-radius: 12px;
+    border-radius: 13px;
 }
 
 .modern-pill-island toolbar menubutton.combo-arrow-btn,
 #floatingToolbox toolbar menubutton.combo-arrow-btn,
 .modern-pill-island toolbar menubutton.combo-arrow-btn button,
 #floatingToolbox toolbar menubutton.combo-arrow-btn button {
-    min-width: 16px;
-    min-height: 38px;
+    min-width: 20px;
+    min-height: 48px;
     padding: 4px 2px;
     margin: 2px 0;
+    border-radius: 9px;
 }
 
 .modern-pill-island.pill-size-md toolbar button {
-    min-width: 32px;
-    min-height: 32px;
-    padding: 4px 5px;
+    min-width: 36px;
+    min-height: 38px;
+    padding: 4px 3px;
     margin: 1px 1px;
     border-radius: 10px;
 }
@@ -214,15 +352,20 @@ toolbar.modern-animated-toolbar button:checked {
 .modern-pill-island.pill-size-md toolbar menubutton.combo-arrow-btn,
 .modern-pill-island.pill-size-md toolbar menubutton.combo-arrow-btn button {
     min-width: 14px;
-    min-height: 32px;
-    padding: 2px 1px;
+    min-height: 38px;
+    padding: 2px 0;
     margin: 1px 0;
 }
 
+.modern-pill-island.pill-size-md toolbar separator {
+    min-height: 22px;
+    margin: 6px 4px;
+}
+
 .modern-pill-island.pill-size-sm toolbar button {
-    min-width: 28px;
-    min-height: 28px;
-    padding: 3px 3px;
+    min-width: 30px;
+    min-height: 34px;
+    padding: 2px 2px;
     margin: 1px 0;
     border-radius: 8px;
 }
@@ -230,12 +373,17 @@ toolbar.modern-animated-toolbar button:checked {
 .modern-pill-island.pill-size-sm toolbar menubutton.combo-arrow-btn,
 .modern-pill-island.pill-size-sm toolbar menubutton.combo-arrow-btn button {
     min-width: 12px;
-    min-height: 28px;
-    padding: 1px 1px;
+    min-height: 34px;
+    padding: 1px 0;
     margin: 1px 0;
 }
 
-/* Animated color swatches */
+.modern-pill-island.pill-size-sm toolbar separator {
+    min-height: 20px;
+    margin: 5px 3px;
+}
+
+/* Color swatches & color wheel ring (clean double-ring selection, no bounce) */
 toolbar button.modern-color-swatch,
 toolbar button.modern-color-swatch:hover,
 toolbar button.modern-color-swatch:checked,
@@ -246,16 +394,16 @@ toolbar button.modern-color-swatch:active {
     box-shadow: none;
     padding: 0;
     margin: 0 2px;
-    min-width: 38px;
-    min-height: 38px;
+    min-width: 44px;
+    min-height: 48px;
 }
 
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:hover,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:checked,
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch:active {
-    min-width: 31px;
-    min-height: 31px;
+    min-width: 34px;
+    min-height: 38px;
     margin: 0 1px;
 }
 
@@ -263,8 +411,8 @@ toolbar button.modern-color-swatch:active {
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:hover,
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:checked,
 .modern-pill-island.pill-size-sm toolbar button.modern-color-swatch:active {
-    min-width: 26px;
-    min-height: 26px;
+    min-width: 30px;
+    min-height: 34px;
     margin: 0;
 }
 
@@ -277,14 +425,14 @@ popover.toolbar button:not(:checked):not(:active):not(:hover) {
 }
 
 toolbar separator {
-    background-color: rgba(15, 23, 42, 0.10);
+    background-color: @studio_divider_light;
     min-width: 1px;
-    min-height: 18px;
-    margin: 4px 5px;
+    min-height: 26px;
+    margin: 8px 8px;
 }
 
 window.darkMode toolbar separator {
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: @studio_divider_dark;
 }
 
 toolitem > box > label + label + button {
@@ -405,25 +553,25 @@ window.darkMode #pdfFloatingToolGrid button:hover {
  * ========================================================= */
 
 .floating-hud {
-    background-color: rgba(255, 255, 255, 0.96);
-    border-radius: 20px;
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 8px 26px rgba(15, 23, 42, 0.13), 0 2px 5px rgba(15, 23, 42, 0.06);
+    background-color: @studio_surface_light;
+    border-radius: 16px;
+    border: 1px solid @studio_divider_light;
+    box-shadow: 0 6px 18px rgba(24, 38, 63, 0.08), 0 1px 3px rgba(24, 38, 63, 0.04);
     padding: 7px 14px;
 }
 
 window.darkMode .floating-hud {
-    background-color: rgba(32, 35, 44, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    background-color: @studio_surface_dark;
+    border: 1px solid @studio_divider_dark;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
 }
 
 .hud-page-label {
-    font-size: 15px;
+    font-size: 18px;
     font-weight: 700;
     color: @studio_text_light;
     padding: 0 8px;
-    min-width: 64px;
+    min-width: 68px;
 }
 
 window.darkMode .hud-page-label {
@@ -432,23 +580,23 @@ window.darkMode .hud-page-label {
 
 button.hud-btn,
 button.hud-zoom-btn {
-    min-width: 36px;
-    min-height: 36px;
-    padding: 5px 7px;
+    min-width: 42px;
+    min-height: 42px;
+    padding: 4px 6px;
     border-radius: 11px;
     border: none;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    font-size: 15px;
+    font-size: 18px;
     font-weight: 700;
     color: @studio_text_light;
     transition: background-color 140ms ease;
 }
 
 button.hud-zoom-btn {
-    min-width: 64px;
-    padding: 5px 10px;
+    min-width: 76px;
+    padding: 4px 10px;
 }
 
 window.darkMode button.hud-btn,
@@ -458,31 +606,31 @@ window.darkMode button.hud-zoom-btn {
 
 button.hud-btn:hover,
 button.hud-zoom-btn:hover {
-    background-color: rgba(37, 99, 235, 0.12);
+    background-color: @studio_accent_soft;
 }
 
 window.darkMode button.hud-btn:hover,
 window.darkMode button.hud-zoom-btn:hover {
-    background-color: rgba(96, 165, 250, 0.20);
+    background-color: rgba(122, 167, 255, 0.16);
 }
 
 separator.hud-sep {
-    background-color: rgba(15, 23, 42, 0.10);
+    background-color: @studio_divider_light;
     min-width: 1px;
 }
 
 window.darkMode separator.hud-sep {
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: @studio_divider_dark;
 }
 
 /* Interactive Floating HUD Zoom Popover */
 popover.hud-zoom-popover {
-    padding: 16px 18px;
-    min-width: 310px;
+    padding: 18px 20px;
+    min-width: 390px;
 }
 
 .hud-popover-title {
-    font-size: 13px;
+    font-size: 16px;
     font-weight: 700;
     color: @studio_muted_light;
     margin-bottom: 6px;
@@ -498,8 +646,9 @@ button.hud-popover-chip {
     background-color: rgba(15, 23, 42, 0.04);
     background-image: none;
     box-shadow: none;
-    padding: 8px 14px;
-    font-size: 14px;
+    min-height: 42px;
+    padding: 8px 16px;
+    font-size: 17px;
     font-weight: 600;
     color: @studio_text_light;
     transition: background-color 140ms ease, border-color 140ms ease;
@@ -531,85 +680,117 @@ window.darkMode button.hud-popover-chip.active-mode {
 }
 
 /* =========================================================
- * Sidebar Drawer & Segmented Pill Tab Switcher
+ * Sidebar Drawer & Page Header ("页面 · 共 N 页")
  * ========================================================= */
 
 #sidebar {
-    background-color: rgba(248, 250, 252, 0.98);
-    border-right: 1px solid rgba(15, 23, 42, 0.08);
+    background-color: @studio_sidebar_light;
+    border-right: 1px solid @studio_divider_light;
 }
 
 window.darkMode #sidebar {
-    background-color: rgba(24, 27, 34, 0.98);
-    border-right: 1px solid rgba(255, 255, 255, 0.07);
+    background-color: @studio_sidebar_dark;
+    border-right: 1px solid @studio_divider_dark;
 }
 
-#sidebar .inline-toolbar {
+#sidebar .inline-toolbar,
+.sidebar-header-bar {
     background-color: transparent;
     background-image: none;
     border: none;
-    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
-    padding: 6px 8px;
+    border-bottom: 1px solid @studio_divider_light;
+    min-height: 52px;
+    padding: 10px 18px;
 }
 
-window.darkMode #sidebar .inline-toolbar {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+window.darkMode #sidebar .inline-toolbar,
+window.darkMode .sidebar-header-bar {
+    border-bottom: 1px solid @studio_divider_dark;
 }
 
-#bxSidebarTopActions {
-    background-color: rgba(15, 23, 42, 0.05);
-    border-radius: 10px;
-    padding: 2px;
+.sidebar-header-title {
+    font-size: 19px;
+    font-weight: 700;
+    color: @studio_text_light;
 }
 
-window.darkMode #bxSidebarTopActions {
-    background-color: rgba(255, 255, 255, 0.07);
+.sidebar-header-count {
+    font-size: 16.5px;
+    font-weight: 500;
+    color: @studio_muted_light;
 }
 
-#bxSidebarTopActions button {
-    border-radius: 8px;
+window.darkMode .sidebar-header-title {
+    color: @studio_text_dark;
+}
+
+window.darkMode .sidebar-header-count {
+    color: @studio_muted_dark;
+}
+
+#sidebar scrolledwindow,
+#sidebar viewport,
+#sidebar fixed {
+    background-color: transparent;
+}
+
+#sidebar button {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.sidebar-footer-bar,
+#PreviewPagesToolbar,
+#PreviewLayersToolbar {
+    padding: 8px 14px;
+    border-top: 1px solid @studio_divider_light;
+    background-color: @studio_sidebar_light;
+}
+
+window.darkMode .sidebar-footer-bar,
+window.darkMode #PreviewPagesToolbar,
+window.darkMode #PreviewLayersToolbar {
+    border-top: 1px solid @studio_divider_dark;
+    background-color: @studio_sidebar_dark;
+}
+
+#sidebar .sidebar-footer-bar button,
+#PreviewPagesToolbar button,
+#PreviewLayersToolbar button {
+    min-width: 48px;
+    min-height: 44px;
+    margin: 0 2px;
+    padding: 6px;
+    border-radius: 11px;
     border: none;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    padding: 4px 8px;
-    transition: background-color 140ms ease, box-shadow 140ms ease;
+    color: @studio_text_light;
+    transition: background-color 140ms ease;
 }
 
-#bxSidebarTopActions button:checked {
-    background-color: #FFFFFF;
-    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+#sidebar .sidebar-footer-bar button:hover,
+#PreviewPagesToolbar button:hover,
+#PreviewLayersToolbar button:hover {
+    background-color: @studio_accent_soft;
 }
 
-window.darkMode #bxSidebarTopActions button:checked {
-    background-color: rgba(52, 58, 72, 1.0);
-    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.36);
-}
-
-#buttonCloseSidebar {
-    border-radius: 8px;
-    padding: 3px;
-    border: none;
-    background-color: transparent;
-    background-image: none;
-    box-shadow: none;
-}
-
-#buttonCloseSidebar:hover {
-    background-color: rgba(15, 23, 42, 0.08);
-}
-
-window.darkMode #buttonCloseSidebar:hover {
-    background-color: rgba(255, 255, 255, 0.12);
+window.darkMode #sidebar .sidebar-footer-bar button:hover,
+window.darkMode #PreviewPagesToolbar button:hover,
+window.darkMode #PreviewLayersToolbar button:hover {
+    background-color: rgba(122, 167, 255, 0.16);
 }
 
 #panelMainContents > separator {
-    background-color: rgba(15, 23, 42, 0.08);
+    background-color: @studio_divider_light;
     min-width: 1px;
 }
 
 window.darkMode #panelMainContents > separator {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: @studio_divider_dark;
 }
 
 /* =========================================================
@@ -630,27 +811,53 @@ window.darkMode popover {
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
 }
 
+popover label,
+popover radiobutton,
+popover checkbutton,
+popover.toolbar button {
+    font-size: 17.5px;
+    min-height: 38px;
+    padding: 6px 12px;
+    border-radius: 9px;
+}
+
 #searchBar {
     background-color: rgba(255, 255, 255, 0.96);
-    border-top: 1px solid rgba(15, 23, 42, 0.08);
+    border-top: 1px solid @studio_divider_light;
 }
 
 window.darkMode #searchBar {
     background-color: rgba(32, 35, 44, 0.96);
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 1px solid @studio_divider_dark;
 }
 
 #searchToolbar {
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    padding: 4px 10px;
+    padding: 6px 12px;
 }
 
 #searchTextField {
+    min-height: 40px;
+    min-width: 300px;
+    font-size: 18px;
+    border-radius: 10px;
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    padding: 4px 12px;
+}
+
+#btSearchBack,
+#btSearchForward,
+#buttonCloseSearch {
+    min-width: 40px;
+    min-height: 40px;
     border-radius: 9px;
-    border: 1px solid rgba(15, 23, 42, 0.12);
-    padding: 3px 8px;
+}
+
+#lbSearchState {
+    font-size: 17px;
+    padding-left: 12px;
 }
 
 window.darkMode #searchTextField {

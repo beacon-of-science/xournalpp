@@ -10,7 +10,7 @@
 #include "util/gtk4_helper.h"
 
 namespace {
-constexpr double SWATCH_SIZE = 26.0;
+constexpr double SWATCH_SIZE = 34.0;
 constexpr double SWATCH_STIFFNESS = 20.0;
 
 struct SwatchAnimState {
@@ -65,55 +65,60 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     const int h = gtk_widget_get_allocated_height(widget);
 
     const double cx = w * 0.5;
-    const double lift = -2.5 * std::max(st->activeProgress, st->hoverProgress * 0.65);
-    const double cy = h * 0.5 + lift;
+    const double cy = h * 0.5;
 
     const double r = st->color.red / 255.0;
     const double g = st->color.green / 255.0;
     const double b = st->color.blue / 255.0;
 
     const double minDim = static_cast<double>(std::min(w, h));
-    const double baseRadius = std::clamp(minDim * 0.275, 6.8, 10.8);
-    const double dotRadius = baseRadius + 0.7 * st->hoverProgress - 0.35 * st->activeProgress;
+    const double dotRadius = std::clamp(minDim * 0.35, 8.5, 12.5);
 
-    // Expanding double-layer active ring (GoodNotes 5 / Notability style)
+    GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+    const bool dark =
+            toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+
+    // Restrained double-ring selection matching Studio.html: white gap + outer ink-colored ring
     if (st->activeProgress > 0.02) {
-        const double ringRadius = dotRadius + std::clamp(minDim * 0.095, 2.4, 3.6) + 1.3 * st->activeProgress;
-        cairo_arc(cr, cx, cy, ringRadius, 0.0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, r, g, b, 0.22 * st->activeProgress);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, r, g, b, 0.92 * st->activeProgress);
-        cairo_set_line_width(cr, 2.2 * st->activeProgress);
+        cairo_arc(cr, cx, cy, dotRadius + 3.8, 0.0, 2.0 * M_PI);
+        if (dark) {
+            cairo_set_source_rgba(cr, 0.125, 0.137, 0.173, st->activeProgress);  // #20232C
+        } else {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->activeProgress);
+        }
+        cairo_set_line_width(cr, 2.4);
+        cairo_stroke(cr);
+
+        cairo_arc(cr, cx, cy, dotRadius + 3.8, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, r, g, b, st->activeProgress);
+        cairo_set_line_width(cr, 2.4);
+        cairo_stroke(cr);
+    } else if (st->hoverProgress > 0.02) {
+        cairo_arc(cr, cx, cy, dotRadius + 3.2, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, r, g, b, 0.22 * st->hoverProgress);
+        cairo_set_line_width(cr, 1.8);
         cairo_stroke(cr);
     }
 
-    // Subtle soft shadow under active/hovered dot
-    const double liftShadow = std::max(st->activeProgress, st->hoverProgress * 0.6);
-    if (liftShadow > 0.05) {
-        cairo_arc(cr, cx, cy + 1.6, dotRadius, 0.0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14 * liftShadow);
-        cairo_fill(cr);
-    }
-
-    // Main solid color dot
+    // Main solid ink swatch dot
     cairo_arc(cr, cx, cy, dotRadius, 0.0, 2.0 * M_PI);
     cairo_set_source_rgb(cr, r, g, b);
     cairo_fill_preserve(cr);
 
-    // Light swatch subtle rim so white/yellow never disappears into light backgrounds
+    // Subtle crisp edge on every swatch so light/white inks remain cleanly defined
     const double lum = st->color.getRelativeLuminance();
     if (lum > 0.72) {
-        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.20);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
+        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.22);
     } else {
-        cairo_new_path(cr);
+        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.10);
     }
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
 
     // Recolor secondary indicator dot if active
     if (st->secondaryColor) {
         const auto& sc = *st->secondaryColor;
-        cairo_arc(cr, cx + dotRadius * 0.58, cy + dotRadius * 0.58, 3.2, 0.0, 2.0 * M_PI);
+        cairo_arc(cr, cx + dotRadius * 0.58, cy + dotRadius * 0.58, 3.0, 0.0, 2.0 * M_PI);
         cairo_set_source_rgb(cr, sc.red / 255.0, sc.green / 255.0, sc.blue / 255.0);
         cairo_fill_preserve(cr);
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85);

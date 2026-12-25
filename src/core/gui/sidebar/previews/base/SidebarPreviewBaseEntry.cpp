@@ -97,24 +97,16 @@ void SidebarPreviewBaseEntry::drawLoadingPage() {
 void SidebarPreviewBaseEntry::paint(cairo_t* cr) {
     double height = page->getHeight() * sidebar->getZoom();
     double width = page->getWidth() * sidebar->getZoom();
+    const double left = Shadow::getShadowTopLeftSize() + 2.0;
+    const double top = Shadow::getShadowTopLeftSize() + 2.0;
 
-    if (this->selected) {
-        Shadow::drawShadow(cr, Shadow::getShadowTopLeftSize(), Shadow::getShadowTopLeftSize(),
-                           round_cast<int>(width) + 4, round_cast<int>(height) + 4);
-        // Draw border
-        Util::cairo_set_source_rgbi(cr, sidebar->getControl()->getSettings()->getBorderColor());
-        cairo_set_line_width(cr, 2);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
-        cairo_set_line_join(cr, CAIRO_LINE_JOIN_BEVEL);
+    GtkWidget* toplevel = gtk_widget_get_toplevel(this->button.get());
+    const bool dark =
+            toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
 
-        cairo_rectangle(cr, Shadow::getShadowTopLeftSize() + 0.5, Shadow::getShadowTopLeftSize() + 0.5, width + 3,
-                        height + 3);
-
-        cairo_stroke(cr);
-    } else {
-        Shadow::drawShadow(cr, Shadow::getShadowTopLeftSize() + 2, Shadow::getShadowTopLeftSize() + 2,
-                           round_cast<int>(width), round_cast<int>(height));
-    }
+    // Soft ambient shadow under every thumbnail
+    Shadow::drawShadow(cr, static_cast<int>(left), static_cast<int>(top), round_cast<int>(width),
+                       round_cast<int>(height));
 
     this->drawingMutex.lock();
 
@@ -135,10 +127,32 @@ void SidebarPreviewBaseEntry::paint(cairo_t* cr) {
     if (recolor) {
         // encapsulate in save/restore to limit the scope of the clip operation
         xoj::util::CairoSaveGuard const saveGuard(cr);
-        cairo_rectangle(cr, Shadow::getShadowTopLeftSize() + 2, Shadow::getShadowTopLeftSize() + 2, width, height);
+        cairo_rectangle(cr, left, top, width, height);
         // constrain the area which is painted on
         cairo_clip(cr);
         recolor->recolorCurrentCairoRegion(cr);
+    }
+
+    // Crisp neutral paper edge for unselected thumbnails; offset 2px blue ring (#477BEA) for active page
+    {
+        xoj::util::CairoSaveGuard const borderGuard(cr);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
+        if (this->selected) {
+            cairo_set_source_rgb(cr, 0.278, 0.482, 0.918);  // #477BEA
+            cairo_set_line_width(cr, 2.0);
+            cairo_rectangle(cr, left - 2.0, top - 2.0, width + 4.0, height + 4.0);
+            cairo_stroke(cr);
+        } else {
+            if (dark) {
+                cairo_set_source_rgb(cr, 0.200, 0.231, 0.282);  // #333B48
+            } else {
+                cairo_set_source_rgb(cr, 0.855, 0.878, 0.910);  // #DAE0E8
+            }
+            cairo_set_line_width(cr, 1.0);
+            cairo_rectangle(cr, left - 0.5, top - 0.5, width + 1.0, height + 1.0);
+            cairo_stroke(cr);
+        }
     }
 
     if (doRepaint) {

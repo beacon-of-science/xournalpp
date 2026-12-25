@@ -101,6 +101,10 @@ public:
     void toggleStudioMode();
     void toggleDarkTheme();
     void toggleMenubarVisibility();
+    void setFocusMode(bool enabled);
+    void toggleFocusMode();
+    bool isFocusMode() const { return focusMode; }
+    void updateHeaderTitle(const std::string& docTitle, bool modified);
     void syncImeForFocus(std::optional<bool> textEditorOverride = std::nullopt);
     bool isStudioDockMode() const { return studioDockMode; }
     bool isTopPillVisible() const;
@@ -144,6 +148,7 @@ private:
 
     void initXournalWidget();
     void initModernHeaderControls(GtkOverlay* overlay);
+    void updateTopPillVisibility();
     void scheduleTopPillScaleTierForWidth(int vpWidth);
     void applyTopPillScaleTier(PillScaleTier tier);
     void stopSidebarAnimation();
@@ -174,8 +179,6 @@ private:
     static void dragDataRecived(GtkWidget* widget, GdkDragContext* dragContext, gint x, gint y, GtkSelectionData* data,
                                 guint info, guint time, MainWindow* win);
 
-    static bool getTopPillOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc,
-                                          MainWindow* win);
     static gboolean onSidebarAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
 
     /**
@@ -197,14 +200,23 @@ private:
     std::unique_ptr<FloatingHud> floatingHud;
     std::vector<std::unique_ptr<ModernToolbarAnimator>> toolbarAnimators;
 
+    GtkWidget* headerBarOverlay = nullptr;
+    GtkWidget* lbHeaderDocTitle = nullptr;
+    GtkWidget* lbSidebarPageCount = nullptr;
+    GtkWidget* topPillShelf = nullptr;
     GtkWidget* topPillRevealer = nullptr;
     GtkWidget* topPillContainer = nullptr;
+    GtkWidget* pillExitFocusBox = nullptr;
     PillScaleTier pillScaleTier = PillScaleTier::Large;
     guint pillResizeIdleId = 0;
     GtkWidget* modeToggleIconArea = nullptr;
     GtkWidget* themeToggleIconArea = nullptr;
     GtkWidget* menuToggleIconArea = nullptr;
+    GtkWidget* focusToggleIconArea = nullptr;
     bool studioDockMode = false;
+    bool focusMode = false;
+    bool preFocusSidebarVisible = true;
+    bool preFocusMenubarVisible = false;
 
     // Sidebar slide drawer animation state
     bool sidebarAnimating = false;

@@ -83,7 +83,7 @@ using std::string;
 
 
 namespace {
-enum class HeaderGlyph { ModeSwitch, ThemeToggle, MenuToggle };
+enum class HeaderGlyph { ModeSwitch, ThemeToggle, MenuToggle, FocusMode };
 
 struct HeaderGlyphData {
     MainWindow* win;
@@ -92,7 +92,7 @@ struct HeaderGlyphData {
 
 GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, 18, 18);
+    gtk_widget_set_size_request(area, 24, 24);
     auto* data = new HeaderGlyphData{win, glyph};
     g_signal_connect_data(
             area, "draw",
@@ -105,55 +105,73 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
 
                 const bool dark = d->win && d->win->isDarkTheme();
                 if (dark) {
-                    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.90);
+                    cairo_set_source_rgba(cr, 0.89, 0.91, 0.95, 0.92);
                 } else {
-                    cairo_set_source_rgba(cr, 0.17, 0.22, 0.30, 0.88);
+                    // Prototype primary icon color: #24344A
+                    cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.92);
                 }
-                cairo_set_line_width(cr, 1.55);
+                cairo_set_line_width(cr, 1.95);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
                 switch (d->glyph) {
                     case HeaderGlyph::ModeSwitch: {
-                        // Clean layout frame showing active mode (top pill vs left floating dock)
-                        cairo_rectangle(cr, cx - 6.0, cy - 5.0, 12.0, 10.0);
+                        // Clean layout frame (15x12) showing active mode (top pill vs left floating dock)
+                        cairo_rectangle(cr, cx - 7.5, cy - 6.0, 15.0, 12.0);
                         cairo_stroke(cr);
                         if (d->win && d->win->isStudioDockMode()) {
-                            cairo_rectangle(cr, cx - 4.4, cy - 3.2, 2.8, 6.4);
+                            cairo_rectangle(cr, cx - 5.4, cy - 3.8, 3.3, 7.6);
                             cairo_fill(cr);
                         } else {
-                            cairo_rectangle(cr, cx - 4.2, cy - 3.4, 8.4, 2.2);
+                            cairo_rectangle(cr, cx - 5.2, cy - 4.0, 10.4, 2.7);
                             cairo_fill(cr);
                         }
                         break;
                     }
                     case HeaderGlyph::ThemeToggle: {
                         if (dark) {
-                            // Sun icon (click to switch to light)
-                            cairo_arc(cr, cx, cy, 3.0, 0.0, 2.0 * M_PI);
+                            cairo_arc(cr, cx, cy, 3.5, 0.0, 2.0 * M_PI);
                             cairo_stroke(cr);
                             for (int i = 0; i < 8; i++) {
                                 double a = i * (M_PI * 0.25);
-                                cairo_move_to(cr, cx + std::cos(a) * 5.0, cy + std::sin(a) * 5.0);
-                                cairo_line_to(cr, cx + std::cos(a) * 6.5, cy + std::sin(a) * 6.5);
+                                cairo_move_to(cr, cx + std::cos(a) * 6.0, cy + std::sin(a) * 6.0);
+                                cairo_line_to(cr, cx + std::cos(a) * 8.0, cy + std::sin(a) * 8.0);
                             }
                             cairo_stroke(cr);
                         } else {
-                            // Crescent moon icon (click to switch to dark)
-                            cairo_arc(cr, cx + 0.5, cy, 5.2, 0.45 * M_PI, 1.65 * M_PI);
-                            cairo_arc_negative(cr, cx + 3.0, cy - 1.5, 4.4, 1.45 * M_PI, 0.65 * M_PI);
+                            cairo_arc(cr, cx + 0.5, cy, 6.2, 0.45 * M_PI, 1.65 * M_PI);
+                            cairo_arc_negative(cr, cx + 3.5, cy - 1.8, 5.3, 1.45 * M_PI, 0.65 * M_PI);
                             cairo_close_path(cr);
                             cairo_fill(cr);
                         }
                         break;
                     }
                     case HeaderGlyph::MenuToggle: {
-                        cairo_move_to(cr, cx - 5.5, cy - 4.0);
-                        cairo_line_to(cr, cx + 5.5, cy - 4.0);
-                        cairo_move_to(cr, cx - 5.5, cy);
-                        cairo_line_to(cr, cx + 5.5, cy);
-                        cairo_move_to(cr, cx - 5.5, cy + 4.0);
-                        cairo_line_to(cr, cx + 5.5, cy + 4.0);
+                        cairo_move_to(cr, cx - 7.0, cy - 5.0);
+                        cairo_line_to(cr, cx + 7.0, cy - 5.0);
+                        cairo_move_to(cr, cx - 7.0, cy);
+                        cairo_line_to(cr, cx + 7.0, cy);
+                        cairo_move_to(cr, cx - 7.0, cy + 5.0);
+                        cairo_line_to(cr, cx + 7.0, cy + 5.0);
+                        cairo_stroke(cr);
+                        break;
+                    }
+                    case HeaderGlyph::FocusMode: {
+                        // Four crisp corner brackets (outer radius 7.2)
+                        const double o = 7.2;
+                        const double l = 3.5;
+                        cairo_move_to(cr, cx - o, cy - o + l);
+                        cairo_line_to(cr, cx - o, cy - o);
+                        cairo_line_to(cr, cx - o + l, cy - o);
+                        cairo_move_to(cr, cx + o - l, cy - o);
+                        cairo_line_to(cr, cx + o, cy - o);
+                        cairo_line_to(cr, cx + o, cy - o + l);
+                        cairo_move_to(cr, cx + o, cy + o - l);
+                        cairo_line_to(cr, cx + o, cy + o);
+                        cairo_line_to(cr, cx + o - l, cy + o);
+                        cairo_move_to(cr, cx - o + l, cy + o);
+                        cairo_line_to(cr, cx - o, cy + o);
+                        cairo_line_to(cr, cx - o, cy + o - l);
                         cairo_stroke(cr);
                         break;
                     }
@@ -211,16 +229,22 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         }
     });
 
+    this->headerBarOverlay = get("modernHeaderBar");
+    this->lbHeaderDocTitle = get("lbHeaderDocTitle");
+    this->lbSidebarPageCount = get("lbSidebarPageCount");
+    this->topPillShelf = get("topPillShelf");
     this->topPillRevealer = get("topPillRevealer");
     this->topPillContainer = get("topPillContainer");
+    this->pillExitFocusBox = get("pillExitFocusBox");
     if (this->topPillContainer) {
         gtk_style_context_add_class(gtk_widget_get_style_context(this->topPillContainer), "pill-size-lg");
     }
-    if (this->topPillRevealer) {
-        gtk_overlay_add_overlay(overlay, this->topPillRevealer);
-        gtk_overlay_set_overlay_pass_through(overlay, this->topPillRevealer, false);
-        g_signal_connect(overlay, "get-child-position",
-                         xoj::util::wrap_for_g_callback_v<getTopPillOverlayPosition>, this);
+    if (GtkWidget* btnExitFocus = get("btnExitFocusPill")) {
+        g_signal_connect(btnExitFocus, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->setFocusMode(false);
+                         }),
+                         this);
     }
 
     initModernHeaderControls(overlay);
@@ -280,12 +304,35 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
             }),
             this);
 
-    // "watch over" all key events
-    auto keyPropagate = +[](GtkWidget* w, GdkEvent* e, gpointer) {
-        return gtk_window_propagate_key_event(GTK_WINDOW(w), (GdkEventKey*)(e));
+    // "watch over" all key events (plus Escape to leave Focus Mode & Ctrl+Shift+F to toggle it)
+    auto keyPropagate = +[](GtkWidget* w, GdkEvent* e, gpointer selfPtr) -> gboolean {
+        auto* win = static_cast<MainWindow*>(selfPtr);
+        if (e && e->type == GDK_KEY_PRESS && win) {
+            auto* key = reinterpret_cast<GdkEventKey*>(e);
+            const GdkModifierType mods = static_cast<GdkModifierType>(key->state & gtk_accelerator_get_default_mod_mask());
+            const bool editableActive =
+                    (gtk_window_get_focus(GTK_WINDOW(w)) &&
+                     (GTK_IS_EDITABLE(gtk_window_get_focus(GTK_WINDOW(w))) ||
+                      GTK_IS_TEXT_VIEW(gtk_window_get_focus(GTK_WINDOW(w))))) ||
+                    (win->xournal && win->xournal->getTextEditor() != nullptr);
+            if (!editableActive && win->focusMode && key->keyval == GDK_KEY_Escape && mods == 0) {
+                win->setFocusMode(false);
+                return TRUE;
+            }
+            if ((mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) &&
+                (key->keyval == GDK_KEY_F || key->keyval == GDK_KEY_f)) {
+                win->toggleFocusMode();
+                return TRUE;
+            }
+        }
+        return gtk_window_propagate_key_event(GTK_WINDOW(w), reinterpret_cast<GdkEventKey*>(e));
     };
-    g_signal_connect(this->window, "key-press-event", G_CALLBACK(keyPropagate), nullptr);
-    g_signal_connect(this->window, "key-release-event", G_CALLBACK(keyPropagate), nullptr);
+    g_signal_connect(this->window, "key-press-event", G_CALLBACK(keyPropagate), this);
+    g_signal_connect(this->window, "key-release-event",
+                     G_CALLBACK(+[](GtkWidget* w, GdkEvent* e, gpointer) -> gboolean {
+                         return gtk_window_propagate_key_event(GTK_WINDOW(w), reinterpret_cast<GdkEventKey*>(e));
+                     }),
+                     nullptr);
 
     g_signal_connect_after(this->window, "realize",
                            G_CALLBACK(+[](GtkWidget*, gpointer self) {
@@ -511,6 +558,9 @@ void MainWindow::updateColorscheme() {
     if (this->menuToggleIconArea) {
         gtk_widget_queue_draw(this->menuToggleIconArea);
     }
+    if (this->focusToggleIconArea) {
+        gtk_widget_queue_draw(this->focusToggleIconArea);
+    }
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
@@ -518,6 +568,13 @@ void MainWindow::updateColorscheme() {
 
 void MainWindow::initXournalWidget() {
     winXournal = gtk_scrolled_window_new();
+    g_signal_connect(winXournal, "size-allocate",
+                     G_CALLBACK(+[](GtkWidget*, GtkAllocation* alloc, gpointer selfPtr) {
+                         if (alloc && alloc->width > 0) {
+                             static_cast<MainWindow*>(selfPtr)->scheduleTopPillScaleTierForWidth(alloc->width);
+                         }
+                     }),
+                     this);
 
     setGtkTouchscreenScrollingForDeviceMapping();
 
@@ -893,6 +950,18 @@ void MainWindow::updatePanedPosition(int contentWidth) {
     }
 }
 
+void MainWindow::updateTopPillVisibility() {
+    const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
+                          gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
+    if (this->topPillRevealer) {
+        gtk_widget_set_visible(this->topPillRevealer, showPill);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
+    }
+    if (this->topPillShelf) {
+        gtk_widget_set_visible(this->topPillShelf, showPill);
+    }
+}
+
 void MainWindow::setToolbarVisible(bool visible) {
     Settings* settings = control->getSettings();
 
@@ -903,13 +972,7 @@ void MainWindow::setToolbarVisible(bool visible) {
             gtk_widget_set_visible(w.get(), visible);
         }
     }
-    if (this->topPillRevealer) {
-        const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
-                              gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
-        gtk_widget_set_visible(this->topPillRevealer, true);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
-        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
-    }
+    updateTopPillVisibility();
     if (this->xournal) {
         this->xournal->layoutPages();
     }
@@ -930,9 +993,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         };
 
         this->modeToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::ModeSwitch);
-        GtkWidget* btnMode = makeHeaderBtn(
-                "btnToggleStudioMode", "Switch layout: Top Floating Pill (GoodNotes) / Side Dock (Drawboard)",
-                this->modeToggleIconArea);
+        GtkWidget* btnMode = makeHeaderBtn("btnToggleStudioMode", "切换工具栏布局（顶部悬浮栏 / 侧边停靠栏）",
+                                           this->modeToggleIconArea);
         g_signal_connect(btnMode, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              static_cast<MainWindow*>(selfPtr)->toggleStudioMode();
@@ -940,7 +1002,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          this);
 
         this->themeToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::ThemeToggle);
-        GtkWidget* btnTheme = makeHeaderBtn("btnToggleDarkTheme", "Toggle Light / Dark theme", this->themeToggleIconArea);
+        GtkWidget* btnTheme =
+                makeHeaderBtn("btnToggleDarkTheme", "切换浅色 / 深色主题", this->themeToggleIconArea);
         g_signal_connect(btnTheme, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              static_cast<MainWindow*>(selfPtr)->toggleDarkTheme();
@@ -948,21 +1011,90 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          this);
 
         this->menuToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::MenuToggle);
-        GtkWidget* btnMenu = makeHeaderBtn("btnToggleMenubar", "Show / hide classic menu bar", this->menuToggleIconArea);
+        GtkWidget* btnMenu = makeHeaderBtn("btnToggleMenubar", "展开 / 折叠传统菜单栏", this->menuToggleIconArea);
         g_signal_connect(btnMenu, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              static_cast<MainWindow*>(selfPtr)->toggleMenubarVisibility();
                          }),
                          this);
 
+        // Focus mode button with crisp corner-bracket icon + label matching prototype
+        GtkWidget* btnFocus = gtk_button_new();
+        gtk_widget_set_name(btnFocus, "btnFocusMode");
+        gtk_button_set_relief(GTK_BUTTON(btnFocus), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btnFocus, FALSE);
+        gtk_widget_set_tooltip_text(btnFocus, "沉浸式专注书写 (Ctrl+Shift+F)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(btnFocus), "modern-focus-btn");
+        GtkWidget* focusRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+        this->focusToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::FocusMode);
+        GtkWidget* focusLbl = gtk_label_new("专注");
+        gtk_box_pack_start(GTK_BOX(focusRow), this->focusToggleIconArea, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(focusRow), focusLbl, FALSE, FALSE, 0);
+        gtk_container_add(GTK_CONTAINER(btnFocus), focusRow);
+        g_signal_connect(btnFocus, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->toggleFocusMode();
+                         }),
+                         this);
+
         gtk_box_pack_start(GTK_BOX(controls), btnMode, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnTheme, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnMenu, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), btnFocus, FALSE, FALSE, 2);
         gtk_widget_show_all(controls);
     }
 
     this->floatingHud = std::make_unique<FloatingHud>(this, overlay, this->control, [this]() { toggleStudioMode(); });
 }
+
+void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified) {
+    if (!this->lbHeaderDocTitle) {
+        return;
+    }
+    const std::string shown = (modified ? "• " : "") + docTitle;
+    gtk_label_set_text(GTK_LABEL(this->lbHeaderDocTitle), shown.c_str());
+}
+
+void MainWindow::setFocusMode(bool enabled) {
+    if (this->focusMode == enabled) {
+        return;
+    }
+    this->focusMode = enabled;
+    Settings* settings = control->getSettings();
+
+    if (enabled) {
+        this->preFocusSidebarVisible = this->sidebarVisible;
+        this->preFocusMenubarVisible = settings->isMenubarVisible();
+        if (this->headerBarOverlay) {
+            gtk_widget_hide(this->headerBarOverlay);
+        }
+        control->setShowMenubar(false);
+        setSidebarVisible(false);
+        if (this->floatingHud) {
+            this->floatingHud->setSuppressed(true);
+        }
+        if (this->pillExitFocusBox) {
+            gtk_widget_show_all(this->pillExitFocusBox);
+        }
+    } else {
+        if (this->pillExitFocusBox) {
+            gtk_widget_hide(this->pillExitFocusBox);
+        }
+        if (this->headerBarOverlay) {
+            gtk_widget_show(this->headerBarOverlay);
+        }
+        control->setShowMenubar(this->preFocusMenubarVisible);
+        setSidebarVisible(this->preFocusSidebarVisible);
+        if (this->floatingHud) {
+            this->floatingHud->setSuppressed(false);
+        }
+    }
+    if (this->xournal) {
+        this->xournal->layoutPages();
+    }
+}
+
+void MainWindow::toggleFocusMode() { setFocusMode(!this->focusMode); }
 
 void MainWindow::toggleStudioMode() {
     this->studioDockMode = !this->studioDockMode;
@@ -981,13 +1113,7 @@ void MainWindow::toggleStudioMode() {
         }
     }
 
-    if (this->topPillRevealer) {
-        const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
-                              gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
-        gtk_widget_set_visible(this->topPillRevealer, true);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
-        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
-    }
+    updateTopPillVisibility();
 
     if (this->floatingToolbox) {
         this->floatingToolbox->setPinnedDockMode(this->studioDockMode);
@@ -1048,41 +1174,31 @@ bool MainWindow::isTopPillVisible() const {
 }
 
 int MainWindow::getTopPillClearance() const {
-    if (!isTopPillVisible()) {
-        return 0;
-    }
-    switch (this->pillScaleTier) {
-        case PillScaleTier::Large:
-            return 90;
-        case PillScaleTier::Medium:
-            return 76;
-        case PillScaleTier::Compact:
-            return 64;
-    }
-    return 90;
+    // Top pill now sits in its own dedicated shelf above the scroll viewport, so no overlay clearance is needed.
+    return 0;
 }
 
 void MainWindow::scheduleTopPillScaleTierForWidth(int vpWidth) {
     PillScaleTier next = this->pillScaleTier;
     switch (this->pillScaleTier) {
         case PillScaleTier::Large:
-            if (vpWidth < 930) {
+            if (vpWidth < 860) {
                 next = PillScaleTier::Compact;
-            } else if (vpWidth < 1330) {
+            } else if (vpWidth < 1140) {
                 next = PillScaleTier::Medium;
             }
             break;
         case PillScaleTier::Medium:
-            if (vpWidth >= 1360) {
+            if (vpWidth >= 1180) {
                 next = PillScaleTier::Large;
-            } else if (vpWidth < 930) {
+            } else if (vpWidth < 860) {
                 next = PillScaleTier::Compact;
             }
             break;
         case PillScaleTier::Compact:
-            if (vpWidth >= 1360) {
+            if (vpWidth >= 1180) {
                 next = PillScaleTier::Large;
-            } else if (vpWidth >= 960) {
+            } else if (vpWidth >= 900) {
                 next = PillScaleTier::Medium;
             }
             break;
@@ -1123,7 +1239,7 @@ void MainWindow::applyTopPillScaleTier(PillScaleTier tier) {
         }
     }
 
-    const int iconSize = (tier == PillScaleTier::Large) ? 28 : ((tier == PillScaleTier::Medium) ? 23 : 19);
+    const int iconSize = (tier == PillScaleTier::Large) ? 27 : ((tier == PillScaleTier::Medium) ? 21 : 18);
     auto hasComboArrowAncestor = [](GtkWidget* w) {
         for (GtkWidget* cur = w; cur != nullptr; cur = gtk_widget_get_parent(cur)) {
             if (gtk_style_context_has_class(gtk_widget_get_style_context(cur), "combo-arrow-btn")) {
@@ -1159,48 +1275,12 @@ void MainWindow::applyTopPillScaleTier(PillScaleTier tier) {
     if (this->topPillRevealer) {
         gtk_widget_queue_resize(this->topPillRevealer);
     }
-    if (this->xournal) {
-        this->xournal->layoutPages();
-    }
 }
 
 void MainWindow::notifyToolColorChanged() {
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
-}
-
-bool MainWindow::getTopPillOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc,
-                                           MainWindow* win) {
-    if (!win || widget != win->topPillRevealer || !win->winXournal) {
-        return false;
-    }
-
-    const int vpWidth = gtk_widget_get_allocated_width(win->winXournal);
-    if (vpWidth <= 0) {
-        return false;
-    }
-    win->scheduleTopPillScaleTierForWidth(vpWidth);
-
-    const int marginX = (vpWidth >= 1100) ? 14 : ((vpWidth >= 720) ? 8 : 4);
-    const int targetWidth = std::max(120, vpWidth - 2 * marginX);
-
-    int minH = 0;
-    int natH = 0;
-    gtk_widget_get_preferred_height_for_width(widget, targetWidth, &minH, &natH);
-    if (natH <= 0) {
-        GtkRequisition nat{};
-        gtk_widget_get_preferred_size(widget, nullptr, &nat);
-        natH = nat.height;
-    }
-
-    alloc->width = targetWidth;
-    alloc->height = std::max(34, natH);
-    const int relX = marginX;
-    const int relY = (vpWidth >= 960) ? 8 : 5;
-
-    gtk_widget_translate_coordinates(win->winXournal, GTK_WIDGET(overlay), relX, relY, &alloc->x, &alloc->y);
-    return true;
 }
 
 void MainWindow::setMenubarVisible(bool visible) {
@@ -1265,14 +1345,8 @@ void MainWindow::loadToolbar(ToolbarData* d) {
     }
 
     this->floatingToolbox->flagRecalculateSizeRequired();
-    if (this->topPillRevealer) {
-        const bool showPill = !this->studioDockMode && control->getSettings()->isToolbarVisible() &&
-                              gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
-        gtk_widget_set_visible(this->topPillRevealer, true);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
-        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(get("mainOverlay")), this->topPillRevealer, !showPill);
-        applyTopPillScaleTier(this->pillScaleTier);
-    }
+    updateTopPillVisibility();
+    applyTopPillScaleTier(this->pillScaleTier);
 }
 
 void MainWindow::reloadToolbars() {
@@ -1317,6 +1391,10 @@ void MainWindow::updatePageNumbers(size_t page, size_t pagecount, size_t pdfpage
     toolbar->setPageInfo(page, pagecount, pdfpage);
     if (this->floatingHud) {
         this->floatingHud->updatePageInfo(page, pagecount);
+    }
+    if (this->lbSidebarPageCount) {
+        std::string txt = "共 " + std::to_string(pagecount) + " 页";
+        gtk_label_set_text(GTK_LABEL(this->lbSidebarPageCount), txt.c_str());
     }
 }
 

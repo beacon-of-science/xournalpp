@@ -1,14 +1,14 @@
 GIMP Palette
-Name: Xournal Palette
+Name: Xournal Modern Ink Palette
 #
-0   0   0   Black
-0   128 0   Green
-0   192 255 Light Blue
-0   255 0   Light Green
-51  51  204 Blue
-128 128 128 Gray
-255 0   0   Red
-255 0   255 Magenta
-255 128 0   Orange
-255 255 0   Yellow
-255 255 255 White
+34  47  64  墨黑
+36  91  207 靛蓝
+214 73  66  朱红
+19  133 99  松绿
+184 106 20  琥珀
+130 80  180 紫色
+114 126 138 岩灰
+14  165 233 天蓝
+34  197 94  翠绿
+245 208 66  荧光黄
+255 255 255 纯白

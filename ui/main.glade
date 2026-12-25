@@ -217,42 +217,6 @@
       </object>
     </child>
   </object>
-  <object class="GtkRevealer" id="topPillRevealer">
-    <property name="name">topPillRevealer</property>
-    <property name="visible">True</property>
-    <property name="can-focus">False</property>
-    <property name="halign">fill</property>
-    <property name="valign">start</property>
-    <property name="transition-type">slide-down</property>
-    <property name="transition-duration">240</property>
-    <property name="reveal-child">True</property>
-    <child>
-      <object class="GtkBox" id="topPillContainer">
-        <property name="name">topPillContainer</property>
-        <property name="visible">True</property>
-        <property name="can-focus">False</property>
-        <property name="orientation">horizontal</property>
-        <child>
-          <object class="GtkToolbar" id="tbTop2">
-            <property name="name">tbTop2</property>
-            <property name="visible">True</property>
-            <property name="can-focus">False</property>
-            <property name="hexpand">True</property>
-            <property name="toolbar-style">icons</property>
-            <property name="show-arrow">True</property>
-          </object>
-          <packing>
-            <property name="expand">True</property>
-            <property name="fill">True</property>
-            <property name="position">0</property>
-          </packing>
-        </child>
-        <style>
-          <class name="modern-pill-island"/>
-        </style>
-      </object>
-    </child>
-  </object>
   <object class="GtkApplicationWindow" id="mainWindow">
     <property name="name">mainWindow</property>
     <property name="can-focus">False</property>
@@ -274,6 +238,7 @@
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>
                 <property name="orientation">horizontal</property>
+                <property name="spacing">8</property>
                 <child>
                   <object class="GtkToolbar" id="tbTop1">
                     <property name="name">tbTop1</property>
@@ -281,11 +246,63 @@
                     <property name="can-focus">False</property>
                     <property name="toolbar-style">icons</property>
                     <property name="show-arrow">True</property>
+                    <property name="hexpand">False</property>
+                  </object>
+                  <packing>
+                    <property name="expand">False</property>
+                    <property name="fill">False</property>
+                    <property name="position">0</property>
+                  </packing>
+                </child>
+                <child>
+                  <object class="GtkBox" id="headerTitleBox">
+                    <property name="name">headerTitleBox</property>
+                    <property name="visible">True</property>
+                    <property name="can-focus">False</property>
+                    <property name="orientation">horizontal</property>
+                    <property name="halign">center</property>
+                    <property name="valign">center</property>
+                    <property name="hexpand">True</property>
+                    <property name="spacing">0</property>
+                    <child>
+                      <object class="GtkLabel" id="lbHeaderDocTitle">
+                        <property name="name">lbHeaderDocTitle</property>
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="label">未命名笔记.pdf</property>
+                        <property name="ellipsize">middle</property>
+                        <property name="max-width-chars">36</property>
+                        <style>
+                          <class name="header-doc-title"/>
+                        </style>
+                      </object>
+                      <packing>
+                        <property name="expand">False</property>
+                        <property name="fill">False</property>
+                        <property name="position">0</property>
+                      </packing>
+                    </child>
+                    <child>
+                      <object class="GtkLabel" id="lbHeaderAppSuffix">
+                        <property name="name">lbHeaderAppSuffix</property>
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="label">  ·  Xournal++</property>
+                        <style>
+                          <class name="header-app-suffix"/>
+                        </style>
+                      </object>
+                      <packing>
+                        <property name="expand">False</property>
+                        <property name="fill">False</property>
+                        <property name="position">1</property>
+                      </packing>
+                    </child>
                   </object>
                   <packing>
                     <property name="expand">True</property>
                     <property name="fill">True</property>
-                    <property name="position">0</property>
+                    <property name="position">1</property>
                   </packing>
                 </child>
                 <child>
@@ -303,7 +320,7 @@
                   <packing>
                     <property name="expand">False</property>
                     <property name="fill">False</property>
-                    <property name="position">1</property>
+                    <property name="position">2</property>
                   </packing>
                 </child>
                 <style>
@@ -366,12 +383,33 @@
                             <property name="can-focus">False</property>
                             <property name="orientation">vertical</property>
                             <child>
-                              <object class="GtkBox">
+                              <object class="GtkBox" id="sidebarHeaderBar">
+                                <property name="name">sidebarHeaderBar</property>
                                 <property name="visible">True</property>
                                 <property name="can-focus">False</property>
+                                <property name="orientation">horizontal</property>
+                                <property name="spacing">6</property>
                                 <style>
                                   <class name="inline-toolbar"/>
+                                  <class name="sidebar-header-bar"/>
                                 </style>
+                                <child>
+                                  <object class="GtkLabel" id="lbSidebarTitle">
+                                    <property name="name">lbSidebarTitle</property>
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label">页面</property>
+                                    <property name="xalign">0</property>
+                                    <style>
+                                      <class name="sidebar-header-title"/>
+                                    </style>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">False</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
                                 <child>
                                   <object class="GtkBox" id="bxSidebarTopActions">
                                     <property name="visible">True</property>
@@ -383,7 +421,7 @@
                                   <packing>
                                     <property name="expand">False</property>
                                     <property name="fill">True</property>
-                                    <property name="position">0</property>
+                                    <property name="position">1</property>
                                   </packing>
                                 </child>
                                 <child>
@@ -398,7 +436,24 @@
                                   <packing>
                                     <property name="expand">True</property>
                                     <property name="fill">True</property>
-                                    <property name="position">1</property>
+                                    <property name="position">2</property>
+                                  </packing>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="lbSidebarPageCount">
+                                    <property name="name">lbSidebarPageCount</property>
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label">共 1 页</property>
+                                    <property name="xalign">1</property>
+                                    <style>
+                                      <class name="sidebar-header-count"/>
+                                    </style>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">False</property>
+                                    <property name="position">3</property>
                                   </packing>
                                 </child>
                                 <child>
@@ -423,7 +478,7 @@
                                   <packing>
                                     <property name="expand">False</property>
                                     <property name="fill">True</property>
-                                    <property name="position">2</property>
+                                    <property name="position">4</property>
                                   </packing>
                                 </child>
                               </object>
@@ -459,7 +514,115 @@
                             <property name="can-focus">False</property>
                             <property name="orientation">vertical</property>
                             <child>
-                              <placeholder/>
+                              <object class="GtkBox" id="topPillShelf">
+                                <property name="name">topPillShelf</property>
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="orientation">horizontal</property>
+                                <property name="halign">fill</property>
+                                <property name="hexpand">True</property>
+                                <child>
+                                  <object class="GtkRevealer" id="topPillRevealer">
+                                    <property name="name">topPillRevealer</property>
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="halign">center</property>
+                                    <property name="valign">center</property>
+                                    <property name="hexpand">True</property>
+                                    <property name="transition-type">slide-down</property>
+                                    <property name="transition-duration">180</property>
+                                    <property name="reveal-child">True</property>
+                                    <child>
+                                      <object class="GtkBox" id="topPillContainer">
+                                        <property name="name">topPillContainer</property>
+                                        <property name="visible">True</property>
+                                        <property name="can-focus">False</property>
+                                        <property name="orientation">horizontal</property>
+                                        <property name="halign">center</property>
+                                        <property name="hexpand">False</property>
+                                        <child>
+                                          <object class="GtkToolbar" id="tbTop2">
+                                            <property name="name">tbTop2</property>
+                                            <property name="visible">True</property>
+                                            <property name="can-focus">False</property>
+                                            <property name="hexpand">False</property>
+                                            <property name="toolbar-style">icons</property>
+                                            <property name="show-arrow">True</property>
+                                          </object>
+                                          <packing>
+                                            <property name="expand">False</property>
+                                            <property name="fill">False</property>
+                                            <property name="position">0</property>
+                                          </packing>
+                                        </child>
+                                        <child>
+                                          <object class="GtkBox" id="pillExitFocusBox">
+                                            <property name="name">pillExitFocusBox</property>
+                                            <property name="visible">False</property>
+                                            <property name="can-focus">False</property>
+                                            <property name="orientation">horizontal</property>
+                                            <property name="spacing">6</property>
+                                            <property name="valign">center</property>
+                                            <child>
+                                              <object class="GtkSeparator">
+                                                <property name="visible">True</property>
+                                                <property name="orientation">vertical</property>
+                                                <style>
+                                                  <class name="pill-focus-sep"/>
+                                                </style>
+                                              </object>
+                                              <packing>
+                                                <property name="expand">False</property>
+                                                <property name="fill">False</property>
+                                                <property name="position">0</property>
+                                              </packing>
+                                            </child>
+                                            <child>
+                                              <object class="GtkButton" id="btnExitFocusPill">
+                                                <property name="name">btnExitFocusPill</property>
+                                                <property name="visible">True</property>
+                                                <property name="can-focus">False</property>
+                                                <property name="relief">none</property>
+                                                <property name="label">退出专注</property>
+                                                <property name="tooltip-text">退出专注模式 (Esc)</property>
+                                                <style>
+                                                  <class name="exit-focus-pill-btn"/>
+                                                </style>
+                                              </object>
+                                              <packing>
+                                                <property name="expand">False</property>
+                                                <property name="fill">False</property>
+                                                <property name="position">1</property>
+                                              </packing>
+                                            </child>
+                                          </object>
+                                          <packing>
+                                            <property name="expand">False</property>
+                                            <property name="fill">False</property>
+                                            <property name="position">1</property>
+                                          </packing>
+                                        </child>
+                                        <style>
+                                          <class name="modern-pill-island"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">True</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
+                                <style>
+                                  <class name="studio-pill-shelf"/>
+                                </style>
+                              </object>
+                              <packing>
+                                <property name="expand">False</property>
+                                <property name="fill">True</property>
+                                <property name="position">0</property>
+                              </packing>
                             </child>
                           </object>
                           <packing>

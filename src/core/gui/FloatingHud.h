@@ -31,6 +31,7 @@ public:
     void updatePageInfo(size_t currentPage, size_t pageCount);
     void notifyActivity();
     void notifyPenDown();
+    void setSuppressed(bool suppressed);
     void setModeIsDock(bool isDock);
     void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
 
@@ -72,6 +73,7 @@ private:
 
     bool pointerInside = false;
     bool popoverOpen = false;
+    bool suppressed = false;
     bool modeIsDock = false;
 
     double currOpacity = 0.94;

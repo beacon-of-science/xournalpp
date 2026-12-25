@@ -62,7 +62,7 @@ public:
         }
 
 
-        return height + 10;
+        return height + 16;
     }
 
 private:
@@ -73,7 +73,7 @@ private:
 };
 
 void SidebarLayout::layout(SidebarPreviewBase* sidebar) {
-    int y = 8;
+    int y = 14;
     int width = 0;
 
     int sidebarWidth = gtk_widget_get_width(sidebar->scrollableBox.get());

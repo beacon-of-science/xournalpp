@@ -25,7 +25,7 @@
 /**
  * Padding outside the pages, including shadow
  */
-constexpr auto const XOURNAL_PADDING = 20;
+constexpr auto const XOURNAL_PADDING = 22;
 
 /**
  * Allowance for shadow between page pairs in paired page mode
@@ -340,9 +340,6 @@ void Layout::computePrecalculated() {
 
     auto* settings = view->getControl()->getSettings();
     pc.paddingTop = XOURNAL_PADDING;
-    if (auto* win = view->getControl()->getWindow(); win && win->isTopPillVisible()) {
-        pc.paddingTop += win->getTopPillClearance();
-    }
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {
         pc.paddingTop += round_cast<int>(gtk_adjustment_get_page_size(scrollHandling->getVertical()));

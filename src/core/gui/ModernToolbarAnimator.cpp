@@ -5,10 +5,10 @@
 #include <cstring>
 
 namespace {
-constexpr double ANIM_STIFFNESS = 22.0;  // framerate-independent exponential decay
-constexpr double CORNER_RADIUS = 12.0;
-constexpr double INSET_X = 2.0;
-constexpr double INSET_Y = 2.0;
+constexpr double ANIM_STIFFNESS = 24.0;  // framerate-independent exponential decay
+constexpr double CORNER_RADIUS = 13.0;
+constexpr double INSET_X = 1.5;
+constexpr double INSET_Y = 1.5;
 
 void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
     r = std::min({r, w * 0.5, h * 0.5});
@@ -211,34 +211,28 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
 
     if (self->hasCurrent && self->currAlpha > 0.01) {
         const bool dark = self->isDarkMode ? self->isDarkMode() : false;
-        const Color penColor = self->getActiveColor ? self->getActiveColor() : Color(0xFF2563EBU);
 
         cairo_save(cr);
-        // Active sliding pill background
+        // Active sliding pill background aligned to Studio.html tokens (#E7EFFF fill, #295FCF bar)
         drawRoundedRect(cr, self->currX, self->currY, self->currW, self->currH, CORNER_RADIUS);
         if (dark) {
-            cairo_set_source_rgba(cr, 0.38, 0.65, 0.98, 0.22 * self->currAlpha);
+            cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, 0.24 * self->currAlpha);
         } else {
-            cairo_set_source_rgba(cr, 0.15, 0.39, 0.92, 0.13 * self->currAlpha);
+            cairo_set_source_rgba(cr, 0.906, 0.937, 1.0, 1.0 * self->currAlpha);
         }
-        cairo_fill_preserve(cr);
+        cairo_fill(cr);
 
-        if (dark) {
-            cairo_set_source_rgba(cr, 0.38, 0.65, 0.98, 0.34 * self->currAlpha);
-        } else {
-            cairo_set_source_rgba(cr, 0.15, 0.39, 0.92, 0.20 * self->currAlpha);
-        }
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-
-        // Dynamic pen-color indicator bar at the bottom of the pill
-        const double barW = std::min(22.0, std::max(12.0, self->currW * 0.50));
-        const double barH = 3.2;
+        // Crisp 18x2.6px bottom accent bar
+        const double barW = std::min(18.0, std::max(12.0, self->currW * 0.42));
+        const double barH = 2.6;
         const double barX = self->currX + (self->currW - barW) * 0.5;
-        const double barY = self->currY + self->currH - barH - 2.0;
+        const double barY = self->currY + self->currH - barH - 3.0;
         drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
-        cairo_set_source_rgba(cr, penColor.red / 255.0, penColor.green / 255.0, penColor.blue / 255.0,
-                              0.95 * self->currAlpha);
+        if (dark) {
+            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.95 * self->currAlpha);  // #7AA7FF
+        } else {
+            cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.96 * self->currAlpha);  // #295FCF
+        }
         cairo_fill(cr);
         cairo_restore(cr);
     }

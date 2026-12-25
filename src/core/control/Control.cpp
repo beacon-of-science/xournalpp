@@ -2204,29 +2204,38 @@ void Control::showColorChooserDialog() {
 
 void Control::updateWindowTitle() {
     std::string title{};  ///< Actually a UTF-8 string
+    std::string headerDocTitle{};
+    bool modified = false;
 
     this->doc->lock_shared();
     const fs::path& refPath = doc->getFilepath().empty() ? doc->getPdfFilepath() : doc->getFilepath();
     if (refPath.empty()) {
         title = _("Unsaved Document");
+        headerDocTitle = "未命名笔记.pdf";
+        modified = undoRedo && undoRedo->isChanged();
     } else {
         if (settings->isPageNumberInTitlebarShown()) {
             title = "[" + std::to_string(getCurrentPageNo() + 1) + "/" + std::to_string(doc->getPageCount()) + "]  ";
         }
-        if (undoRedo->isChanged()) {
+        modified = undoRedo && undoRedo->isChanged();
+        if (modified) {
             title += "*";
         }
 
         if (settings->isFilepathInTitlebarShown()) {
             title += std::string("[") + char_cast(refPath.parent_path().u8string().c_str()) + "] - ";
         }
-        title += char_cast(refPath.filename().u8string());
+        headerDocTitle = char_cast(refPath.filename().u8string());
+        title += headerDocTitle;
     }
     this->doc->unlock_shared();
 
     title += " - Xournal++";
 
     gtk_window_set_title(getGtkWindow(), title.c_str());
+    if (this->win) {
+        this->win->updateHeaderTitle(headerDocTitle, modified);
+    }
 }
 
 static fs::path createExportFilePath(Document* doc, const Settings* settings) {

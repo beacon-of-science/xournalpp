@@ -104,7 +104,7 @@ void Settings::loadDefault() {
     this->fullscreenActive = false;
 
     this->showSidebar = true;
-    this->sidebarWidth = 250;
+    this->sidebarWidth = 290;
     this->sidebarNumberingStyle = SidebarNumberingStyle::DEFAULT;
 
     this->showToolbar = true;
@@ -209,13 +209,13 @@ void Settings::loadDefault() {
     this->preloadPagesAfter = 5U;
     this->eagerPageCleanup = true;
 
-    this->selectionBorderColor = Color(0xFF3B82F6U);
+    this->selectionBorderColor = Color(0xFF295FCFU);
     this->selectionMarkerColor = Colors::xopp_cornflowerblue;
     this->activeSelectionColor = Colors::lawngreen;
 
     this->recolorParameters = {false, false, Recolor(ColorU8{198, 208, 245}, ColorU8{48, 52, 70})};
 
-    this->backgroundColor = Color(0xFFEEF1F6U);
+    this->backgroundColor = Color(0xFFEDF0F4U);
 
     // clang-format off
 	this->pageTemplateSettings.parse("xoj/template\ncopyLastPageSettings=true\nsize=595.275591x841.889764\nbackgroundType=lined\nbackgroundColor=#ffffff\n");
@@ -906,12 +906,47 @@ auto Settings::load() -> bool {
         }
         this->menubarVisible = false;
         if (this->backgroundColor == Colors::xopp_gainsboro02) {
-            this->backgroundColor = Color(0xFFEEF1F6U);
+            this->backgroundColor = Color(0xFFEDF0F4U);
         }
         if (this->selectionBorderColor == Colors::red) {
-            this->selectionBorderColor = Color(0xFF3B82F6U);
+            this->selectionBorderColor = Color(0xFF295FCFU);
         }
         ms.setBool("migrated", true);
+    }
+
+    // One-time v2 migration aligning workspace, menubar, palette path, and pen ink with Studio v2
+    bool v2Migrated = false;
+    if (!ms.getBool("studioV2Migrated", v2Migrated) || !v2Migrated) {
+        this->menubarVisible = false;
+        if (this->viewModes.size() > PresetViewModeIds::VIEW_MODE_DEFAULT) {
+            this->viewModes.at(PresetViewModeIds::VIEW_MODE_DEFAULT).showMenubar = false;
+        }
+        if (this->backgroundColor == Color(0xFFEEF1F6U) || this->backgroundColor == Colors::xopp_gainsboro02) {
+            this->backgroundColor = Color(0xFFEDF0F4U);
+        }
+        this->selectionBorderColor = Color(0xFF295FCFU);
+        std::error_code ec;
+        if (!fs::exists(this->colorPaletteSetting, ec)) {
+            this->colorPaletteSetting = Util::getBuiltInPaletteDirectoryPath() / DEFAULT_PALETTE_FILE;
+        }
+        auto& penElem = getCustomElement("tools").child("pen");
+        int penColor = 0;
+        if (penElem.getInt("color", penColor) &&
+            (static_cast<uint32_t>(penColor) & 0x00FFFFFFU) == 0x003333CCU) {
+            penElem.setIntHex("color", 0xFF245BCF);
+        }
+        ms.setBool("studioV2Migrated", true);
+        save();
+    }
+
+    // One-time v3 ergonomics migration widening sidebar comfortably for 144 DPI thumbnails & badges
+    bool v3Migrated = false;
+    if (!ms.getBool("studioV3ErgonomicsMigrated", v3Migrated) || !v3Migrated) {
+        if (this->sidebarWidth < 280) {
+            this->sidebarWidth = 290;
+        }
+        ms.setBool("studioV3ErgonomicsMigrated", true);
+        save();
     }
 
     int zMode = 0;

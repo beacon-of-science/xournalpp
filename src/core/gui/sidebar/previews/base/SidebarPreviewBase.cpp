@@ -85,7 +85,7 @@ void SidebarPreviewBase::updateZoomForSidebarWidth(double width) {
         }
         doc->unlock_shared();
     }
-    const double targetZoom = std::clamp((width - 28.0) / refPageW, 0.24, 0.50);
+    const double targetZoom = std::clamp((width - 60.0) / refPageW, 0.22, 0.48);
     if (std::abs(targetZoom - this->zoom) > 0.01) {
         this->zoom = targetZoom;
         for (auto& entry: this->previews) {

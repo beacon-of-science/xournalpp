@@ -93,6 +93,10 @@ echo "copy fontconfig etc"
 mkdir -p "$setup_dir"/etc
 cp -r "$prefix"/etc/fonts "$setup_dir"/etc/
 
+echo "copy ghostscript base35 fonts for poppler"
+mkdir -p "$setup_dir"/share/fonts
+cp -r "$prefix"/share/fonts/gsfonts "$setup_dir"/share/fonts/
+
 echo "copy gtksourceview shared"
 cp -r "$prefix"/share/gtksourceview-4 "$setup_dir"/share
 

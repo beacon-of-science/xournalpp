@@ -117,15 +117,27 @@ void Sidebar::setSelectedTab(size_t tab) {
 void Sidebar::updateVisibleTabs() {
     size_t i = 0;
     size_t selected = npos;
+    const bool hasBookmarks = !this->tabs.empty() && this->tabs[0]->hasData();
+    const bool showSwitcher = hasBookmarks || this->currentTabIdx >= 2;
 
     for (auto&& p: this->tabs) {
-        gtk_widget_set_visible(GTK_WIDGET(p->tabButton), p->hasData());
+        const bool has = p->hasData();
+        // Keep header clean ("页面 —— 共 N 页") unless PDF has bookmarks or a layer tab is active.
+        const bool showBtn = has && (showSwitcher && (i < 2 || i == this->currentTabIdx));
+        gtk_widget_set_visible(GTK_WIDGET(p->tabButton), showBtn);
 
-        if (p->hasData() && selected == npos) {
+        if (has && selected == npos) {
             selected = i;
         }
 
         i++;
+    }
+
+    if (this->tbSelectTab) {
+        gtk_widget_set_visible(GTK_WIDGET(this->tbSelectTab), showSwitcher);
+    }
+    if (this->buttonCloseSidebar) {
+        gtk_widget_set_visible(this->buttonCloseSidebar, false);
     }
 
     setSelectedTab(selected);
