@@ -41,6 +41,11 @@ public:
     void layout();
 
     /**
+     * Freeze/unfreeze miniature relayout during slide drawer animation
+     */
+    void setAnimating(bool animating);
+
+    /**
      * A page was selected, so also select this page in the sidebar
      */
     void selectPageNr(size_t page, size_t pdfPage);

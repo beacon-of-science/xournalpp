@@ -66,6 +66,9 @@ public:
      */
     PdfCache* getCache();
 
+    /// Freeze thumbnail relayout/rescaling during sidebar slide animation
+    void setLayoutFrozen(bool frozen);
+
 public:
     // DocumentListener interface (only the part handled by SidebarPreviewBase)
     void documentChanged(DocumentChangeType type) override;
@@ -98,6 +101,7 @@ private:
 
     /// last recorded width of the sidebar
     double lastWidth = -1;
+    bool layoutFrozen = false;
 
     /**
      * For preview rendering

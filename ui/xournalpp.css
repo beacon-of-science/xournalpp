@@ -7,13 +7,13 @@
 @define-color studio_accent_dark #7AA7FF;
 @define-color studio_accent_soft #E7EFFF;
 @define-color studio_canvas_light #EDF0F4;
-@define-color studio_canvas_dark #16181D;
+@define-color studio_canvas_dark #1A1D24;
 @define-color studio_surface_light #FFFFFF;
-@define-color studio_surface_dark #20232C;
+@define-color studio_surface_dark #242933;
 @define-color studio_sidebar_light #F8F9FB;
-@define-color studio_sidebar_dark #181B22;
+@define-color studio_sidebar_dark #1F232C;
 @define-color studio_divider_light #DFE4EB;
-@define-color studio_divider_dark #2E3440;
+@define-color studio_divider_dark #303643;
 @define-color studio_text_light #24344A;
 @define-color studio_text_dark #E2E8F0;
 @define-color studio_muted_light #667586;
@@ -957,4 +957,132 @@ image.flying-icon.TL {
 
 image.flying-icon.TR {
     border-radius: 50% 50% 50% 0;
+}
+
+/* =========================================================
+ * Modern High-DPI Message Dialogs (XojMsgBox)
+ * ========================================================= */
+
+dialog.modern-msg-dialog,
+messagedialog.modern-msg-dialog {
+    background-color: #FFFFFF;
+    color: #24344A;
+}
+
+dialog.modern-msg-dialog.darkMode,
+messagedialog.modern-msg-dialog.darkMode {
+    background-color: #242933;
+    color: #F1F5F9;
+}
+
+messagedialog.modern-msg-dialog .dialog-vbox,
+dialog.modern-msg-dialog .dialog-vbox {
+    padding: 22px 26px 12px 26px;
+}
+
+messagedialog.modern-msg-dialog box.vertical > label:first-child {
+    font-size: 20px;
+    font-weight: 700;
+    color: #24344A;
+    margin-bottom: 6px;
+}
+
+messagedialog.modern-msg-dialog.darkMode box.vertical > label:first-child {
+    color: #F1F5F9;
+}
+
+messagedialog.modern-msg-dialog box.vertical > label + label {
+    font-size: 16.5px;
+    font-weight: 400;
+    color: @studio_muted_light;
+    margin-top: 4px;
+}
+
+messagedialog.modern-msg-dialog.darkMode box.vertical > label + label {
+    color: @studio_muted_dark;
+}
+
+dialog.modern-msg-dialog .dialog-action-area,
+messagedialog.modern-msg-dialog .dialog-action-area {
+    padding: 12px 24px 20px 24px;
+    background-color: transparent;
+}
+
+dialog.modern-msg-dialog .dialog-action-area button,
+messagedialog.modern-msg-dialog .dialog-action-area button {
+    min-width: 110px;
+    min-height: 44px;
+    padding: 8px 20px;
+    margin: 0 6px;
+    border-radius: 11px;
+    font-size: 17.5px;
+    font-weight: 600;
+    outline: none;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+dialog.modern-msg-dialog button.dialog-btn-primary,
+messagedialog.modern-msg-dialog button.dialog-btn-primary {
+    background-color: #295FCF;
+    background-image: none;
+    color: #FFFFFF;
+    border: 1px solid #295FCF;
+}
+
+dialog.modern-msg-dialog button.dialog-btn-primary:hover,
+messagedialog.modern-msg-dialog button.dialog-btn-primary:hover {
+    background-color: #2250B5;
+    border-color: #2250B5;
+}
+
+dialog.modern-msg-dialog button.dialog-btn-danger,
+messagedialog.modern-msg-dialog button.dialog-btn-danger {
+    background-color: #FFF5F5;
+    background-image: none;
+    color: #C83A32;
+    border: 1px solid #F5C2C0;
+}
+
+dialog.modern-msg-dialog button.dialog-btn-danger:hover,
+messagedialog.modern-msg-dialog button.dialog-btn-danger:hover {
+    background-color: #FEE4E2;
+}
+
+dialog.modern-msg-dialog.darkMode button.dialog-btn-danger,
+messagedialog.modern-msg-dialog.darkMode button.dialog-btn-danger {
+    background-color: rgba(239, 68, 68, 0.14);
+    color: #FCA5A5;
+    border: 1px solid rgba(239, 68, 68, 0.32);
+}
+
+dialog.modern-msg-dialog.darkMode button.dialog-btn-danger:hover,
+messagedialog.modern-msg-dialog.darkMode button.dialog-btn-danger:hover {
+    background-color: rgba(239, 68, 68, 0.24);
+}
+
+dialog.modern-msg-dialog button.dialog-btn-secondary,
+messagedialog.modern-msg-dialog button.dialog-btn-secondary {
+    background-color: #F3F5F8;
+    background-image: none;
+    color: #24344A;
+    border: 1px solid #DFE4EB;
+}
+
+dialog.modern-msg-dialog button.dialog-btn-secondary:hover,
+messagedialog.modern-msg-dialog button.dialog-btn-secondary:hover {
+    background-color: #E7ECF2;
+}
+
+dialog.modern-msg-dialog.darkMode button.dialog-btn-secondary,
+messagedialog.modern-msg-dialog.darkMode button.dialog-btn-secondary {
+    background-color: #303746;
+    color: #E2E8F0;
+    border: 1px solid #3E4759;
+}
+
+dialog.modern-msg-dialog.darkMode button.dialog-btn-secondary:hover,
+messagedialog.modern-msg-dialog.darkMode button.dialog-btn-secondary:hover {
+    background-color: #3A4254;
 }

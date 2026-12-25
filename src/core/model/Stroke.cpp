@@ -447,18 +447,14 @@ auto Stroke::intersects(double x, double y, double halfEraserSize) const -> bool
         return false;
     }
 
-    double x1 = x - halfEraserSize;
-    double x2 = x + halfEraserSize;
-    double y1 = y - halfEraserSize;
-    double y2 = y + halfEraserSize;
-
     double lastX = points[0].x;
     double lastY = points[0].y;
+    const double hitRadius = halfEraserSize + 0.5 * this->width;
     for (auto&& point: points) {
         double px = point.x;
         double py = point.y;
 
-        if (px >= x1 && py >= y1 && px <= x2 && py <= y2) {
+        if (std::hypot(px - x, py - y) <= hitRadius) {
             return true;
         }
 

@@ -21,6 +21,44 @@
 
 #include "XournalView.h"  // for XournalView
 
+#ifdef _WIN32
+#include <algorithm>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifdef DELETE
+#undef DELETE
+#endif
+#ifdef ERROR
+#undef ERROR
+#endif
+#endif
+
+namespace {
+double getCursorHardwareScale(GtkWidget* widget) {
+#ifdef _WIN32
+    UINT dpi = 96;
+    if (auto* user32 = GetModuleHandleW(L"user32.dll")) {
+        using GetDpiForSystemFn = UINT(WINAPI*)();
+        if (auto fn = reinterpret_cast<GetDpiForSystemFn>(GetProcAddress(user32, "GetDpiForSystem"))) {
+            dpi = fn();
+        }
+    }
+    const double sysScale = std::max(1.0, static_cast<double>(dpi) / 96.0);
+    const int gtkScale = widget ? std::max(1, gtk_widget_get_scale_factor(widget)) : 1;
+    // Windows scales HCURSOR bitmaps by sysScale when GTK3 stays at integer scale_factor=1.
+    return std::max(1.0, sysScale / static_cast<double>(gtkScale));
+#else
+    (void)widget;
+    return 1.0;
+#endif
+}
+}  // namespace
+
 
 // NOTE:  Every cursor change must result in the setting of this->currentCursor to the new cursor type even for custom
 // cursors.
@@ -397,10 +435,15 @@ auto XournalppCursor::getResizeCursor(double deltaAngle) -> GdkCursor* {
 }
 
 auto XournalppCursor::getEraserCursor() -> GdkCursor* {
+    GtkWidget* xournalWidget = control->getWindow()->getXournal()->getWidget();
+    const double hwScale = getCursorHardwareScale(xournalWidget);
+    const bool dark = control->getWindow()->isDarkTheme();
 
-    // Eraser's size follow a quadratic increment, so the cursor will do the same
-    double cursorSize = control->getToolHandler()->getThickness() * 2.0 * control->getZoomControl()->getZoom();
-    gulong flavour = static_cast<gulong>(64 * cursorSize);
+    // Match 1:1 physical eraser diameter on screen (undo Windows HCURSOR DPI magnification).
+    const double realDiameterPx = control->getToolHandler()->getThickness() * 2.0 * control->getZoomControl()->getZoom();
+    const double bmpDiameter = std::clamp(realDiameterPx / hwScale, 8.0, 120.0);
+    const int surfSize = ceil_cast<int>(bmpDiameter) + 4;
+    const gulong flavour = (static_cast<gulong>(64 * bmpDiameter) << 1U) | (dark ? 1UL : 0UL);
 
     if (CRSR_ERASER == this->currentCursor && flavour == this->currentCursorFlavour) {
         return nullptr;  // cursor already set
@@ -408,19 +451,33 @@ auto XournalppCursor::getEraserCursor() -> GdkCursor* {
     this->currentCursor = CRSR_ERASER;
     this->currentCursorFlavour = flavour;
 
-    cairo_surface_t* surface =
-            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ceil_cast<int>(cursorSize), ceil_cast<int>(cursorSize));
+    const double center = surfSize * 0.5;
+    const double radius = bmpDiameter * 0.5;
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surfSize, surfSize);
     cairo_t* cr = cairo_create(surface);
-    cairo_rectangle(cr, 0, 0, cursorSize, cursorSize);
-    cairo_set_source_rgb(cr, 1, 1, 1);
+
+    // Subtle translucent interior so text/formulas beneath stay readable
+    cairo_arc(cr, center, center, radius, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
     cairo_fill(cr);
-    cairo_rectangle(cr, 0, 0, cursorSize, cursorSize);
-    cairo_set_source_rgb(cr, 0, 0, 0);
+
+    // Crisp dual-contrast circular ring visible on both light PDFs and dark backgrounds
+    cairo_arc(cr, center, center, std::max(1.0, radius - 0.6), 0.0, 2.0 * M_PI);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
+    cairo_set_line_width(cr, 1.2);
     cairo_stroke(cr);
+
+    cairo_arc(cr, center, center, radius, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.85);  // #24344A
+    cairo_set_line_width(cr, 1.5);
+    cairo_stroke(cr);
+
     cairo_destroy(cr);
-    GdkCursor* cursor =
-            gdk_cursor_new_from_surface(gdk_display_get_default(), surface, cursorSize / 2.0, cursorSize / 2.0);
+    GdkPixbuf* pixbuf = gdk_pixbuf_get_from_surface(surface, 0, 0, surfSize, surfSize);
     cairo_surface_destroy(surface);
+    GdkCursor* cursor = gdk_cursor_new_from_pixbuf(gtk_widget_get_display(xournalWidget), pixbuf, surfSize / 2,
+                                                   surfSize / 2);
+    g_object_unref(pixbuf);
     return cursor;
 }
 
@@ -460,7 +517,10 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     auto cursorType = control->getSettings()->getStylusCursorType();
     auto cursor = (cursorType == STYLUS_CURSOR_NONE) ? CRSR_BLANK_CURSOR : CRSR_PENORHIGHLIGHTER;
     bool bright = control->getSettings()->isHighlightPosition();
-    double cursorSize = std::min(90., control->getToolHandler()->getThickness() * control->getZoomControl()->getZoom());
+    GtkWidget* xournalWidget = control->getWindow()->getXournal()->getWidget();
+    const double hwScale = getCursorHardwareScale(xournalWidget);
+    double cursorSize = std::clamp(
+            (control->getToolHandler()->getThickness() * control->getZoomControl()->getZoom()) / hwScale, 3.0, 90.0);
     int height = ceil_cast<int>(cursorSize);
     int width = height;
 

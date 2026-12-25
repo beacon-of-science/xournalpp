@@ -152,13 +152,19 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
     auto keyval = event.keyval;
     auto state = event.state;
 
-    // E key quick toggle: Eraser <-> Pen (ignore CapsLock/NumLock; skip editable inputs and modifier combos)
+    // E key quick toggle: Eraser <-> last drawing tool (Pen or Highlighter, preserving each tool's size)
     const auto activeMods = state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK);
     if (activeMods == 0 && (keyval == GDK_KEY_e || keyval == GDK_KEY_E)) {
         GtkWidget* focused = control->getGtkWindow() ? gtk_window_get_focus(control->getGtkWindow()) : nullptr;
         if (!focused || (!GTK_IS_EDITABLE(focused) && !GTK_IS_TEXT_VIEW(focused))) {
             const ToolType curr = control->getToolHandler()->getToolType();
-            const ToolType next = (curr == TOOL_ERASER) ? TOOL_PEN : TOOL_ERASER;
+            ToolType next = TOOL_ERASER;
+            if (curr == TOOL_ERASER) {
+                next = this->lastNonEraserTool;
+            } else {
+                this->lastNonEraserTool = (curr == TOOL_HIGHLIGHTER || curr == TOOL_PEN) ? curr : TOOL_PEN;
+                next = TOOL_ERASER;
+            }
             control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
             return true;
         }

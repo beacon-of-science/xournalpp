@@ -186,8 +186,8 @@ void Settings::loadDefault() {
     // Touch
     this->buttonConfig[BUTTON_TOUCH] = std::make_unique<ButtonConfig>(TOOL_NONE, Colors::black, TOOL_SIZE_NONE,
                                                                       DRAWING_TYPE_DEFAULT, ERASER_TYPE_NONE);
-    // Default config
-    this->buttonConfig[BUTTON_DEFAULT] = std::make_unique<ButtonConfig>(TOOL_PEN, Colors::black, TOOL_SIZE_FINE,
+    // Default config: keep size TOOL_SIZE_NONE so each tool retains its own remembered thickness
+    this->buttonConfig[BUTTON_DEFAULT] = std::make_unique<ButtonConfig>(TOOL_PEN, Colors::black, TOOL_SIZE_NONE,
                                                                         DRAWING_TYPE_DEFAULT, ERASER_TYPE_NONE);
     // Pen button 1
     this->buttonConfig[BUTTON_STYLUS_ONE] = std::make_unique<ButtonConfig>(TOOL_NONE, Colors::black, TOOL_SIZE_NONE,
@@ -946,6 +946,26 @@ auto Settings::load() -> bool {
             this->sidebarWidth = 290;
         }
         ms.setBool("studioV3ErgonomicsMigrated", true);
+        save();
+    }
+
+    // One-time v4 tool memory migration: wide default highlighter + non-overriding BUTTON_DEFAULT size
+    bool v4Migrated = false;
+    if (!ms.getBool("studioV4ToolMemoryMigrated", v4Migrated) || !v4Migrated) {
+        auto& hlElem = getCustomElement("tools").child("highlighter");
+        std::string hlSize;
+        if (!hlElem.getString("size", hlSize) || hlSize == "THIN" || hlSize == "VERY_FINE") {
+            hlElem.setString("size", "MEDIUM");
+        }
+        auto& defBtnElem = getCustomElement("buttonConfig").child("default");
+        std::string defBtnSize;
+        if (defBtnElem.getString("size", defBtnSize) && defBtnSize == "thin") {
+            defBtnElem.setString("size", "none");
+        }
+        if (this->buttonConfig[BUTTON_DEFAULT]) {
+            this->buttonConfig[BUTTON_DEFAULT]->size = TOOL_SIZE_NONE;
+        }
+        ms.setBool("studioV4ToolMemoryMigrated", true);
         save();
     }
 

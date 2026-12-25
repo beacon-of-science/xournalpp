@@ -1,5 +1,6 @@
 #include "util/XojMsgBox.h"
 
+#include <string>
 #include <utility>  // for move
 
 #include <glib-object.h>  // for g_object_set_property, g_value_init, g_valu...
@@ -12,13 +13,139 @@
 #include "util/raii/CStringWrapper.h"
 
 #ifdef _WIN32
-// Needed for help dialog workaround on Windows; see XojMsgBox::showHelp
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
-// <windows.h> must be included first
+#include <gdk/gdkwin32.h>
 #include <shellapi.h>  // for ShellExecute
+#ifdef DELETE
+#undef DELETE
+#endif
+#ifdef ERROR
+#undef ERROR
+#endif
 #endif
 
 GtkWindow* defaultWindow = nullptr;
+
+namespace {
+#ifdef _WIN32
+void syncDialogDarkTitleBar(GtkWidget* dialog, bool dark) {
+    if (!dialog || !gtk_widget_get_realized(dialog)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(dialog);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwmapi) {
+        dwmapi = LoadLibraryW(L"dwmapi.dll");
+    }
+    if (!dwmapi) {
+        return;
+    }
+    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    auto setAttr = reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwmapi, "DwmSetWindowAttribute"));
+    if (!setAttr) {
+        return;
+    }
+    BOOL useDark = dark ? TRUE : FALSE;
+    if (FAILED(setAttr(hwnd, 20, &useDark, sizeof(useDark)))) {
+        setAttr(hwnd, 19, &useDark, sizeof(useDark));
+    }
+}
+#endif
+
+void findButtonsAndStyle(GtkDialog* dialog, GtkWidget* container) {
+    if (!container || !GTK_IS_CONTAINER(container)) {
+        return;
+    }
+    GList* children = gtk_container_get_children(GTK_CONTAINER(container));
+    for (GList* it = children; it != nullptr; it = it->next) {
+        GtkWidget* w = GTK_WIDGET(it->data);
+        if (GTK_IS_BUTTON(w)) {
+            gtk_widget_set_can_focus(w, TRUE);
+            const char* rawLabel = gtk_button_get_label(GTK_BUTTON(w));
+            std::string label = rawLabel ? rawLabel : "";
+            const int response = gtk_dialog_get_response_for_widget(dialog, w);
+            GtkStyleContext* ctx = gtk_widget_get_style_context(w);
+            const bool isDanger = label.find("丢弃") != std::string::npos || label.find("Discard") != std::string::npos ||
+                                  label.find("删除") != std::string::npos || label.find("Delete") != std::string::npos;
+            const bool isPrimary = !isDanger && (response == GTK_RESPONSE_OK || response == GTK_RESPONSE_YES ||
+                                                 response == GTK_RESPONSE_ACCEPT || response == 1);
+            if (isDanger) {
+                gtk_style_context_add_class(ctx, "dialog-btn-danger");
+            } else if (isPrimary) {
+                gtk_style_context_add_class(ctx, "dialog-btn-primary");
+                gtk_dialog_set_default_response(dialog, response);
+            } else {
+                gtk_style_context_add_class(ctx, "dialog-btn-secondary");
+            }
+        } else if (GTK_IS_CONTAINER(w)) {
+            findButtonsAndStyle(dialog, w);
+        }
+    }
+    g_list_free(children);
+}
+
+void applyModernDialogStyling(GtkWidget* dialog, GtkWindow* parent) {
+    if (!dialog) {
+        return;
+    }
+    GtkWindow* refWin = parent ? parent : defaultWindow;
+    const bool isDark =
+            refWin && gtk_style_context_has_class(gtk_widget_get_style_context(GTK_WIDGET(refWin)), "darkMode");
+
+    gtk_window_set_title(GTK_WINDOW(dialog), "Xournal++");
+    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
+    gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ON_PARENT);
+    gtk_widget_set_size_request(dialog, 470, -1);
+
+    GtkStyleContext* ctx = gtk_widget_get_style_context(dialog);
+    gtk_style_context_add_class(ctx, "modern-msg-dialog");
+    if (isDark) {
+        gtk_style_context_add_class(ctx, "darkMode");
+    }
+
+#ifdef _WIN32
+    g_signal_connect_after(dialog, "realize",
+                           G_CALLBACK(+[](GtkWidget* w, gpointer darkPtr) {
+                               syncDialogDarkTitleBar(w, darkPtr != nullptr);
+                           }),
+                           isDark ? reinterpret_cast<gpointer>(1) : nullptr);
+#endif
+
+    // Detach GTK's "linked" button box style so buttons render as distinct rounded pills with spacing
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    GtkWidget* actionArea = gtk_dialog_get_action_area(GTK_DIALOG(dialog));
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif
+    if (actionArea) {
+        GtkStyleContext* aaCtx = gtk_widget_get_style_context(actionArea);
+        gtk_style_context_remove_class(aaCtx, "linked");
+        if (GTK_IS_BOX(actionArea)) {
+            gtk_box_set_spacing(GTK_BOX(actionArea), 12);
+        }
+        if (GTK_IS_BUTTON_BOX(actionArea)) {
+            gtk_button_box_set_layout(GTK_BUTTON_BOX(actionArea), GTK_BUTTONBOX_END);
+        }
+        findButtonsAndStyle(GTK_DIALOG(dialog), actionArea);
+    }
+}
+}  // namespace
 
 XojMsgBox::XojMsgBox(GtkDialog* dialog, xoj::util::move_only_function<void(int)> callback, CallbackPolicy pol):
         window(reinterpret_cast<GtkWindow*>(dialog)), callback(std::move(callback)), policy(pol) {
@@ -63,6 +190,7 @@ void XojMsgBox::showMarkupMessageToUser(GtkWindow* win, const std::string_view& 
         gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", msg.c_str());
     }
 
+    applyModernDialogStyling(dialog, win);
     xoj::popup::PopupWindowWrapper<XojMsgBox> popup(GTK_DIALOG(dialog));
     popup.show(win);
 }
@@ -105,8 +233,11 @@ void XojMsgBox::askQuestionWithMarkup(GtkWindow* win, std::string_view maintext,
 
     gtk_message_dialog_set_markup(GTK_MESSAGE_DIALOG(dialog), maintext.data());
 
-    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", secondarytext.c_str());
+    if (!secondarytext.empty()) {
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", secondarytext.c_str());
+    }
 
+    applyModernDialogStyling(dialog, win);
     xoj::popup::PopupWindowWrapper<XojMsgBox> popup(GTK_DIALOG(dialog), std::move(callback));
     popup.show(win);
 }
@@ -116,6 +247,7 @@ void XojMsgBox::showErrorAndQuit(std::string& msg, int exitCode) {
                                                            GTK_BUTTONS_OK, nullptr);
 
     gtk_message_dialog_set_markup(GTK_MESSAGE_DIALOG(dialog), msg.c_str());
+    applyModernDialogStyling(dialog, defaultWindow);
 
     // We use a hack to ensure the app does not exit until the user has read the error message and closed the popup
     bool done = false;
@@ -169,6 +301,7 @@ auto XojMsgBox::askPluginQuestion(const std::string& pluginName, const std::stri
         gtk_dialog_add_button(GTK_DIALOG(dialog), b.label.c_str(), b.response);
     }
 
+    applyModernDialogStyling(dialog, defaultWindow);
     int res = gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
     return res;
@@ -190,6 +323,7 @@ void XojMsgBox::replaceFileQuestion(GtkWindow* win, fs::path file,
     gtk_dialog_add_button(GTK_DIALOG(dialog), _("Select another name"), GTK_RESPONSE_CANCEL);
     gtk_dialog_add_button(GTK_DIALOG(dialog), _("Replace"), GTK_RESPONSE_OK);
 
+    applyModernDialogStyling(dialog, win);
     xoj::popup::PopupWindowWrapper<XojMsgBox> popup(
             GTK_DIALOG(dialog), [overwrite = std::move(writeTofile), file = std::move(file)](int response) mutable {
                 if (response == GTK_RESPONSE_OK) {

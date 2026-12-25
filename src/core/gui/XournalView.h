@@ -22,6 +22,7 @@
 #include <glib.h>     // for gboolean
 #include <gtk/gtk.h>  // for GtkWidget, GtkAllocation
 
+#include "control/ToolEnums.h"             // for ToolType
 #include "control/zoom/ZoomListener.h"     // for ZoomListener
 #include "gui/inputdevices/InputEvents.h"  // for KeyEvent
 #include "model/DocumentChangeType.h"      // for DocumentChangeType
@@ -185,6 +186,7 @@ private:
 
     size_t currentPage = 0;
     size_t lastSelectedPage = npos;
+    ToolType lastNonEraserTool = TOOL_PEN;
 
     std::unique_ptr<PdfCache> cache;
 

@@ -94,8 +94,21 @@ void SidebarPreviewBase::updateZoomForSidebarWidth(double width) {
     }
 }
 
+void SidebarPreviewBase::setLayoutFrozen(bool frozen) {
+    if (this->layoutFrozen == frozen) {
+        return;
+    }
+    this->layoutFrozen = frozen;
+    if (!frozen && this->enabled && this->scrollableBox && gtk_widget_get_visible(this->scrollableBox.get())) {
+        newWidth(gtk_widget_get_width(this->scrollableBox.get()));
+    }
+}
+
 void SidebarPreviewBase::newWidth(double width) {
     static constexpr double TRIGGER = 8.;
+    if (this->layoutFrozen || width < 120.0) {
+        return;
+    }
 
     if (std::abs(lastWidth - width) > TRIGGER) {
         updateZoomForSidebarWidth(width);

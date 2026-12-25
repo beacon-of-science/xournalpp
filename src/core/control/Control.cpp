@@ -2414,7 +2414,8 @@ void Control::close(std::function<void(bool)> callback, const bool allowDestroy,
         if (allowCancel) {
             buttons.emplace_back(_("Cancel"), CANCEL);
         }
-        XojMsgBox::askQuestion(getGtkWindow(), message, std::string(), std::move(buttons),
+        const std::string secondary = _("保存后手写批注将直接写入文档；选择“丢弃”将放弃本次未保存的修改。");
+        XojMsgBox::askQuestion(getGtkWindow(), message, secondary, std::move(buttons),
                                [ctrl = this, saveAs, allowDestroy, callback = std::move(callback)](int response) {
                                    auto execAfter = [allowDestroy, ctrl, cb = std::move(callback)](bool saved) {
                                        if (saved && allowDestroy) {

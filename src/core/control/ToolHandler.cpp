@@ -49,29 +49,33 @@ private:
 
 void ToolHandler::initTools() {
     std::array<double, Tool::toolSizes> thickness;
-    // pen thicknesses = 0.15, 0.3, 0.5, 0.8, 2 mm
-    thickness[TOOL_SIZE_VERY_FINE] = 0.42;
-    thickness[TOOL_SIZE_FINE] = 0.85;
-    thickness[TOOL_SIZE_MEDIUM] = 1.41;
-    thickness[TOOL_SIZE_THICK] = 2.26;
-    thickness[TOOL_SIZE_VERY_THICK] = 5.67;
+    // Ergonomic pen thickness ladder (pt)
+    thickness[TOOL_SIZE_VERY_FINE] = 0.50;
+    thickness[TOOL_SIZE_FINE] = 0.95;
+    thickness[TOOL_SIZE_MEDIUM] = 1.50;
+    thickness[TOOL_SIZE_THICK] = 2.35;
+    thickness[TOOL_SIZE_VERY_THICK] = 4.50;
     tools[TOOL_PEN - TOOL_PEN] = std::make_unique<Tool>("pen", TOOL_PEN, Color(0xFF245BCFU), thickness);
+    tools[TOOL_PEN - TOOL_PEN]->setSize(TOOL_SIZE_FINE);
 
-    thickness[TOOL_SIZE_VERY_FINE] = 1;
-    thickness[TOOL_SIZE_FINE] = 2.83;
-    thickness[TOOL_SIZE_MEDIUM] = 8.50;
-    thickness[TOOL_SIZE_THICK] = 12;
-    thickness[TOOL_SIZE_VERY_THICK] = 18;
+    // Distinct eraser thickness ladder (pt)
+    thickness[TOOL_SIZE_VERY_FINE] = 2.5;
+    thickness[TOOL_SIZE_FINE] = 5.0;
+    thickness[TOOL_SIZE_MEDIUM] = 10.0;
+    thickness[TOOL_SIZE_THICK] = 18.0;
+    thickness[TOOL_SIZE_VERY_THICK] = 28.0;
     tools[TOOL_ERASER - TOOL_PEN] = std::make_unique<Tool>("eraser", TOOL_ERASER, Colors::black, thickness);
+    tools[TOOL_ERASER - TOOL_PEN]->setSize(TOOL_SIZE_MEDIUM);
 
-    // highlighter thicknesses = 1, 3, 7 mm
-    thickness[TOOL_SIZE_VERY_FINE] = 1;
-    thickness[TOOL_SIZE_FINE] = 2.83;
-    thickness[TOOL_SIZE_MEDIUM] = 8.50;
-    thickness[TOOL_SIZE_THICK] = 19.84;
-    thickness[TOOL_SIZE_VERY_THICK] = 30;
+    // Wide highlighter thickness ladder so even "FINE" feels like a proper marker
+    thickness[TOOL_SIZE_VERY_FINE] = 5.0;
+    thickness[TOOL_SIZE_FINE] = 9.5;
+    thickness[TOOL_SIZE_MEDIUM] = 15.0;
+    thickness[TOOL_SIZE_THICK] = 22.0;
+    thickness[TOOL_SIZE_VERY_THICK] = 32.0;
     tools[TOOL_HIGHLIGHTER - TOOL_PEN] =
             std::make_unique<Tool>("highlighter", TOOL_HIGHLIGHTER, Colors::yellow, thickness);
+    tools[TOOL_HIGHLIGHTER - TOOL_PEN]->setSize(TOOL_SIZE_MEDIUM);
 
     tools[TOOL_TEXT - TOOL_PEN] = std::make_unique<Tool>("text", TOOL_TEXT, Colors::black, std::nullopt);
 
@@ -135,11 +139,11 @@ void ToolHandler::initTools() {
     thickness[TOOL_SIZE_VERY_THICK] = 7;
     tools[TOOL_LASER_POINTER_PEN - TOOL_PEN] =
             std::make_unique<Tool>("laserPointerPen", TOOL_LASER_POINTER_PEN, Colors::red, thickness);
-    thickness[TOOL_SIZE_VERY_FINE] = 1;
-    thickness[TOOL_SIZE_FINE] = 2.83;
-    thickness[TOOL_SIZE_MEDIUM] = 8.50;
-    thickness[TOOL_SIZE_THICK] = 19.84;
-    thickness[TOOL_SIZE_VERY_THICK] = 30;
+    thickness[TOOL_SIZE_VERY_FINE] = 5.0;
+    thickness[TOOL_SIZE_FINE] = 9.5;
+    thickness[TOOL_SIZE_MEDIUM] = 15.0;
+    thickness[TOOL_SIZE_THICK] = 22.0;
+    thickness[TOOL_SIZE_VERY_THICK] = 32.0;
     tools[TOOL_LASER_POINTER_HIGHLIGHTER - TOOL_PEN] =
             std::make_unique<Tool>("laserPointerHighlighter", TOOL_LASER_POINTER_HIGHLIGHTER, Colors::red, thickness);
 
@@ -325,8 +329,16 @@ void ToolHandler::setSize(ToolSize size) {
     if (clippedSize != size)
         g_warning("ToolHandler::setSize: Invalid size! %i", size);
 
+    // Each tool stores its own independent thickness slot; persist immediately so switching preserves memory.
     Tool* tool = this->toolbarSelectedTool;
     tool->setSize(clippedSize);
+    if (this->activeTool && this->activeTool != tool && this->activeTool->type == tool->type) {
+        this->activeTool->setSize(clippedSize);
+    }
+    if (tool->type == TOOL_ERASER && this->eraserButtonTool) {
+        this->eraserButtonTool->setSize(clippedSize);
+    }
+    this->saveState();
     this->stateChangeListener->toolSizeChanged();
 }
 

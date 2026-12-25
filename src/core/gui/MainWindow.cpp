@@ -83,6 +83,42 @@ using std::string;
 
 
 namespace {
+#ifdef _WIN32
+void syncWin32ImmersiveDarkTitleBar(GtkWidget* toplevel, bool dark) {
+    if (!toplevel || !gtk_widget_get_realized(toplevel)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(toplevel);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwmapi) {
+        dwmapi = LoadLibraryW(L"dwmapi.dll");
+    }
+    if (!dwmapi) {
+        return;
+    }
+    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    auto setAttr = reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwmapi, "DwmSetWindowAttribute"));
+    if (!setAttr) {
+        return;
+    }
+    BOOL useDark = dark ? TRUE : FALSE;
+    // Attribute 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 20H1+), fallback 19 for older Win10
+    if (FAILED(setAttr(hwnd, 20, &useDark, sizeof(useDark)))) {
+        setAttr(hwnd, 19, &useDark, sizeof(useDark));
+    }
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+}
+#else
+inline void syncWin32ImmersiveDarkTitleBar(GtkWidget*, bool) {}
+#endif
+
 enum class HeaderGlyph { ModeSwitch, ThemeToggle, MenuToggle, FocusMode };
 
 struct HeaderGlyphData {
@@ -336,7 +372,9 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
 
     g_signal_connect_after(this->window, "realize",
                            G_CALLBACK(+[](GtkWidget*, gpointer self) {
-                               static_cast<MainWindow*>(self)->syncImeForFocus();
+                               auto* win = static_cast<MainWindow*>(self);
+                               win->syncImeForFocus();
+                               syncWin32ImmersiveDarkTitleBar(win->window, win->darkMode);
                            }),
                            this);
     g_signal_connect(this->window, "focus-in-event",
@@ -564,6 +602,7 @@ void MainWindow::updateColorscheme() {
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
+    syncWin32ImmersiveDarkTitleBar(this->window, this->darkMode);
 }
 
 void MainWindow::initXournalWidget() {
@@ -708,40 +747,25 @@ void MainWindow::updateScrollbarSidebarPosition() {
                                                   !control->getSettings()->isScrollbarFadeoutDisabled());
     }
 
-    // Part 2: update sidebar position
+    // Part 2: update sidebar position (sidebarWidget and mainContentWidget stay permanently inside GtkPaned)
     GtkPaned* paned = GTK_PANED(this->panedContainerWidget.get());
 
-    // Allocation is reset when we switch up the contained elements. Fetch the
-    // width here in case we need it afterwards.
     int contentWidth = gtk_widget_get_width(this->boxContainerWidget.get());
 
     bool sidebarRight = control->getSettings()->isSidebarOnRight();
     if (sidebarRight != (gtk_paned_get_child2(paned) == this->sidebarWidget.get())) {
-        // switch sidebar and main content
         GtkWidget* sidebar = this->sidebarWidget.get();
-        GtkWidget* mainContent = this->sidebarVisible ? this->mainContentWidget.get() : nullptr;
+        GtkWidget* mainContent = this->mainContentWidget.get();
 #if GTK_MAJOR_VERSION == 3
-        if (this->sidebarVisible) {
-            gtk_container_remove(GTK_CONTAINER(paned), sidebar);
-            gtk_container_remove(GTK_CONTAINER(paned), mainContent);
+        gtk_container_remove(GTK_CONTAINER(paned), sidebar);
+        gtk_container_remove(GTK_CONTAINER(paned), mainContent);
 
-            if (sidebarRight) {
-                gtk_paned_pack1(paned, mainContent, true, false);
-                gtk_paned_pack2(paned, sidebar, false, false);
-            } else {
-                gtk_paned_pack1(paned, sidebar, false, false);
-                gtk_paned_pack2(paned, mainContent, true, false);
-            }
+        if (sidebarRight) {
+            gtk_paned_pack1(paned, mainContent, true, false);
+            gtk_paned_pack2(paned, sidebar, false, false);
         } else {
-            // The sidebar is hidden. That means the paned widget only contains the
-            // sidebar while the main contents are shown alone in the box container.
-            gtk_container_remove(GTK_CONTAINER(paned), sidebar);
-
-            if (sidebarRight) {
-                gtk_paned_pack2(paned, sidebar, false, false);
-            } else {
-                gtk_paned_pack1(paned, sidebar, false, false);
-            }
+            gtk_paned_pack1(paned, sidebar, false, false);
+            gtk_paned_pack2(paned, mainContent, true, false);
         }
 #else
         gtk_paned_set_start_child(paned, nullptr);
@@ -781,23 +805,21 @@ void MainWindow::stopSidebarAnimation() {
         this->sidebarAnimTickId = 0;
     }
     this->sidebarAnimating = false;
+    if (this->control && this->control->getSidebar()) {
+        this->control->getSidebar()->setAnimating(false);
+    }
 }
 
 void MainWindow::finalizeSidebarHide() {
-#if GTK_MAJOR_VERSION == 3
-    gtk_container_remove(GTK_CONTAINER(panedContainerWidget.get()), mainContentWidget.get());
-#else
-    if (control->getSettings()->isSidebarOnRight()) {
-        gtk_paned_set_start_child(GTK_PANED(panedContainerWidget.get()), nullptr);
-    } else {
-        gtk_paned_set_end_child(GTK_PANED(panedContainerWidget.get()), nullptr);
-    }
-#endif
-    gtk_box_remove(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
-    gtk_box_append(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
+    const int contentW = std::max(this->sidebarAnimContentW, gtk_widget_get_width(this->boxContainerWidget.get()));
+    const bool sidebarRight = control->getSettings()->isSidebarOnRight();
+    gtk_paned_set_position(GTK_PANED(panedContainerWidget.get()), sidebarRight ? contentW : 0);
     gtk_widget_set_visible(sidebarWidget.get(), false);
     this->sidebarVisible = false;
     this->sidebarAnimating = false;
+    if (this->control && this->control->getSidebar()) {
+        this->control->getSidebar()->setAnimating(false);
+    }
 }
 
 gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
@@ -806,7 +828,8 @@ gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
     const double t =
             std::clamp(static_cast<double>(elapsed) / static_cast<double>(self->sidebarAnimDurationUs), 0.0, 1.0);
     const double inv = 1.0 - t;
-    const double ease = 1.0 - inv * inv * inv;
+    // Crisp quartic ease-out for silky drawer slide without bouncy overshoot
+    const double ease = 1.0 - inv * inv * inv * inv;
 
     const int currSidebarW = static_cast<int>(
             std::lround(self->sidebarAnimFromW + (self->sidebarAnimToW - self->sidebarAnimFromW) * ease));
@@ -825,7 +848,10 @@ gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
             self->finalizeSidebarHide();
         } else {
             self->sidebarAnimating = false;
-            self->control->getSettings()->setSidebarWidth(std::max(160, self->sidebarSavedWidth));
+            self->control->getSettings()->setSidebarWidth(std::max(180, self->sidebarSavedWidth));
+            if (self->control && self->control->getSidebar()) {
+                self->control->getSidebar()->setAnimating(false);
+            }
         }
         return G_SOURCE_REMOVE;
     }
@@ -841,26 +867,12 @@ void MainWindow::setSidebarVisible(bool visible) {
     const bool realized = this->window && gtk_widget_get_realized(this->window);
     if (!realized) {
         stopSidebarAnimation();
-        if (visible != this->sidebarVisible) {
-            if (!visible) {
-                finalizeSidebarHide();
-            } else {
-                int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
-                gtk_box_remove(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
-#if GTK_MAJOR_VERSION == 3
-                if (control->getSettings()->isSidebarOnRight()) {
-                    gtk_paned_pack1(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
-                } else {
-                    gtk_paned_pack2(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
-                }
-#endif
-                gtk_box_append(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
-                this->sidebarVisible = true;
-                updatePanedPosition(contentWidth);
-            }
-        }
         gtk_widget_set_visible(sidebarWidget.get(), visible);
+        this->sidebarVisible = visible;
         this->sidebarTargetVisible = visible;
+        if (visible) {
+            updatePanedPosition(gtk_widget_get_width(boxContainerWidget.get()));
+        }
         return;
     }
 
@@ -870,10 +882,10 @@ void MainWindow::setSidebarVisible(bool visible) {
 
     const int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
     const bool sidebarRight = control->getSettings()->isSidebarOnRight();
-    const int savedW = std::max(200, control->getSettings()->getSidebarWidth());
+    const int savedW = std::max(240, control->getSettings()->getSidebarWidth());
 
     int currentW = 0;
-    if (this->sidebarVisible) {
+    if (this->sidebarVisible && gtk_widget_get_visible(sidebarWidget.get())) {
         const int pos = gtk_paned_get_position(GTK_PANED(panedContainerWidget.get()));
         currentW = sidebarRight ? std::max(0, contentWidth - pos) : std::max(0, pos);
     }
@@ -883,28 +895,25 @@ void MainWindow::setSidebarVisible(bool visible) {
     this->sidebarSavedWidth = savedW;
     this->sidebarAnimContentW = contentWidth;
 
+    if (this->control && this->control->getSidebar()) {
+        this->control->getSidebar()->setAnimating(true);
+    }
+
     if (visible) {
         if (!this->sidebarVisible) {
-            gtk_box_remove(GTK_BOX(boxContainerWidget.get()), mainContentWidget.get());
-#if GTK_MAJOR_VERSION == 3
-            if (sidebarRight) {
-                gtk_paned_pack1(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
-            } else {
-                gtk_paned_pack2(GTK_PANED(panedContainerWidget.get()), mainContentWidget.get(), true, false);
-            }
-#endif
-            gtk_box_append(GTK_BOX(boxContainerWidget.get()), panedContainerWidget.get());
             this->sidebarVisible = true;
             currentW = 0;
         }
+        gtk_paned_set_position(GTK_PANED(panedContainerWidget.get()),
+                               sidebarRight ? std::max(0, contentWidth - currentW) : currentW);
         gtk_widget_set_visible(sidebarWidget.get(), true);
         this->sidebarAnimFromW = currentW;
         this->sidebarAnimToW = savedW;
-        this->sidebarAnimDurationUs = 240000;
+        this->sidebarAnimDurationUs = 170000;
     } else {
         this->sidebarAnimFromW = currentW > 0 ? currentW : savedW;
         this->sidebarAnimToW = 0;
-        this->sidebarAnimDurationUs = 200000;
+        this->sidebarAnimDurationUs = 150000;
     }
 
     this->sidebarAnimating = true;
@@ -1281,6 +1290,7 @@ void MainWindow::notifyToolColorChanged() {
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
+    syncWin32ImmersiveDarkTitleBar(this->window, this->darkMode);
 }
 
 void MainWindow::setMenubarVisible(bool visible) {
