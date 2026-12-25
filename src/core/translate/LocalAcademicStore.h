@@ -6,6 +6,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -47,9 +48,17 @@ public:
     // --- Persistent user-pinned terminology ---
     void pinPersistentTerm(const std::string& domain, const std::string& term, const std::string& translation);
     std::vector<std::pair<std::string, std::string>> getPersistentTerms(const std::string& domain);
+    uint64_t getGlossaryRevision();
+
+    // --- Per-file workspace mode memory (Reading vs Handwriting) ---
+    std::optional<int> lookupFileWorkspaceMode(const std::string& rawPath);
+    void saveFileWorkspaceMode(const std::string& rawPath, int mode);
 
     // --- Built-in & external TSV dictionary / domain term matching ---
+    static std::string stripOuterPunct(const std::string& raw);
     std::optional<DictionaryEntry> lookupDictionaryEntry(const std::string& wordOrPhrase, const std::string& domain);
+    std::string extractCleanTermMeaning(const std::string& wordOrPhrase, const std::string& domain,
+                                        const std::string& fallbackRenderedText);
     std::vector<std::pair<std::string, std::string>> matchDomainTermsInText(
             const std::string& text, const std::string& domain,
             const std::vector<std::pair<std::string, std::string>>& sessionGlossary = {});
@@ -72,8 +81,10 @@ private:
 
     std::mutex mu;
     bool initialized = false;
+    uint64_t glossaryRev = 1;
     sqlite3* db = nullptr;
     std::vector<DictionaryEntry> externalDictEntries;
+    std::unordered_map<std::string, size_t> externalDictIndex;
 };
 
 /// On-demand offline MT worker process manager (auto-terminates after 120s idle to return 100% RAM to Windows).

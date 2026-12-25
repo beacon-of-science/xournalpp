@@ -36,6 +36,7 @@ struct TranslationRequest {
     DocumentContextSnapshot context;
     std::string visionPngBase64;  // Optional PNG bytes (base64) for Alt+drag formula/figure capture
     bool bypassCache = false;
+    bool fetchOnlineDictExtra = false;
 };
 
 struct TranslationCallbackBundle {

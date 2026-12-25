@@ -162,11 +162,13 @@ void Settings::loadDefault() {
     this->touchDrawing = false;
     this->gtkTouchInertialScrolling = true;
     this->reduceMotion = false;
-    this->mousePanStylusWrite = true;
+    this->mousePanStylusWrite = false;
     this->holdToStraighten = true;
     this->eraserHighlighterOnly = false;
     this->eraserAutoSwitchBack = false;
     this->lockReaderStylusWake = false;
+    this->readerPenBehavior = ReaderPenBehavior::SmartInk;
+    this->hasReaderPenBehaviorAttr = false;
     this->highlighterFlatCap = true;
     this->pdfTextMarkupColor = 0xFFFFDC33U;
     this->pdfToolboxHighlightFirst = true;
@@ -547,6 +549,12 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->eraserAutoSwitchBack = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("lockReaderStylusWake")) == 0) {
         this->lockReaderStylusWake = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("readerPenBehavior")) == 0) {
+        const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
+        if (v >= 0 && v <= 2) {
+            this->readerPenBehavior = static_cast<ReaderPenBehavior>(v);
+            this->hasReaderPenBehaviorAttr = true;
+        }
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlighterFlatCap")) == 0) {
         this->highlighterFlatCap = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("pdfTextMarkupColor")) == 0) {
@@ -969,10 +977,18 @@ auto Settings::load() -> bool {
 
     xmlFreeDoc(doc);
 
-    // Zero-friction upgrade: users who never configured a DeepSeek API key default to smart_free
-    if (this->translateConfig.provider == "deepseek" && this->translateConfig.llmApiKeyEnc.empty()) {
+    // Migrate legacy API-key providers to zero-key smart_free (Edge + local model/glossary)
+    if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free" &&
+        this->translateConfig.provider != "offline_local") {
         this->translateConfig.provider = "smart_free";
     }
+    if (this->translateConfig.domainGlossary.empty() || this->translateConfig.domainGlossary == "general") {
+        this->translateConfig.domainGlossary = "all_science";
+    }
+    if (!this->hasReaderPenBehaviorAttr && this->lockReaderStylusWake) {
+        this->readerPenBehavior = ReaderPenBehavior::ReadOnly;
+    }
+    this->lockReaderStylusWake = (this->readerPenBehavior == ReaderPenBehavior::ReadOnly);
 
     loadButtonConfig();
     loadDeviceClasses();
@@ -1029,6 +1045,14 @@ auto Settings::load() -> bool {
             this->sidebarWidth = 290;
         }
         ms.setBool("studioV3ErgonomicsMigrated", true);
+        save();
+    }
+
+    // One-time v5 SmartInk migration: handwriting left-drag draws by default (Space+Drag pans)
+    bool v5Migrated = false;
+    if (!ms.getBool("smartInkMouseDrawMigrated", v5Migrated) || !v5Migrated) {
+        this->mousePanStylusWrite = false;
+        ms.setBool("smartInkMouseDrawMigrated", true);
         save();
     }
 
@@ -1285,6 +1309,7 @@ void Settings::save() {
     SAVE_BOOL_PROP(eraserHighlighterOnly);
     SAVE_BOOL_PROP(eraserAutoSwitchBack);
     SAVE_BOOL_PROP(lockReaderStylusWake);
+    saveProperty("readerPenBehavior", std::to_string(static_cast<int>(this->readerPenBehavior)).c_str(), root);
     SAVE_BOOL_PROP(highlighterFlatCap);
     saveProperty("pdfTextMarkupColor", std::to_string(this->pdfTextMarkupColor).c_str(), root);
     SAVE_BOOL_PROP(pdfToolboxHighlightFirst);
@@ -2297,10 +2322,22 @@ void Settings::setEraserAutoSwitchBack(bool enabled) {
     save();
 }
 
-bool Settings::isLockReaderStylusWake() const { return this->lockReaderStylusWake; }
+bool Settings::isLockReaderStylusWake() const {
+    return this->readerPenBehavior == ReaderPenBehavior::ReadOnly;
+}
 void Settings::setLockReaderStylusWake(bool locked) {
-    if (this->lockReaderStylusWake == locked) return;
-    this->lockReaderStylusWake = locked;
+    setReaderPenBehavior(locked ? ReaderPenBehavior::ReadOnly : ReaderPenBehavior::SmartInk);
+}
+
+ReaderPenBehavior Settings::getReaderPenBehavior() const { return this->readerPenBehavior; }
+void Settings::setReaderPenBehavior(ReaderPenBehavior behavior) {
+    const bool lockFlag = (behavior == ReaderPenBehavior::ReadOnly);
+    if (this->readerPenBehavior == behavior && this->lockReaderStylusWake == lockFlag) {
+        return;
+    }
+    this->readerPenBehavior = behavior;
+    this->lockReaderStylusWake = lockFlag;
+    this->hasReaderPenBehaviorAttr = true;
     save();
 }
 

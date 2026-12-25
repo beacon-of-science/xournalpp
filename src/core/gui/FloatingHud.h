@@ -32,6 +32,7 @@ public:
     void notifyActivity();
     void notifyPenDown();
     void setSuppressed(bool suppressed);
+    void transitionForWorkspaceMode(bool toReading);
     void showJumpBack(size_t fromPageIdx);
     void hideJumpBack();
     void setSearchBarVisible(bool visible, int barHeight = 0);
@@ -68,7 +69,9 @@ private:
     GtkWidget* jumpBackBtn = nullptr;
     GtkWidget* jumpBackSep = nullptr;
     GtkWidget* fitWidthBtn = nullptr;
+    GtkWidget* zoom100Btn = nullptr;
     bool syncingFitWidth = false;
+    bool syncingZoom100 = false;
     guint jumpBackTimerId = 0;
     size_t jumpBackTargetPage = 0;
     GtkWidget* pageStack = nullptr;
@@ -109,4 +112,5 @@ private:
     gint64 fadeDurationUs = 140000;
     guint fadeTickId = 0;
     guint hideTimerId = 0;
+    guint modeFadeInDelayTimerId = 0;
 };

@@ -6,6 +6,7 @@
 
 #include "control/Control.h"
 #include "control/ToolHandler.h"               // for ToolHandler
+#include "control/WorkspaceModeTypes.h"
 #include "control/settings/ButtonConfig.h"     // for ButtonConfig
 #include "control/settings/Settings.h"         // for Settings
 #include "control/settings/SettingsEnums.h"    // for Button, BUTTON_MOUSE_M...
@@ -41,6 +42,12 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
      */
     // Trigger start of action when pen/mouse is pressed
     if (event.type == BUTTON_PRESS_EVENT) {
+        if (event.button == 1 && xournal && xournal->view && xournal->view->getControl()) {
+            if (MainWindow* win = xournal->view->getControl()->getWindow(); win && win->isReaderMode()) {
+                win->hideMiniInkBar(false);
+                win->setInputIntent(InputIntent::TextSelection);
+            }
+        }
         if (event.button == 1 && shouldSmartPanLeftDrag(event)) {
             this->inputContext->focusWidget();
             this->pressedButton = 1;
@@ -216,6 +223,14 @@ auto MouseInputHandler::changeTool(InputEvent const& event) -> bool {
     bool toolChanged = false;
 
     if (!isClickOnSelection) {
+        auto* xoj = this->inputContext->getXournal();
+        MainWindow* win = (xoj && xoj->view && xoj->view->getControl()) ? xoj->view->getControl()->getWindow() : nullptr;
+        if (win && !win->isReaderMode() && (event.state & GDK_CONTROL_MASK) != 0 && !modifier2 && !modifier3 &&
+            !modifier4 && !modifier5) {
+            win->setInputIntent(InputIntent::TextSelection);
+            toolHandler->pointActiveToolToToolType(TOOL_SELECT_PDF_TEXT_LINEAR);
+            return true;
+        }
         if (modifier2) {
             toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_MOUSE_MIDDLE);
         } else if (modifier3) {
@@ -249,6 +264,10 @@ bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
     }
     // Tier 0: Alt+Left-Drag is strictly reserved for VLM formula/figure vision capture.
     if ((event.state & GDK_MOD1_MASK) != 0) {
+        return false;
+    }
+    // Ctrl+Left-Drag temporarily selects PDF text / clicks links in Handwriting mode.
+    if ((event.state & GDK_CONTROL_MASK) != 0) {
         return false;
     }
     // Space+Drag pans the viewport globally in both modes.

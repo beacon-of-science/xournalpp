@@ -272,8 +272,8 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
         return true;
     }
 
-    // In Reader mode, record press point for click-vs-drag disambiguation (note badges / links vs text selection).
-    if (MainWindow* win = control->getWindow(); win && win->isReaderMode()) {
+    // Record press point whenever PDF selection tool is active (Reading mode or Handwriting Ctrl-temp-select).
+    if (xoj::tool::isPdfSelectionTool(h->getToolType())) {
         this->readerPressPending = true;
         this->readerPressX = x;
         this->readerPressY = y;
@@ -804,7 +804,8 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         doc->lock();
         this->eraser->finalize();
         doc->unlock();
-        if (this->settings && this->settings->isEraserAutoSwitchBack()) {
+        MainWindow* win = this->xournal->getControl()->getWindow();
+        if (this->settings && this->settings->isEraserAutoSwitchBack() && (!win || !win->isReaderMode())) {
             ToolHandler* th = this->xournal->getControl()->getToolHandler();
             if (th && th->getToolType() == TOOL_ERASER) {
                 ToolType back = th->getLastWritingToolType();
@@ -813,7 +814,7 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
                 }
                 th->selectTool(back);
                 th->fireToolChanged();
-                if (auto* win = this->xournal->getControl()->getWindow()) {
+                if (win) {
                     win->syncToolbarForToolState(true);
                 }
             }
@@ -866,30 +867,33 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
     if (wasReaderClick && !madeTextSelection) {
         const double px = pos.x / xournal->getZoom();
         const double py = pos.y / xournal->getZoom();
-        if (tryOpenStickyNoteAt(px, py)) {
-            pdfToolbox->userCancelSelection();
-            return true;
-        }
-        if (tryDirectJumpLinkAt(px, py)) {
-            pdfToolbox->userCancelSelection();
-            return true;
-        }
-        if (tryOpenTextMarkupAt(px, py)) {
-            pdfToolbox->userCancelSelection();
-            return true;
+        if (control->getWindow()->isReaderMode()) {
+            if (tryOpenStickyNoteAt(px, py)) {
+                pdfToolbox->userCancelSelection();
+                return true;
+            }
+            if (tryDirectJumpLinkAt(px, py)) {
+                pdfToolbox->userCancelSelection();
+                return true;
+            }
+            if (tryOpenTextMarkupAt(px, py)) {
+                pdfToolbox->userCancelSelection();
+                return true;
+            }
+        } else if (pos.isControlDown()) {
+            if (tryDirectJumpLinkAt(px, py) || tryOpenStickyNoteAt(px, py)) {
+                pdfToolbox->userCancelSelection();
+                return true;
+            }
         }
     }
 
     ToolType toolType = control->getToolHandler()->getActiveTool()->getToolType();
     if (xoj::tool::isPdfSelectionTool(toolType) && !madeTextSelection) {
         const double zoom = xournal->getZoom();
-        auto& pdfDoc = this->xournal->getDocument()->getPdfDocument();
         if (this->getPage()->getPdfPageNr() != npos) {
-            if (control->getWindow()->isReaderMode()) {
+            if (control->getWindow()->isReaderMode() || pos.isControlDown()) {
                 tryDirectJumpLinkAt(pos.x / zoom, pos.y / zoom);
-            } else {
-                auto page = pdfDoc.getPage(this->getPage()->getPdfPageNr());
-                displayLinkPopover(page, pos.x / zoom, pos.y / zoom);
             }
         }
     }

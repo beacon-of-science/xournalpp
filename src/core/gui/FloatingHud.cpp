@@ -9,6 +9,7 @@
 #include "control/ScrollHandler.h"
 #include "control/settings/Settings.h"
 #include "control/zoom/ZoomControl.h"
+#include "gui/DpiScale.h"
 #include "gui/MainWindow.h"
 #include "gui/PageView.h"
 #include "gui/XournalView.h"
@@ -31,8 +32,10 @@ struct HudGlyphData {
 };
 
 GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockPtr = nullptr) {
+    GtkWidget* refWin = win ? win->getWindow() : nullptr;
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, 24, 24);
+    const int boxSz = StudioDpi::dp(17.0, refWin);
+    gtk_widget_set_size_request(area, boxSz, boxSz);
     auto* data = new HudGlyphData{win, glyph, modeIsDockPtr};
     g_signal_connect_data(
             area, "draw",
@@ -42,52 +45,52 @@ GtkWidget* makeHudGlyphWidget(MainWindow* win, HudGlyph glyph, bool* modeIsDockP
                 const int height = gtk_widget_get_allocated_height(w);
                 const double cx = width * 0.5;
                 const double cy = height * 0.5;
+                const double s = std::min(width, height) / 24.0;
 
                 const bool dark = d->win && d->win->isDarkTheme();
                 if (dark) {
                     cairo_set_source_rgba(cr, 0.89, 0.91, 0.95, 0.92);
                 } else {
-                    // Prototype primary icon color: #24344A
                     cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.92);
                 }
-                cairo_set_line_width(cr, 2.1);
+                cairo_set_line_width(cr, std::max(1.5, 2.1 * s));
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
                 switch (d->glyph) {
                     case HudGlyph::Prev:
-                        cairo_move_to(cr, cx + 3.2, cy - 5.5);
-                        cairo_line_to(cr, cx - 2.6, cy);
-                        cairo_line_to(cr, cx + 3.2, cy + 5.5);
+                        cairo_move_to(cr, cx + 3.2 * s, cy - 5.5 * s);
+                        cairo_line_to(cr, cx - 2.6 * s, cy);
+                        cairo_line_to(cr, cx + 3.2 * s, cy + 5.5 * s);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::Next:
-                        cairo_move_to(cr, cx - 3.2, cy - 5.5);
-                        cairo_line_to(cr, cx + 2.6, cy);
-                        cairo_line_to(cr, cx - 3.2, cy + 5.5);
+                        cairo_move_to(cr, cx - 3.2 * s, cy - 5.5 * s);
+                        cairo_line_to(cr, cx + 2.6 * s, cy);
+                        cairo_line_to(cr, cx - 3.2 * s, cy + 5.5 * s);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ZoomOut:
-                        cairo_move_to(cr, cx - 5.5, cy);
-                        cairo_line_to(cr, cx + 5.5, cy);
+                        cairo_move_to(cr, cx - 5.5 * s, cy);
+                        cairo_line_to(cr, cx + 5.5 * s, cy);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ZoomIn:
-                        cairo_move_to(cr, cx - 5.5, cy);
-                        cairo_line_to(cr, cx + 5.5, cy);
-                        cairo_move_to(cr, cx, cy - 5.5);
-                        cairo_line_to(cr, cx, cy + 5.5);
+                        cairo_move_to(cr, cx - 5.5 * s, cy);
+                        cairo_line_to(cr, cx + 5.5 * s, cy);
+                        cairo_move_to(cr, cx, cy - 5.5 * s);
+                        cairo_line_to(cr, cx, cy + 5.5 * s);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::ModeToggle: {
                         const bool isDock = d->modeIsDockPtr && *d->modeIsDockPtr;
-                        cairo_rectangle(cr, cx - 6.4, cy - 5.4, 12.8, 10.8);
+                        cairo_rectangle(cr, cx - 6.4 * s, cy - 5.4 * s, 12.8 * s, 10.8 * s);
                         cairo_stroke(cr);
                         if (isDock) {
-                            cairo_rectangle(cr, cx - 4.4, cy - 3.6, 8.8, 2.4);
+                            cairo_rectangle(cr, cx - 4.4 * s, cy - 3.6 * s, 8.8 * s, 2.4 * s);
                             cairo_fill(cr);
                         } else {
-                            cairo_rectangle(cr, cx - 4.4, cy - 3.4, 2.8, 6.8);
+                            cairo_rectangle(cr, cx - 4.4 * s, cy - 3.4 * s, 2.8 * s, 6.8 * s);
                             cairo_fill(cr);
                         }
                         break;
@@ -307,22 +310,46 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_widget_hide(this->jumpBackBtn);
     gtk_widget_hide(this->jumpBackSep);
 
-    // Compact "适宽" toggle beside zoom controls
-    this->fitWidthBtn = gtk_toggle_button_new_with_label("适宽");
+    // Prominent Drawboard-style quick zoom buttons: "自适应" & "100% 原大"
+    this->fitWidthBtn = gtk_toggle_button_new_with_label("自适应");
     gtk_button_set_relief(GTK_BUTTON(this->fitWidthBtn), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->fitWidthBtn, FALSE);
-    gtk_widget_set_tooltip_text(this->fitWidthBtn, "自动适合页面宽度（关闭时保持手动缩放比例）");
+    gtk_widget_set_tooltip_text(this->fitWidthBtn, "自适应页面宽度缩放（随窗口/侧栏自动适配最佳阅读宽度）");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->fitWidthBtn), "hud-fit-btn");
-    g_signal_connect(this->fitWidthBtn, "toggled",
-                     G_CALLBACK(+[](GtkToggleButton* tb, gpointer selfPtr) {
-                         auto* self = static_cast<FloatingHud*>(selfPtr);
-                         if (self->syncingFitWidth || !self->control || !self->control->getZoomControl()) {
-                             return;
-                         }
-                         self->control->getZoomControl()->setZoomFitMode(gtk_toggle_button_get_active(tb) != FALSE);
-                         self->notifyActivity();
-                     }),
-                     this);
+    auto onFitToggled = +[](GtkToggleButton* tb, gpointer selfPtr) {
+        auto* self = static_cast<FloatingHud*>(selfPtr);
+        if (self->syncingFitWidth || !self->control || !self->control->getZoomControl()) {
+            return;
+        }
+        auto* zc = self->control->getZoomControl();
+        const bool on = gtk_toggle_button_get_active(tb) != FALSE;
+        if (on) {
+            zc->updateZoomFitValue();
+        }
+        zc->setZoomFitMode(on);
+        self->updateZoomLabel();
+        self->notifyActivity();
+    };
+    g_signal_connect(this->fitWidthBtn, "toggled", G_CALLBACK(onFitToggled), this);
+
+    this->zoom100Btn = gtk_toggle_button_new_with_label("100% 原大");
+    gtk_button_set_relief(GTK_BUTTON(this->zoom100Btn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->zoom100Btn, FALSE);
+    gtk_widget_set_tooltip_text(this->zoom100Btn, "按文章 100% 原大小缩放（严格跟随系统显示器 DPI）");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->zoom100Btn), "hud-fit-btn");
+    auto on100Toggled = +[](GtkToggleButton*, gpointer selfPtr) {
+        auto* self = static_cast<FloatingHud*>(selfPtr);
+        if (self->syncingZoom100 || !self->control || !self->control->getZoomControl()) {
+            return;
+        }
+        auto* zc = self->control->getZoomControl();
+        zc->setZoomFitMode(false);
+        auto r = zc->getVisibleRect();
+        zc->animateZoomTo(zc->getZoom100Value(), {r.width * 0.5, r.height * 0.5});
+        self->updateZoomLabel();
+        self->notifyActivity();
+    };
+    g_signal_connect(this->zoom100Btn, "toggled", G_CALLBACK(on100Toggled), this);
 
     gtk_box_pack_start(GTK_BOX(box), this->jumpBackBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), this->jumpBackSep, FALSE, FALSE, 2);
@@ -333,13 +360,16 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_box_pack_start(GTK_BOX(box), btnZoomOut, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomMenu, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), btnZoomIn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), makeHudSeparator(), FALSE, FALSE, 3);
     gtk_box_pack_start(GTK_BOX(box), this->fitWidthBtn, FALSE, FALSE, 2);
+    gtk_box_pack_start(GTK_BOX(box), this->zoom100Btn, FALSE, FALSE, 2);
 
     this->container = eventBox;
     gtk_widget_set_halign(this->container, GTK_ALIGN_END);
     gtk_widget_set_valign(this->container, GTK_ALIGN_END);
-    gtk_widget_set_margin_end(this->container, 24);
-    gtk_widget_set_margin_bottom(this->container, 24);
+    GtkWidget* refWin = mainWindow ? mainWindow->getWindow() : nullptr;
+    gtk_widget_set_margin_end(this->container, StudioDpi::dp(16.0, refWin));
+    gtk_widget_set_margin_bottom(this->container, StudioDpi::dp(16.0, refWin));
     gtk_widget_set_opacity(this->container, this->currOpacity);
 
     gtk_overlay_add_overlay(this->overlay, this->container);
@@ -625,6 +655,10 @@ void FloatingHud::refreshZoomPopoverState() {
 FloatingHud::~FloatingHud() {
     stopFade();
     stopAutoHideTimer();
+    if (this->modeFadeInDelayTimerId != 0) {
+        g_source_remove(this->modeFadeInDelayTimerId);
+        this->modeFadeInDelayTimerId = 0;
+    }
     if (this->jumpBackTimerId != 0) {
         g_source_remove(this->jumpBackTimerId);
         this->jumpBackTimerId = 0;
@@ -769,10 +803,16 @@ void FloatingHud::updateZoomLabel() {
     const int percent = static_cast<int>(std::lround(zc->getZoomReal() * 100.0));
     std::string txt = std::to_string(percent) + "%";
     gtk_label_set_text(GTK_LABEL(this->zoomLabel), txt.c_str());
+    const bool isFit = zc->isZoomFitMode();
     if (this->fitWidthBtn) {
         this->syncingFitWidth = true;
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->fitWidthBtn), zc->isZoomFitMode());
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->fitWidthBtn), isFit);
         this->syncingFitWidth = false;
+    }
+    if (this->zoom100Btn) {
+        this->syncingZoom100 = true;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->zoom100Btn), !isFit && std::abs(percent - 100) <= 1);
+        this->syncingZoom100 = false;
     }
 }
 
@@ -791,10 +831,14 @@ void FloatingHud::setSuppressed(bool sup) {
     }
     if (this->suppressed) {
         stopAutoHideTimer();
-    if (this->jumpBackTimerId != 0) {
-        g_source_remove(this->jumpBackTimerId);
-        this->jumpBackTimerId = 0;
-    }
+        if (this->modeFadeInDelayTimerId != 0) {
+            g_source_remove(this->modeFadeInDelayTimerId);
+            this->modeFadeInDelayTimerId = 0;
+        }
+        if (this->jumpBackTimerId != 0) {
+            g_source_remove(this->jumpBackTimerId);
+            this->jumpBackTimerId = 0;
+        }
         stopFade();
         if (this->zoomPopover) {
             gtk_popover_popdown(GTK_POPOVER(this->zoomPopover));
@@ -810,12 +854,21 @@ void FloatingHud::setSuppressed(bool sup) {
     }
 }
 
+void FloatingHud::transitionForWorkspaceMode(bool toReading) {
+    (void)toReading;
+    if (!this->container || this->suppressed) {
+        return;
+    }
+    // Keep prominent zoom controls ("自适应" & "100% 原大") persistently visible in both modes
+    notifyActivity();
+}
+
 void FloatingHud::notifyActivity() {
     if (!this->container || this->suppressed) {
         return;
     }
     gtk_overlay_set_overlay_pass_through(this->overlay, this->container, FALSE);
-    fadeTo(1.0, FADE_IN_MS);
+    fadeTo(0.98, FADE_IN_MS);
     scheduleAutoHide();
 }
 
@@ -828,8 +881,8 @@ void FloatingHud::notifyPenDown() {
         g_source_remove(this->jumpBackTimerId);
         this->jumpBackTimerId = 0;
     }
-    gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
-    fadeTo(0.0, isReduceMotionEnabled() ? 0 : PEN_DOWN_FADE_OUT_MS);
+    gtk_overlay_set_overlay_pass_through(this->overlay, this->container, FALSE);
+    fadeTo(0.38, isReduceMotionEnabled() ? 0 : PEN_DOWN_FADE_OUT_MS);
 }
 
 void FloatingHud::stopFade() {
@@ -922,8 +975,9 @@ gboolean FloatingHud::onFadeTick(GtkWidget*, GdkFrameClock*, gpointer userData) 
 gboolean FloatingHud::onAutoHideTimeout(gpointer userData) {
     auto* self = static_cast<FloatingHud*>(userData);
     self->hideTimerId = 0;
-    if (!self->pointerInside && !self->popoverOpen) {
-        self->fadeTo(0.0, FADE_OUT_MS);
+    if (!self->pointerInside && !self->popoverOpen && !self->suppressed) {
+        // Stay persistently visible at crisp 92% opacity so "自适应" and "100% 原大" stay clear and one click away
+        self->fadeTo(0.92, FADE_OUT_MS);
     }
     return G_SOURCE_REMOVE;
 }

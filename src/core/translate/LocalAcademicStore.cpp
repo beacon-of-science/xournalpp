@@ -25,9 +25,11 @@ namespace AcademicTranslate {
 namespace {
 
 const std::vector<DomainGlossaryPreset> kDomainPresets = {
+        {"all_science", "全学科（物理·医学·AI·EEG）"},
         {"eeg_bci", "EEG / 脑机接口"},
         {"cs_ai", "计算机 / AI"},
         {"math_phys", "高数 / 物理"},
+        {"med_bio", "医学 / 生命科学"},
         {"general", "通用学术"},
         {"off", "关闭术语"},
 };
@@ -97,6 +99,59 @@ constexpr TermSpec kEegBciTerms[] = {
         {"session", "实验会次 / 阶段", "/ˈseʃən/", "n.", "跨日或同日的一次完整采集流程"},
         {"headset", "脑电帽 / 头戴设备", "", "n.", "佩戴于头皮上的采集装置"},
         {"montage", "导联排布", "", "n.", "电极在头皮上的空间排列方案"},
+        {"eeg", "脑电图 (EEG)", "/ˌiː iː ˈdʒiː/", "abbr.", "Electroencephalogram，头皮记录的大脑电活动信号"},
+        {"bci", "脑机接口 (BCI)", "/ˌbiː siː ˈaɪ/", "abbr.", "Brain-Computer Interface，直接连接脑信号与外部设备"},
+        {"p300", "P300 电位", "", "abbr.", "刺激后约 300ms 出现的 ERP 正波，常用于拼写器与注意力检测"},
+        {"n100", "N100 电位", "", "abbr.", "刺激后约 100ms 出现的早期感觉诱发负波"},
+        {"n200", "N200 电位", "", "abbr.", "刺激后约 200ms 出现的视觉/听觉失匹配或冲突相关负波"},
+        {"n400", "N400 电位", "", "abbr.", "语义加工违背引发的约 400ms 负波成分"},
+        {"mmn", "失匹配负波 (MMN)", "", "abbr.", "Mismatch Negativity，自动变化检测相关脑电成分"},
+        {"snr", "信噪比 (SNR)", "/ˌes en ˈɑːr/", "abbr.", "Signal-to-Noise Ratio，信号与噪声功率比"},
+        {"erd", "事件相关去同步 (ERD)", "", "abbr.", "Event-Related Desynchronization，频带能量下降"},
+        {"ers", "事件相关同步 (ERS)", "", "abbr.", "Event-Related Synchronization，频带能量上升"},
+        {"erp", "事件相关电位 (ERP)", "", "abbr.", "Event-Related Potential，事件锁时平均脑电成分"},
+        {"ssvep", "稳态视觉诱发电位 (SSVEP)", "", "abbr.", "Steady-State Visual Evoked Potential"},
+        {"mi", "运动想象 (MI)", "", "abbr.", "Motor Imagery，BCI 经典内源范式"},
+        {"ica", "独立成分分析 (ICA)", "", "abbr.", "Independent Component Analysis，常用去伪迹算法"},
+        {"csp", "共空间模式 (CSP)", "", "abbr.", "Common Spatial Pattern，MI 经典空间滤波"},
+        {"car", "全脑平均参考 (CAR)", "", "abbr.", "Common Average Reference，EEG 常用重参考方法"},
+        {"psd", "功率谱密度 (PSD)", "", "abbr.", "Power Spectral Density"},
+        {"fft", "快速傅里叶变换 (FFT)", "", "abbr.", "Fast Fourier Transform"},
+        {"stft", "短时傅里叶变换 (STFT)", "", "abbr.", "Short-Time Fourier Transform"},
+        {"eog", "眼电图 (EOG)", "", "abbr.", "Electrooculogram，用于记录/去除眨眼眼动伪迹"},
+        {"emg", "肌电图 (EMG)", "", "abbr.", "Electromyogram，肌肉电活动"},
+        {"ecg", "心电图 (ECG)", "", "abbr.", "Electrocardiogram，心电伪迹来源之一"},
+        {"fmri", "功能磁共振成像 (fMRI)", "", "abbr.", "Functional MRI，血氧水平依赖脑成像"},
+        {"fnirs", "功能近红外光谱 (fNIRS)", "", "abbr.", "Functional Near-Infrared Spectroscopy"},
+        {"meg", "脑磁图 (MEG)", "", "abbr.", "Magnetoencephalography"},
+        {"baseline", "基线", "/ˈbeɪslaɪn/", "n.", "刺激前用于校准电平的参考时间段"},
+        {"baselines", "基线", "/ˈbeɪslaɪnz/", "n.", "baseline 的复数"},
+        {"bandpass", "带通", "", "adj.", "仅保留目标频段（如 8–30 Hz）"},
+        {"filter", "滤波器 / 滤波", "/ˈfɪltər/", "n./v.", "抑制不需要的频率成分"},
+        {"filtered", "滤波后的", "", "adj.", "已通过滤波器处理的信号"},
+        {"filtering", "滤波", "", "n.", "信号频率筛选处理"},
+        {"power", "功率 / 能量", "/ˈpaʊər/", "n.", "EEG 某频段信号的幅值平方或谱能量"},
+        {"band", "频段 / 频带", "/bænd/", "n.", "如 α/β/γ 频段"},
+        {"alpha", "α 频段 (8–13 Hz)", "/ˈælfə/", "n.", "静息闭眼与注意调控相关脑电节律"},
+        {"beta", "β 频段 (13–30 Hz)", "/ˈbeɪtə/", "n.", "运动规划与认知负荷相关节律"},
+        {"gamma", "γ 频段 (>30 Hz)", "/ˈɡæmə/", "n.", "高频认知整合相关脑电节律"},
+        {"theta", "θ 频段 (4–8 Hz)", "/ˈθeɪtə/", "n.", "记忆编码、困倦与前额调控相关节律"},
+        {"delta", "δ 频段 (0.5–4 Hz)", "/ˈdeltə/", "n.", "慢波睡眠或低频漂移相关频段"},
+        {"rhythm", "节律", "/ˈrɪðəm/", "n.", "周期性脑电振荡模式"},
+        {"oscillation", "神经振荡", "", "n.", "神经元群体同步放电形成的波动"},
+        {"scalp", "头皮", "/skælp/", "n.", "无创 EEG 电极贴附表面"},
+        {"topography", "脑电地形图", "", "n.", "能量或幅值在头皮空间上的分布图"},
+        {"sensorimotor", "感觉运动皮层", "", "adj.", "MI 范式核心激活脑区"},
+        {"prefrontal", "前额叶", "", "adj.", "执行控制与工作记忆相关脑区"},
+        {"stimulus", "刺激", "/ˈstɪmjʊləs/", "n.", "诱发脑电反应的视觉/听觉/触觉事件"},
+        {"stimuli", "刺激（复数）", "/ˈstɪmjʊlaɪ/", "n.", "stimulus 的复数"},
+        {"onset", "刺激起始时刻", "/ˈɒnset/", "n.", "标记事件触发的 0ms 时间点"},
+        {"cue", "提示信号", "/kjuː/", "n.", "任务开始前的视觉或听觉线索"},
+        {"feedback", "反馈", "/ˈfiːdbæk/", "n.", "闭环 BCI 中回传给被试的结果指示"},
+        {"calibration", "校准", "", "n.", "正式实验前的个性化模型适配阶段"},
+        {"decoding", "解码", "", "n.", "从脑信号中反推意图或认知状态"},
+        {"downsample", "降采样", "", "v.", "降低信号采样率以减少计算量"},
+        {"resample", "重采样", "", "v.", "改变离散信号的采样频率"},
 };
 
 // --- Computer Science / AI domain termbase (35+ core terms) ---
@@ -136,6 +191,24 @@ constexpr TermSpec kCsAiTerms[] = {
         {"scalability", "可扩展性", "", "n.", "随数据或算力规模增长的适应能力"},
         {"encoder", "编码器", "", "n.", "将输入映射为潜空间表示的模块"},
         {"decoder", "解码器", "", "n.", "将潜空间表示重建或生成输出的模块"},
+        {"llm", "大语言模型 (LLM)", "", "abbr.", "Large Language Model"},
+        {"vlm", "视觉语言模型 (VLM)", "", "abbr.", "Vision-Language Model"},
+        {"cnn", "卷积神经网络 (CNN)", "", "abbr.", "Convolutional Neural Network"},
+        {"rnn", "循环神经网络 (RNN)", "", "abbr.", "Recurrent Neural Network"},
+        {"lstm", "长短期记忆网络 (LSTM)", "", "abbr.", "Long Short-Term Memory"},
+        {"mlp", "多层感知机 (MLP)", "", "abbr.", "Multilayer Perceptron"},
+        {"vit", "视觉 Transformer (ViT)", "", "abbr.", "Vision Transformer"},
+        {"gnn", "图神经网络 (GNN)", "", "abbr.", "Graph Neural Network"},
+        {"rl", "强化学习 (RL)", "", "abbr.", "Reinforcement Learning"},
+        {"sota", "当前最佳 (SOTA)", "", "abbr.", "State of the Art"},
+        {"gpu", "图形处理器 (GPU)", "", "abbr.", "Graphics Processing Unit"},
+        {"cpu", "中央处理器 (CPU)", "", "abbr.", "Central Processing Unit"},
+        {"iou", "交并比 (IoU)", "", "abbr.", "Intersection over Union"},
+        {"auc", "曲线下面积 (AUC)", "", "abbr.", "Area Under Curve"},
+        {"roc", "受试者工作特征曲线 (ROC)", "", "abbr.", "Receiver Operating Characteristic"},
+        {"nlp", "自然语言处理 (NLP)", "", "abbr.", "Natural Language Processing"},
+        {"rag", "检索增强生成 (RAG)", "", "abbr.", "Retrieval-Augmented Generation"},
+        {"lora", "低秩适配微调 (LoRA)", "", "abbr.", "Low-Rank Adaptation"},
 };
 
 // --- Math / Physics domain termbase (35+ core terms) ---
@@ -175,6 +248,64 @@ constexpr TermSpec kMathPhysTerms[] = {
         {"phase", "相位", "/feɪz/", "n.", "周期波形在时间轴上的角度位置"},
         {"frequency", "频率", "/ˈfriːkwənsi/", "n.", "单位时间内的周期次数 (Hz)"},
         {"approximation", "近似 / 逼近", "", "n.", "用较简单表达式拟合复杂对象"},
+        {"ode", "常微分方程 (ODE)", "", "abbr.", "Ordinary Differential Equation"},
+        {"pde", "偏微分方程 (PDE)", "", "abbr.", "Partial Differential Equation"},
+        {"svd", "奇异值分解 (SVD)", "", "abbr.", "Singular Value Decomposition"},
+        {"pca", "主成分分析 (PCA)", "", "abbr.", "Principal Component Analysis"},
+        {"mse", "均方误差 (MSE)", "", "abbr.", "Mean Squared Error"},
+        {"rmse", "均方根误差 (RMSE)", "", "abbr.", "Root Mean Squared Error"},
+        {"pdf", "概率密度函数 (PDF)", "", "abbr.", "Probability Density Function"},
+        {"cdf", "累积分布函数 (CDF)", "", "abbr.", "Cumulative Distribution Function"},
+        {"mle", "最大似然估计 (MLE)", "", "abbr.", "Maximum Likelihood Estimation"},
+        {"hamiltonian", "哈密顿量 / 哈密顿算符", "/ˌhæmɪlˈtoʊniən/", "n.", "经典力学与量子力学中描述系统总能量的算符或函数"},
+        {"lagrangian", "拉格朗日量", "/ləˈɡrɑːndʒiən/", "n.", "动能与势能之差 L = T - V"},
+        {"quantum", "量子", "/ˈkwɒntəm/", "n./adj.", "物理量不可再分的最小离散单元"},
+        {"wavefunction", "波函数", "", "n.", "量子力学中刻画粒子状态概率幅的函数"},
+        {"diffraction", "衍射", "/dɪˈfrækʃən/", "n.", "波绕过障碍物或通过狭缝发生偏折干涉"},
+        {"superconductivity", "超导性", "", "n.", "低温下电阻消失与完全抗磁性的宏观量子态"},
+        {"thermodynamics", "热力学", "", "n.", "研究热、功、熵及能量转化的物理学分支"},
+        {"enthalpy", "焓", "/ˈenθælpi/", "n.", "热力学状态函数 H = U + pV"},
+        {"magnetic flux", "磁通量", "", "n.", "穿过曲面的磁感应强度通量"},
+        {"qed", "量子电动力学 (QED)", "", "abbr.", "Quantum Electrodynamics"},
+        {"qcd", "量子色动力学 (QCD)", "", "abbr.", "Quantum Chromodynamics"},
+        {"nmr", "核磁共振 (NMR)", "", "abbr.", "Nuclear Magnetic Resonance"},
+        {"xrd", "X 射线衍射 (XRD)", "", "abbr.", "X-Ray Diffraction"},
+        {"sem", "扫描电子显微镜 (SEM)", "", "abbr.", "Scanning Electron Microscope"},
+        {"tem", "透射电子显微镜 (TEM)", "", "abbr.", "Transmission Electron Microscope"},
+};
+
+// --- Medicine & Life Sciences domain termbase ---
+constexpr TermSpec kMedBioTerms[] = {
+        {"apoptosis", "细胞凋亡", "/ˌæpəpˈtoʊsɪs/", "n.", "受基因调控的程序性细胞死亡"},
+        {"pathogenesis", "发病机制 / 致病机理", "/ˌpæθoʊˈdʒenəsɪs/", "n.", "疾病发生与发展的生物学过程"},
+        {"homeostasis", "稳态 / 内环境稳定", "/ˌhoʊmioʊˈsteɪsɪs/", "n.", "机体维持内部理化环境相对恒定的机制"},
+        {"placebo", "安慰剂", "/pləˈsiːboʊ/", "n.", "临床试验中不含活性成分的对照制剂"},
+        {"inflammation", "炎症", "/ˌɪnfləˈmeɪʃən/", "n.", "组织对损伤或感染的防御反应"},
+        {"carcinoma", "癌", "/ˌkɑːrsɪˈnoʊmə/", "n.", "起源于上皮组织的恶性肿瘤"},
+        {"meta-analysis", "荟萃分析 / Meta 分析", "", "n.", "对多项独立研究结果的定量综合评估"},
+        {"biomarker", "生物标志物", "", "n.", "可用于诊断、预后或疗效评价的客观指标"},
+        {"pharmacokinetics", "药代动力学 (PK)", "", "n.", "药物在体内的吸收、分布、代谢与排泄过程"},
+        {"syndrome", "综合征", "/ˈsɪndroʊm/", "n.", "一组同时出现的典型症状和体征"},
+        {"prognosis", "预后", "/prɒɡˈnoʊsɪs/", "n.", "对疾病病程和转归的预测判断"},
+        {"incidence", "发病率", "/ˈɪnsɪdəns/", "n.", "一定时期内新发病例占风险人群比例"},
+        {"prevalence", "患病率", "/ˈprevələns/", "n.", "某时点现存病例占总人口比例"},
+        {"sensitivity", "灵敏度 / 敏感性", "/ˌsensəˈtɪvəti/", "n.", "真阳性率 TP / (TP + FN)"},
+        {"specificity", "特异度 / 特异性", "/ˌspesɪˈfɪsəti/", "n.", "真阴性率 TN / (TN + FP)"},
+        {"mri", "磁共振成像 (MRI)", "", "abbr.", "Magnetic Resonance Imaging"},
+        {"ct", "计算机断层扫描 (CT)", "", "abbr.", "Computed Tomography"},
+        {"pet", "正电子发射断层成像 (PET)", "", "abbr.", "Positron Emission Tomography"},
+        {"icu", "重症监护室 (ICU)", "", "abbr.", "Intensive Care Unit"},
+        {"rct", "随机对照试验 (RCT)", "", "abbr.", "Randomized Controlled Trial"},
+        {"pcr", "聚合酶链式反应 (PCR)", "", "abbr.", "Polymerase Chain Reaction"},
+        {"qpcr", "实时荧光定量 PCR (qPCR)", "", "abbr.", "Quantitative PCR"},
+        {"elisa", "酶联免疫吸附测定 (ELISA)", "", "abbr.", "Enzyme-Linked Immunosorbent Assay"},
+        {"crispr", "CRISPR 基因编辑系统", "", "abbr.", "Clustered Regularly Interspaced Short Palindromic Repeats"},
+        {"cns", "中枢神经系统 (CNS)", "", "abbr.", "Central Nervous System"},
+        {"atp", "三磷酸腺苷 (ATP)", "", "abbr.", "Adenosine Triphosphate，细胞直接能源分子"},
+        {"mrna", "信使 RNA (mRNA)", "", "abbr.", "Messenger Ribonucleic Acid"},
+        {"or", "比值比 (OR)", "", "abbr.", "Odds Ratio，病例对照研究常用效应量"},
+        {"ci", "置信区间 (CI)", "", "abbr.", "Confidence Interval，如 95% CI"},
+        {"hr", "风险比 (HR)", "", "abbr.", "Hazard Ratio，生存分析核心指标"},
 };
 
 // --- General high-frequency academic English dictionary with phonetics ---
@@ -263,15 +394,52 @@ constexpr TermSpec kGeneralAcademicDict[] = {
         {"using", "使用 / 采用", "/ˈjuːzɪŋ/", "prep.", "表示所用方法"},
 };
 
-std::string toLowerTrim(const std::string& raw) {
+std::string normalizePathKey(const std::string& rawPath) {
+    std::string out = rawPath;
+    for (char& c: out) {
+        if (c == '\\') c = '/';
+        else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+std::string stripOuterPunctImpl(const std::string& raw) {
+    auto isTrimByte = [](unsigned char c) {
+        return std::isspace(c) || c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' ||
+               c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '"' || c == '\'';
+    };
     size_t a = 0;
-    while (a < raw.size() && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+    while (a < raw.size() && isTrimByte(static_cast<unsigned char>(raw[a]))) ++a;
     size_t b = raw.size();
-    while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+    while (b > a && isTrimByte(static_cast<unsigned char>(raw[b - 1]))) --b;
+    std::string s = raw.substr(a, b - a);
+    // Strip common UTF-8 curly quotes / CJK punctuation at edges
+    const char* u8Edges[] = {"\xe2\x80\x9c", "\xe2\x80\x9d", "\xe2\x80\x98", "\xe2\x80\x99",
+                             "\xe3\x80\x82", "\xef\xbc\x8c", "\xef\xbc\x9b", "\xef\xbc\x9a",
+                             "\xef\xbc\x88", "\xef\xbc\x89"};
+    bool changed = true;
+    while (changed && !s.empty()) {
+        changed = false;
+        for (const char* p: u8Edges) {
+            if (s.size() >= 3 && s.compare(0, 3, p) == 0) {
+                s.erase(0, 3);
+                changed = true;
+            }
+            if (s.size() >= 3 && s.compare(s.size() - 3, 3, p) == 0) {
+                s.erase(s.size() - 3, 3);
+                changed = true;
+            }
+        }
+    }
+    return s;
+}
+
+std::string toLowerTrim(const std::string& raw) {
+    const std::string stripped = stripOuterPunctImpl(raw);
     std::string out;
-    out.reserve(b - a);
-    for (size_t i = a; i < b; ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    out.reserve(stripped.size());
+    for (unsigned char c: stripped) {
+        out.push_back(static_cast<char>(std::tolower(c)));
     }
     return out;
 }
@@ -444,14 +612,35 @@ void LocalAcademicStore::ensureInitializedLocked() {
             "  translation TEXT NOT NULL,"
             "  updated_at INTEGER,"
             "  PRIMARY KEY(domain, term)"
+            ");"
+            "CREATE TABLE IF NOT EXISTS store_meta ("
+            "  k TEXT PRIMARY KEY,"
+            "  v INTEGER NOT NULL"
+            ");"
+            "CREATE TABLE IF NOT EXISTS file_workspace_mode ("
+            "  norm_path TEXT PRIMARY KEY,"
+            "  mode INTEGER NOT NULL,"
+            "  updated_at INTEGER"
             ");";
     char* err = nullptr;
     sqlite3_exec(this->db, kSchemaSql, nullptr, nullptr, &err);
     if (err) sqlite3_free(err);
+
+    sqlite3_stmt* revStmt = nullptr;
+    if (sqlite3_prepare_v2(this->db, "SELECT v FROM store_meta WHERE k = 'glossary_rev' LIMIT 1;", -1, &revStmt,
+                           nullptr) == SQLITE_OK) {
+        if (sqlite3_step(revStmt) == SQLITE_ROW) {
+            this->glossaryRev = static_cast<uint64_t>(std::max<sqlite3_int64>(1, sqlite3_column_int64(revStmt, 0)));
+        }
+        sqlite3_finalize(revStmt);
+    }
 }
 
 void LocalAcademicStore::loadExternalTsvLocked() {
-    const std::string tsvPath = getInstallRelativePath("share/xournalpp/dict/academic_dict.tsv");
+    std::string tsvPath = getInstallRelativePath("share/xournalpp/dict/academic_dict.tsv");
+    if (tsvPath.empty()) {
+        tsvPath = getInstallRelativePath("share/xournalpp/ui/dict/academic_dict.tsv");
+    }
     if (tsvPath.empty()) {
         return;
     }
@@ -459,9 +648,14 @@ void LocalAcademicStore::loadExternalTsvLocked() {
     if (!ifs.is_open()) {
         return;
     }
+    this->externalDictEntries.clear();
+    this->externalDictIndex.clear();
+    this->externalDictEntries.reserve(80000);
+    this->externalDictIndex.reserve(80000);
+
     std::string line;
     size_t loaded = 0;
-    while (std::getline(ifs, line) && loaded < 120000) {
+    while (std::getline(ifs, line) && loaded < 150000) {
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> cols;
         size_t start = 0;
@@ -485,6 +679,8 @@ void LocalAcademicStore::loadExternalTsvLocked() {
                 e.meaning = cols[1];
             }
             if (!e.term.empty() && !e.meaning.empty()) {
+                const size_t idx = this->externalDictEntries.size();
+                this->externalDictIndex.try_emplace(e.term, idx);
                 this->externalDictEntries.push_back(std::move(e));
                 ++loaded;
             }
@@ -492,12 +688,21 @@ void LocalAcademicStore::loadExternalTsvLocked() {
     }
 }
 
+std::string LocalAcademicStore::stripOuterPunct(const std::string& raw) { return stripOuterPunctImpl(raw); }
+
+uint64_t LocalAcademicStore::getGlossaryRevision() {
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    return this->glossaryRev;
+}
+
 std::string LocalAcademicStore::makeCacheKey(const std::string& cleanedText, const std::string& targetLang,
                                              const std::string& providerId, const std::string& domainId,
                                              bool includeContext, const std::string& sessionGlossarySig) {
+    const uint64_t rev = LocalAcademicStore::instance().getGlossaryRevision();
     std::ostringstream oss;
-    oss << "v1|" << providerId << "|" << targetLang << "|" << domainId << "|" << (includeContext ? "1" : "0") << "|"
-        << sessionGlossarySig << "|" << cleanedText;
+    oss << "v2|grev=" << rev << "|" << providerId << "|" << targetLang << "|" << domainId << "|"
+        << (includeContext ? "1" : "0") << "|" << sessionGlossarySig << "|" << cleanedText;
     return TranslateCrypto::sha256Hex(oss.str());
 }
 
@@ -582,6 +787,94 @@ void LocalAcademicStore::pinPersistentTerm(const std::string& domain, const std:
     sqlite3_bind_text(stmt, 3, translation.c_str(), static_cast<int>(translation.size()), SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+
+    // Bump glossary revision so all prior SQLite translation cache keys invalidate immediately
+    ++this->glossaryRev;
+    sqlite3_stmt* metaStmt = nullptr;
+    if (sqlite3_prepare_v2(this->db, "INSERT OR REPLACE INTO store_meta (k, v) VALUES ('glossary_rev', ?1);", -1,
+                           &metaStmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(metaStmt, 1, static_cast<sqlite3_int64>(this->glossaryRev));
+        sqlite3_step(metaStmt);
+        sqlite3_finalize(metaStmt);
+    }
+}
+
+std::optional<int> LocalAcademicStore::lookupFileWorkspaceMode(const std::string& rawPath) {
+    if (rawPath.empty()) {
+        return std::nullopt;
+    }
+    const std::string key = normalizePathKey(rawPath);
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return std::nullopt;
+    }
+    const char* sql = "SELECT mode FROM file_workspace_mode WHERE norm_path = ?1 LIMIT 1;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(this->db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return std::nullopt;
+    }
+    sqlite3_bind_text(stmt, 1, key.c_str(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
+    std::optional<int> res;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        res = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return res;
+}
+
+void LocalAcademicStore::saveFileWorkspaceMode(const std::string& rawPath, int mode) {
+    if (rawPath.empty()) {
+        return;
+    }
+    const std::string key = normalizePathKey(rawPath);
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return;
+    }
+    const char* sql =
+            "INSERT OR REPLACE INTO file_workspace_mode (norm_path, mode, updated_at) "
+            "VALUES (?1, ?2, strftime('%s','now'));";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(this->db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return;
+    }
+    sqlite3_bind_text(stmt, 1, key.c_str(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, mode);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+}
+
+std::string LocalAcademicStore::extractCleanTermMeaning(const std::string& wordOrPhrase, const std::string& domain,
+                                                        const std::string& fallbackRenderedText) {
+    if (auto entry = lookupDictionaryEntry(wordOrPhrase, domain)) {
+        return entry->meaning;
+    }
+    std::istringstream iss(fallbackRenderedText);
+    std::string line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        size_t s = 0;
+        while (s < line.size() && (line[s] == ' ' || line[s] == '\t')) ++s;
+        line = line.substr(s);
+        if (line.empty()) continue;
+        // Skip phonetic lines like /ˈɑːrtɪfækt/
+        if (line.front() == '/' && line.back() == '/') continue;
+        if (line.rfind("US /", 0) == 0 || line.rfind("UK /", 0) == 0) continue;
+        if (line.rfind("说明：", 0) == 0 || line.rfind("（", 0) == 0) continue;
+        if (line.rfind("【", 0) == 0) {
+            const size_t rb = line.find("】");
+            if (rb != std::string::npos) {
+                std::string after = line.substr(rb + 3);  // "】" is 3 UTF-8 bytes
+                while (!after.empty() && after.front() == ' ') after.erase(0, 1);
+                if (!after.empty()) return after;
+            }
+            continue;
+        }
+        return line;
+    }
+    return {};
 }
 
 std::vector<std::pair<std::string, std::string>> LocalAcademicStore::getPersistentTerms(const std::string& domain) {
@@ -633,6 +926,24 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupDictionaryEntry(const s
             if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
         } else if (domain == "math_phys") {
             if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
+        } else if (domain == "med_bio") {
+            if (auto hit = findInTable(kMedBioTerms, cand, true)) return hit;
+        } else if (domain == "all_science" || domain == "general") {
+            if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
+            if (auto hit = findInTable(kMedBioTerms, cand, true)) return hit;
+            if (auto hit = findInTable(kEegBciTerms, cand, true)) return hit;
+            if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
+        }
+    }
+
+    // O(1) lookup inside 70k multi-disciplinary external science/medical/academic dictionary
+    {
+        std::lock_guard<std::mutex> lk(this->mu);
+        ensureInitializedLocked();
+        for (const auto& cand: cands) {
+            if (auto it = this->externalDictIndex.find(cand); it != this->externalDictIndex.end()) {
+                return this->externalDictEntries[it->second];
+            }
         }
     }
 
@@ -642,23 +953,12 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupDictionaryEntry(const s
         }
     }
 
-    // Also allow cross-domain lookup if user left it on "general"
-    if (domain == "general") {
-        for (const auto& cand: cands) {
-            if (auto hit = findInTable(kEegBciTerms, cand, true)) return hit;
-            if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
-            if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
-        }
-    }
-
-    std::lock_guard<std::mutex> lk(this->mu);
-    ensureInitializedLocked();
+    // Fallback cross-domain check
     for (const auto& cand: cands) {
-        for (const auto& e: this->externalDictEntries) {
-            if (e.term == cand) {
-                return e;
-            }
-        }
+        if (auto hit = findInTable(kEegBciTerms, cand, true)) return hit;
+        if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
+        if (auto hit = findInTable(kMedBioTerms, cand, true)) return hit;
+        if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
     }
     return std::nullopt;
 }
@@ -700,10 +1000,13 @@ std::vector<std::pair<std::string, std::string>> LocalAcademicStore::matchDomain
         collectMatchesFromTable(kCsAiTerms, textLower, out, seenEn);
     } else if (domain == "math_phys") {
         collectMatchesFromTable(kMathPhysTerms, textLower, out, seenEn);
-    } else if (domain == "general") {
+    } else if (domain == "med_bio") {
+        collectMatchesFromTable(kMedBioTerms, textLower, out, seenEn);
+    } else if (domain == "all_science" || domain == "general") {
+        collectMatchesFromTable(kMathPhysTerms, textLower, out, seenEn);
+        collectMatchesFromTable(kMedBioTerms, textLower, out, seenEn);
         collectMatchesFromTable(kEegBciTerms, textLower, out, seenEn);
         collectMatchesFromTable(kCsAiTerms, textLower, out, seenEn);
-        collectMatchesFromTable(kMathPhysTerms, textLower, out, seenEn);
     }
     if (out.size() > 10) {
         out.resize(10);
@@ -715,6 +1018,7 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
         const std::string& text, const std::string& domain,
         const std::vector<std::pair<std::string, std::string>>& sessionGlossary) {
     std::ostringstream oss;
+    oss << "【离线词典 · 仅提供术语释义】\n（未加载离线整句翻译模型，仅列出术语参考，不表达否定或整句逻辑）\n\n";
     const auto matched = matchDomainTermsInText(text, domain == "off" ? "general" : domain, sessionGlossary);
     if (!matched.empty()) {
         oss << "【命中的专业术语】\n";
@@ -751,7 +1055,7 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
     } else if (matched.empty()) {
         oss << "未在本机内置词典中匹配到词条。\n";
     }
-    oss << "\n（当前为离线兜底模式，联网后将自动使用免 Key 通道翻译整句。）";
+    oss << "\n（联网后将自动使用免 Key 通道翻译整句。）";
     return oss.str();
 }
 

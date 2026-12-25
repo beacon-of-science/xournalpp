@@ -229,6 +229,41 @@ void SettingsDialog::initMouseButtonEvents(GladeSearchpath* gladeSearchPath) {
     emplaceButton("hboxPenButton1", BUTTON_STYLUS_ONE);
     emplaceButton("hboxPenButton2", BUTTON_STYLUS_TWO);
     emplaceButton("hboxDefaultTool", BUTTON_DEFAULT);
+
+    // Build Reader Pen Behavior 3-option radio group inside Reading & Writing frame
+    if (GtkWidget* frameLbl = builder.get("lblSmartMouseStylus")) {
+        gtk_label_set_text(GTK_LABEL(frameLbl), "阅读与书写协同");
+    }
+    if (GtkWidget* cbMouse = builder.get("cbMousePanStylusWrite")) {
+        gtk_button_set_label(GTK_BUTTON(cbMouse), "手写模式下也将鼠标左键设为拖动页面（默认关闭，推荐长按空格拖动）");
+    }
+    if (GtkWidget* box = builder.get("boxSmartMouseStylus")) {
+        GtkWidget* grp = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        gtk_widget_set_margin_bottom(grp, 10);
+
+        GtkWidget* title = gtk_label_new("数位笔在阅读模式中的行为");
+        gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+        PangoAttrList* attrs = pango_attr_list_new();
+        pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_SEMIBOLD));
+        gtk_label_set_attributes(GTK_LABEL(title), attrs);
+        pango_attr_list_unref(attrs);
+        gtk_box_pack_start(GTK_BOX(grp), title, FALSE, FALSE, 0);
+
+        this->rbPenSmartInk = gtk_radio_button_new_with_label(nullptr, "智能书写（推荐） — 直接书写并保留阅读界面，浮现迷你工具栏");
+        this->rbPenSwitchHw = gtk_radio_button_new_with_label_from_widget(
+                GTK_RADIO_BUTTON(this->rbPenSmartInk), "自动切换至手写模式 — 落笔后展开完整的手写工具栏");
+        this->rbPenReadOnly = gtk_radio_button_new_with_label_from_widget(
+                GTK_RADIO_BUTTON(this->rbPenSmartInk), "纯阅读 — 数位笔仅用于选择文字和操作链接");
+
+        gtk_box_pack_start(GTK_BOX(grp), this->rbPenSmartInk, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(grp), this->rbPenSwitchHw, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(grp), this->rbPenReadOnly, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(grp), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 4);
+        gtk_widget_show_all(grp);
+
+        gtk_box_pack_start(GTK_BOX(box), grp, FALSE, FALSE, 0);
+        gtk_box_reorder_child(GTK_BOX(box), grp, 0);
+    }
 }
 
 void SettingsDialog::setDpi(int dpi) {
@@ -367,6 +402,20 @@ void SettingsDialog::load() {
     loadCheckbox("cbShowPageShadow", settings->isShowPageShadow());
     loadCheckbox("cbReduceMotion", settings->getReduceMotion());
     loadCheckbox("cbMousePanStylusWrite", settings->getMousePanStylusWrite());
+    if (this->rbPenSmartInk && this->rbPenSwitchHw && this->rbPenReadOnly) {
+        switch (settings->getReaderPenBehavior()) {
+            case ReaderPenBehavior::SwitchToHandwriting:
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->rbPenSwitchHw), TRUE);
+                break;
+            case ReaderPenBehavior::ReadOnly:
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->rbPenReadOnly), TRUE);
+                break;
+            case ReaderPenBehavior::SmartInk:
+            default:
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->rbPenSmartInk), TRUE);
+                break;
+        }
+    }
     loadCheckbox("cbHideHorizontalScrollbar", settings->getScrollbarHideType() & SCROLLBAR_HIDE_HORIZONTAL);
     loadCheckbox("cbHideVerticalScrollbar", settings->getScrollbarHideType() & SCROLLBAR_HIDE_VERTICAL);
     loadCheckbox("cbDisableScrollbarFadeout", settings->isScrollbarFadeoutDisabled());
@@ -774,6 +823,18 @@ void SettingsDialog::save() {
     settings->setShowPageShadow(getCheckbox("cbShowPageShadow"));
     settings->setReduceMotion(getCheckbox("cbReduceMotion"));
     settings->setMousePanStylusWrite(getCheckbox("cbMousePanStylusWrite"));
+    if (this->rbPenSmartInk && this->rbPenSwitchHw && this->rbPenReadOnly) {
+        if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(this->rbPenSwitchHw))) {
+            settings->setReaderPenBehavior(ReaderPenBehavior::SwitchToHandwriting);
+        } else if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(this->rbPenReadOnly))) {
+            settings->setReaderPenBehavior(ReaderPenBehavior::ReadOnly);
+        } else {
+            settings->setReaderPenBehavior(ReaderPenBehavior::SmartInk);
+        }
+        if (auto* w = control->getWindow()) {
+            w->refreshModeSegment();
+        }
+    }
     settings->setPressureGuessingEnabled(getCheckbox("cbEnablePressureInference"));
     settings->setTouchDrawingEnabled(getCheckbox("cbTouchDrawing"));
     settings->setGtkTouchInertialScrollingEnabled(!getCheckbox("cbDisableGtkInertialScroll"));

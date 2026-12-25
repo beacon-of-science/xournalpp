@@ -1,5 +1,7 @@
 #include "Layout.h"
 
+#include "gui/DpiScale.h"
+
 #include <algorithm>    // for max, lower_bound, transform
 #include <cmath>        // for abs
 #include <iterator>     // for begin, end, distance
@@ -339,7 +341,9 @@ void Layout::computePrecalculated() {
                      std::back_inserter(pc.stretchableVerticalPixelsAfterRow));
 
     auto* settings = view->getControl()->getSettings();
-    pc.paddingTop = XOURNAL_PADDING;
+    // Reserve constant DPI-scaled top clearance so floating pill/mini ink bar never overlap line 1
+    // and switching between Reading and Handwriting causes 0.0 px PDF jump.
+    pc.paddingTop = XOURNAL_PADDING + StudioDpi::dp(52.0, view->getWidget());
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {
         pc.paddingTop += round_cast<int>(gtk_adjustment_get_page_size(scrollHandling->getVertical()));

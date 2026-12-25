@@ -24,6 +24,8 @@
 #include <glib.h>         // for gpointer, gboolean, gint
 #include <gtk/gtk.h>      // for GtkWidget, GtkCheckMenu...
 
+#include "control/ToolEnums.h"
+#include "control/WorkspaceModeTypes.h"
 #include "util/Color.h"
 #include "util/Point.h"
 #include "util/XojMsgBox.h"
@@ -104,12 +106,25 @@ public:
     FloatingHud* getFloatingHud() const;
     AcademicTranslatePopover* getTranslatePopover() const;
 
+    WorkspaceMode getWorkspaceMode() const { return workspaceMode; }
+    void setWorkspaceMode(WorkspaceMode mode, bool fromStylusAutoWake = false, bool silentToast = false,
+                          bool persistForFile = true);
+    InputIntent getInputIntent() const { return currentInputIntent; }
+    void setInputIntent(InputIntent intent) { currentInputIntent = intent; }
+
+    ToolType getSmartInkToolType() const { return smartInkToolType; }
+    void setSmartInkToolType(ToolType type);
+    void notifySmartInkStrokeStart();
+    void notifySmartInkStrokeEnd();
+    void hideMiniInkBar(bool immediate = false);
+
     void setReaderMode(bool enabled, bool fromStylusAutoWake = false);
     void toggleReaderMode();
-    bool isReaderMode() const { return readerMode; }
+    bool isReaderMode() const { return workspaceMode == WorkspaceMode::Reading; }
     void showJumpBackChip(size_t fromPageIdx);
     void flashTargetRect(size_t pageIdx, const XojPdfRectangle& pdfRect);
     void refreshAnnotationsSidebar();
+    void refreshModeSegment();
     bool isSpacePanHeld() const { return spacePanHeld; }
 
     void toggleStudioMode();
@@ -137,6 +152,8 @@ public:
     bool isWin32TrueFullscreen() const;
     bool isWin32MaximizedOrFullSnap() const;
     bool isWin32CaptionDragPoint(int clientX, int clientY) const;
+    void applyDynamicCssForDpi(double uiScale);
+    void handleDpiChanged();
     GtkWidget* getSearchBarRevealer() const { return searchBarRevealer; }
     void updateSearchCardOffset();
     void toggleWin32MaximizeOrRestore();
@@ -191,6 +208,7 @@ public:
     void setDPI() const;
 
     StatusBar* getStatusBar() const { return statusbar.get(); }
+    void applyHeaderCompactForWindowWidth(int winWidth);
 
 private:
     enum class PillScaleTier { Large, Medium, Compact };
@@ -210,7 +228,6 @@ private:
     void updateTopPillVisibility();
     void scheduleTopPillScaleTierForWidth(int vpWidth);
     void applyTopPillScaleTier(PillScaleTier tier);
-    void applyHeaderCompactForWindowWidth(int winWidth);
     bool isReduceMotionEnabled() const;
     void stopSidebarAnimation();
     void finalizeSidebarHide();
@@ -272,6 +289,7 @@ private:
      * Load Overall CSS file with custom icons, other styling and potentially, user changes
      */
     static void loadMainCSS(GladeSearchpath* gladeSearchPath, const gchar* cssFilename);
+    static void reloadScaledMainCSS(double uiScale);
 
 private:
     Control* control;
@@ -363,6 +381,7 @@ private:
     GtkWidget* menuToggleIconArea = nullptr;
     GtkWidget* focusToggleIconArea = nullptr;
     GtkOverlay* mainOverlayWidget = nullptr;
+    GtkOverlay* canvasOverlayWidget = nullptr;
 
     // Circular theme reveal overlay animation state
     GtkWidget* themeRevealArea = nullptr;
@@ -402,13 +421,77 @@ private:
     int lastSyncedPaletteMode = -1;  // -1=unset, 0=pen, 1=highlighter
     int lastSyncedHideSizes = -1;    // -1=unset, 0=shown, 1=hidden
 
-    // Dual mode (Handwriting <-> Reader), translation popover & jump-back chip
-    bool readerMode = false;
-    bool syncingReaderModeBtns = false;
+    // Dual mode (WorkspaceMode separated from transient InputIntent) & SmartInk mini bar
+    WorkspaceMode workspaceMode = WorkspaceMode::Handwriting;
+    InputIntent currentInputIntent = InputIntent::Idle;
+    ToolType smartInkToolType = TOOL_PEN;
+    ToolType lastSmartInkDrawTool = TOOL_PEN;
     bool spacePanHeld = false;
     int toolBeforeReaderMode = 0;
     int penDrawingTypeBeforeReader = 0;
     int hlDrawingTypeBeforeReader = 0;
+
+    // Scheme A sliding segmented control state (0.0 = Reading/left, 1.0 = Handwriting/right)
+    GtkWidget* modeSegmentEventBox = nullptr;
+    GtkWidget* modeSegmentArea = nullptr;
+    GtkWidget* headerModeSep = nullptr;
+    int modeSegHoverSide = -1;
+    int modeSegTier = 0;
+    double appliedUiDpiScale = -1.0;
+    double modeSegProgress = 1.0;
+    double modeSegAnimFrom = 1.0;
+    double modeSegAnimTarget = 1.0;
+    gint64 modeSegAnimStartUs = 0;
+    guint modeSegAnimTickId = 0;
+    double modeSegTempInkGlow = 0.0;
+    double modeSegTempInkGlowFrom = 0.0;
+    gint64 modeSegTempInkStartUs = 0;
+    guint modeSegTempInkHoldTimerId = 0;
+    guint modeSegTempInkTickId = 0;
+
+    // Top floating pill island coordinated slide animation (40..200ms in, 0..160ms out)
+    double topPillAnimOpacity = 1.0;
+    double topPillAnimMargin = 10.0;
+    double topPillFromOpacity = 1.0;
+    double topPillTargetOpacity = 1.0;
+    double topPillFromMargin = 10.0;
+    double topPillTargetMargin = 10.0;
+    double topPillAnimDelayMs = 0.0;
+    double topPillAnimDurationMs = 160.0;
+    gint64 topPillAnimStartUs = 0;
+    guint topPillAnimTickId = 0;
+    bool topPillTargetVisible = true;
+
+    void startModeSegSliderAnim(double target, bool immediate);
+    void startTopPillSlideAnim(bool show, bool immediate);
+    void stopTopPillSlideAnim();
+    void applyHeaderModeSegLayoutForTier(int tier);
+    void setModeSegTempInkActive(bool active);
+    static gboolean onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+
+    // Pure-overlay mini floating ink bar for SmartInk in Reading mode (zero canvas reflow)
+    GtkWidget* miniInkEventBox = nullptr;
+    GtkWidget* miniBtnPen = nullptr;
+    GtkWidget* miniBtnHl = nullptr;
+    GtkWidget* miniBtnEraser = nullptr;
+    GtkWidget* miniColorBtns[3]{};
+    GtkWidget* miniColorAreas[3]{};
+    bool miniInkVisible = false;
+    bool miniInkStrokeActive = false;
+    bool miniInkHovered = false;
+    double miniInkOpacity = 0.0;
+    double miniInkStartOpacity = 0.0;
+    double miniInkTargetOpacity = 0.0;
+    double miniInkStartMargin = 8.0;
+    double miniInkTargetMargin = 12.0;
+    gint64 miniInkAnimStartUs = 0;
+    double miniInkAnimDurationMs = 120.0;
+    guint miniInkAnimTickId = 0;
+    guint miniInkAutoHideTimerId = 0;
+    void initMiniInkBar(GtkOverlay* overlay);
+    void startMiniInkAnim(double targetOpacity, double targetMarginTop, double durationMs);
+    void stopMiniInkAnim();
+    void refreshMiniInkBarUi();
     GtkWidget* favPenCluster = nullptr;
     GtkWidget* favPenBtns[4]{};
     GtkWidget* favPenAreas[4]{};
@@ -430,8 +513,6 @@ private:
     double targetPulseY2 = 0.0;
     gint64 targetPulseStartUs = 0;
     guint targetPulseTickId = 0;
-    GtkWidget* btnModeWrite = nullptr;
-    GtkWidget* btnModeRead = nullptr;
     GtkWidget* btnHeaderTranslate = nullptr;
     std::unique_ptr<AcademicTranslatePopover> translatePopover;
     GtkWidget* jumpBackChipBtn = nullptr;

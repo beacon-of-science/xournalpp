@@ -1,5 +1,7 @@
 #include "ModernDialogStyler.h"
 
+#include "gui/DpiScale.h"
+
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -353,14 +355,16 @@ void enhancePrefsNotebook(GtkNotebook* nb) {
                     }
                 }
                 gtk_label_set_xalign(GTK_LABEL(tabLabel), 0.0f);
-                gtk_widget_set_size_request(tabLabel, 152, -1);
+                gtk_widget_set_size_request(tabLabel, StudioDpi::dp(102.0, GTK_WIDGET(nb)), -1);
                 gtk_style_context_add_class(gtk_widget_get_style_context(tabLabel), "studio-prefs-tab-label");
             }
-            if (page && gtk_widget_get_margin_start(page) < 16) {
-                gtk_widget_set_margin_start(page, 20);
-                gtk_widget_set_margin_end(page, 20);
-                gtk_widget_set_margin_top(page, 14);
-                gtk_widget_set_margin_bottom(page, 16);
+            if (page && gtk_widget_get_margin_start(page) < StudioDpi::dp(11.0, GTK_WIDGET(nb))) {
+                const int mh = StudioDpi::dp(13.0, GTK_WIDGET(nb));
+                const int mv = StudioDpi::dp(10.0, GTK_WIDGET(nb));
+                gtk_widget_set_margin_start(page, mh);
+                gtk_widget_set_margin_end(page, mh);
+                gtk_widget_set_margin_top(page, mv);
+                gtk_widget_set_margin_bottom(page, mv);
             }
         }
     }
@@ -522,15 +526,18 @@ void ModernDialogStyler::apply(GtkWindow* win, GtkWindow* parent) {
         if (rootChild) {
             relaxScrolledMinWidth(rootChild);
         }
-        gtk_widget_set_size_request(GTK_WIDGET(win), 1120, 740);
-        gtk_window_set_default_size(win, 1200, 800);
+        GtkWidget* dpiRef = parent ? GTK_WIDGET(parent) : GTK_WIDGET(win);
+        gtk_widget_set_size_request(GTK_WIDGET(win), StudioDpi::dp(750.0, dpiRef), StudioDpi::dp(490.0, dpiRef));
+        gtk_window_set_default_size(win, StudioDpi::dp(800.0, dpiRef), StudioDpi::dp(540.0, dpiRef));
         gtk_window_set_resizable(win, TRUE);
         gtk_style_context_add_class(ctx, "studio-prefs-window");
     } else if (isAbout) {
-        gtk_window_set_default_size(win, 620, 520);
+        GtkWidget* dpiRef = parent ? GTK_WIDGET(parent) : GTK_WIDGET(win);
+        gtk_window_set_default_size(win, StudioDpi::dp(420.0, dpiRef), StudioDpi::dp(350.0, dpiRef));
         gtk_style_context_add_class(ctx, "studio-about-window");
     } else if (isCustomize) {
-        gtk_window_set_default_size(win, 760, 560);
+        GtkWidget* dpiRef = parent ? GTK_WIDGET(parent) : GTK_WIDGET(win);
+        gtk_window_set_default_size(win, StudioDpi::dp(510.0, dpiRef), StudioDpi::dp(380.0, dpiRef));
     }
 
     if (rootChild) {

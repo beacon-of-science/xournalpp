@@ -473,7 +473,7 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
         double targetY = vis.y;
         const int pad = 12;
         int topPad = pad;
-        if (auto* win = control->getWindow(); win && win->isTopPillVisible()) {
+        if (auto* win = control->getWindow()) {
             topPad = win->getTopPillClearance();
         }
         if (fullPage && (x < vis.x || x + width > vis.x + vis.width)) {
@@ -597,7 +597,7 @@ void XournalView::ensureRectIsVisible(int x, int y, int width, int height) {
         double targetY = vis.y;
         const int pad = 12;
         int topPad = pad;
-        if (auto* win = control->getWindow(); win && win->isTopPillVisible()) {
+        if (auto* win = control->getWindow()) {
             topPad = win->getTopPillClearance();
         }
         if (x < vis.x) {

@@ -103,6 +103,10 @@ private:
     LanguageConfigGui languageConfig;
     std::vector<std::unique_ptr<ButtonConfigGui>> buttonConfigs;
 
+    GtkWidget* rbPenSmartInk = nullptr;
+    GtkWidget* rbPenSwitchHw = nullptr;
+    GtkWidget* rbPenReadOnly = nullptr;
+
     LatexSettingsPanel latexPanel;
     SettingsDialogPaletteTab paletteTab;
 

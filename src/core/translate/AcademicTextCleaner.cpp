@@ -297,7 +297,7 @@ SelectionGranularity detectGranularity(const std::string& cleanedText) {
         trimmed.find(';') != std::string::npos) {
         return SelectionGranularity::SentenceOrParagraph;
     }
-    // Count whitespace-separated words
+    // Count whitespace-separated words after stripping outer punctuation
     size_t words = 0;
     bool inWord = false;
     for (char ch: trimmed) {
@@ -308,7 +308,7 @@ SelectionGranularity detectGranularity(const std::string& cleanedText) {
             ++words;
         }
     }
-    if (words <= 3 && (trimmed.back() != '.' || trimmed.size() <= 16)) {
+    if (words == 1 || (words <= 3 && (trimmed.back() != '.' || trimmed.size() <= 24))) {
         return SelectionGranularity::WordOrTerm;
     }
     return SelectionGranularity::SentenceOrParagraph;

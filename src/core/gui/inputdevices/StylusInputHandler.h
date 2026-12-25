@@ -44,7 +44,18 @@ private:
      * If 0: Start the action (on the next button-1-press- or motion-event)\n
      * If -1: Stylus not touching or action already started, handle the event normally
      */
+    enum class LockedStylusRole {
+        None,
+        InteractiveTarget,
+        SmartInkWrite,
+        SmartInkErase,
+        ReaderTextSelect,
+        HandwritingCtrlSelect,
+        PendingPressureWake
+    };
+
     int eventsToIgnore = -1;
+    LockedStylusRole lockedRole = LockedStylusRole::None;
     bool readerPressHitInteractive = false;
     bool readerPendingPressureWake = false;
     InputEvent deferredWakePressEvent{};

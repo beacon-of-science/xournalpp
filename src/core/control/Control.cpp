@@ -20,6 +20,8 @@
 #include "control/SetsquareController.h"                         // for Sets...
 #include "control/Tool.h"                                        // for Tool
 #include "control/ToolHandler.h"                                 // for Tool...
+#include "control/WorkspaceModeTypes.h"
+#include "translate/LocalAcademicStore.h"
 #include "control/actions/ActionDatabase.h"                      // for Acti...
 #include "control/jobs/AutosaveJob.h"                            // for Auto...
 #include "control/jobs/BaseExportJob.h"                          // for Base...
@@ -1969,7 +1971,7 @@ void Control::applyPreferredOpenZoom(int targetPage) {
         // Always horizontally center the opened target page in the viewport
         const double targetX = std::clamp((pos.x + pw * 0.5) - vis.width * 0.5, 0.0, maxX);
 
-        const int topPad = this->win->isTopPillVisible() ? this->win->getTopPillClearance() : 16;
+        const int topPad = this->win->getTopPillClearance();
         double targetY = 0.0;
         if (pageIdx > 0 || (ph + topPad + 20 > vis.height) || pos.y < topPad) {
             targetY = std::clamp(static_cast<double>(pos.y - topPad), 0.0, maxY);
@@ -1984,8 +1986,38 @@ void Control::applyPreferredOpenZoom(int targetPage) {
 void Control::fileLoaded(int scrollToPage) {
     this->doc->lock_shared();
     auto filepath = this->doc->getEvMetadataFilename();
+    auto nativePath = this->doc->getFilepath();
+    auto pdfPath = this->doc->getPdfFilepath();
     const bool hasPdf = this->doc->getPdfPageCount() > 0;
     this->doc->unlock_shared();
+
+    // Restore per-file WorkspaceMode or apply smart file-type default before zoom/layout calc
+    if (this->win) {
+        const fs::path effPath = !nativePath.empty() ? nativePath : pdfPath;
+        WorkspaceMode targetMode = WorkspaceMode::Handwriting;
+        if (!effPath.empty()) {
+            const auto effU8 = effPath.u8string();
+            const std::string effStr(char_cast(effU8));
+            if (auto savedMode = AcademicTranslate::LocalAcademicStore::instance().lookupFileWorkspaceMode(effStr)) {
+                targetMode = (*savedMode == static_cast<int>(WorkspaceMode::Reading)) ? WorkspaceMode::Reading
+                                                                                      : WorkspaceMode::Handwriting;
+            } else {
+                const auto extU8 = effPath.extension().u8string();
+                std::string ext(char_cast(extU8));
+                std::transform(ext.begin(), ext.end(), ext.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ext == ".xopp" || ext == ".xoj") {
+                    targetMode = WorkspaceMode::Handwriting;
+                } else if (hasPdf) {
+                    targetMode = WorkspaceMode::Reading;
+                } else {
+                    targetMode = WorkspaceMode::Handwriting;
+                }
+            }
+        }
+        this->win->setWorkspaceMode(targetMode, /*fromStylusAutoWake=*/false, /*silentToast=*/true,
+                                    /*persistForFile=*/false);
+    }
 
     int targetPage = scrollToPage;
     const bool useOpenZoom = hasPdf || filepath.empty() || settings->getForceZoomToFitOnLoad();

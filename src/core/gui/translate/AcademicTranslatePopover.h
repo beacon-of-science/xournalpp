@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <functional>
-#include <memory>
 #include <string>
 
 #include <gtk/gtk.h>
@@ -22,22 +21,22 @@ public:
     AcademicTranslatePopover(const AcademicTranslatePopover&) = delete;
     AcademicTranslatePopover& operator=(const AcademicTranslatePopover&) = delete;
 
-    /// Translates a PDF text selection (cleans ligatures/hyphens & injects paper overview + surrounding paragraph).
+    /// Translates a PDF text selection (clean & minimalist floating card right beside selection).
     void showForSelection(size_t pageIdx, size_t pdfPageNr, const std::string& rawText,
                           const XojPdfRectangle& anchorRect, int widgetX, int widgetY);
 
-    /// Translates a cropped PDF formula/figure image captured via Alt+drag (base64 PNG).
+    /// Handles Alt+drag formula/region snapshot (extracts text fallback cleanly under zero-key mode).
     void showVisionSelection(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
                              const std::string& fallbackText, const XojPdfRectangle& anchorRect,
                              int widgetX, int widgetY);
 
-    /// Opens the card directly on the settings pane (e.g. clicking header "译" button).
+    /// Opens the compact quick-lookup panel (search box + local/online toggle + auto-translate switch).
     void showSettingsOnly();
 
     void hide();
     bool isVisible() const;
 
-    /// Invoked whenever a user clicks "存为页内便签" so UI/sidebar refreshes immediately.
+    /// Invoked whenever a user clicks "存为便签" so UI/sidebar refreshes immediately.
     void setOnNoteSaved(std::function<void()> cb);
 
 private:
@@ -46,14 +45,11 @@ private:
     void disconnectScrollListeners();
     bool computeSelectionOverlayGeometry(GdkRectangle& outSelRect, GdkRectangle& outVpRect) const;
     void updateOverlayPlacement();
-    void refreshConfigFieldsFromSettings();
-    void updateProviderFieldVisibility();
-    void updatePrivacyBar();
-    void saveConfigFieldsToSettings();
-    void executeCurrentTranslation(bool bypassCache = false);
+    void syncModeAndTogglesFromSettings();
+    void executeCurrentTranslation(bool bypassCache = false, bool fetchOnlineDictExtra = false);
     void setResultText(const std::string& text);
     void appendResultDelta(const std::string& delta);
-    void setStatusBadge(const std::string& text, bool isError = false, bool isOk = false);
+    void setHeaderBadge(const std::string& text, bool isError = false, bool isOk = false);
 
     static gboolean onOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc, gpointer userData);
     static void onScrollAdjChanged(GtkAdjustment*, gpointer userData);
@@ -69,44 +65,32 @@ private:
     std::function<void()> onNoteSaved;
 
     GtkWidget* card = nullptr;
-    GtkWidget* providerCombo = nullptr;
-    GtkWidget* domainCombo = nullptr;
-    GtkWidget* chkQuickAutoTranslate = nullptr;
-    GtkWidget* btnRetranslate = nullptr;
-    GtkWidget* privacyBadgeLabel = nullptr;
-    GtkWidget* chkIncludeContext = nullptr;
-    GtkWidget* statusLabel = nullptr;
-    GtkWidget* btnConfigToggle = nullptr;
+    GtkWidget* headerTitleLabel = nullptr;
+    GtkWidget* btnModeChip = nullptr;
     GtkWidget* btnPin = nullptr;
-    GtkWidget* configRevealer = nullptr;
 
-    // Inline config fields
-    GtkWidget* lblKeyA = nullptr;
-    GtkWidget* entryKeyA = nullptr;
-    GtkWidget* lblKeyB = nullptr;
-    GtkWidget* entryKeyB = nullptr;
-    GtkWidget* lblModelRow = nullptr;
-    GtkWidget* entryBaseUrl = nullptr;
-    GtkWidget* entryTextModel = nullptr;
-    GtkWidget* entryVisionModel = nullptr;
+    // Quick lookup row (only shown when opened via header "译" button)
+    GtkWidget* lookupBox = nullptr;
+    GtkWidget* lookupEntry = nullptr;
     GtkWidget* chkAutoTranslate = nullptr;
-    GtkWidget* lblConfigHint = nullptr;
 
-    // Content area
-    GtkWidget* sourceExpander = nullptr;
-    GtkWidget* sourceLabel = nullptr;
-    GtkWidget* visionPreviewImage = nullptr;
+    // Minimalist result view
+    GtkWidget* resultScroll = nullptr;
     GtkWidget* resultTextView = nullptr;
     GtkTextBuffer* resultBuffer = nullptr;
 
-    // Footer actions
+    // Lightweight footer actions
+    GtkWidget* footerBox = nullptr;
     GtkWidget* btnCopy = nullptr;
     GtkWidget* btnPinTerm = nullptr;
+    GtkWidget* btnMoreOnlineDict = nullptr;
     GtkWidget* btnSaveNote = nullptr;
+
+    guint lookupDebounceId = 0;
 
     bool visible = false;
     bool pinnedRight = false;
-    bool syncingCombo = false;
+    bool syncingUi = false;
     bool hasManualPos = false;
     int manualX = 0;
     int manualY = 0;
@@ -123,14 +107,13 @@ private:
     gulong hAdjHandlerId = 0;
     gulong vAdjHandlerId = 0;
 
-    // Current active request state
     size_t currentPageIdx = 0;
     size_t currentPdfPageNr = 0;
     XojPdfRectangle currentAnchorRect{};
     std::string currentRawText;
     std::string currentCleanedText;
-    std::string currentVisionBase64;
     std::string currentResultText;
-    AcademicTranslate::SelectionGranularity currentGranularity = AcademicTranslate::SelectionGranularity::SentenceOrParagraph;
-    bool lastWasSettingsOnly = false;
+    AcademicTranslate::SelectionGranularity currentGranularity =
+            AcademicTranslate::SelectionGranularity::SentenceOrParagraph;
+    bool lastWasLookupOnly = false;
 };

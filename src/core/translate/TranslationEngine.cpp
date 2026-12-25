@@ -29,9 +29,9 @@ namespace AcademicTranslate {
 namespace {
 
 const std::vector<ProviderPreset> kPresets = {
-        {"smart_free", "智能免 Key（推荐）", "", "", "", true, false, false},
-        {"edge_free", "微软 Edge 免 Key", "", "", "", true, false, false},
-        {"offline_local", "纯本机离线词典", "", "", "", true, false, false},
+        {"smart_free", "Edge + 本地词库", "", "", "", true, false, false},
+        {"edge_free", "Edge 在线翻译", "", "", "", true, false, false},
+        {"offline_local", "仅本地（小模型/词库）", "", "", "", true, false, false},
         {"deepseek", "DeepSeek 学术", "https://api.deepseek.com/chat/completions", "deepseek-chat", "", false, false,
          true},
         {"qwen", "通义千问 (百炼)", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus",
@@ -1040,7 +1040,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         };
 
         const bool isVisionReq = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
-        const std::string domainId = req.config.domainGlossary.empty() ? "eeg_bci" : req.config.domainGlossary;
+        const std::string domainId =
+                req.config.domainGlossary.empty() ? "all_science" : req.config.domainGlossary;
         const std::string sessSig = buildSessionGlossarySig(req.context.glossary);
         const std::string cacheKey = LocalAcademicStore::makeCacheKey(
                 req.text, req.config.targetLang, provider, domainId, req.config.includePaperContext, sessSig);
@@ -1063,13 +1064,15 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 return;
             }
 
-            // Single word / short term fast path via local academic dictionary + optional Youdao public dict
+            // Single word / short term fast funnel:
+            // User glossary -> Domain termbase -> Local general dict -> (only on miss or explicit request) Online dict
             const bool isWordOrShortTerm = (req.granularity == SelectionGranularity::WordOrTerm);
             if (isWordOrShortTerm) {
                 auto localEntry = LocalAcademicStore::instance().lookupDictionaryEntry(req.text, domainId);
                 std::string onlineExplain;
-                if (provider != "offline_local") {
-                    lookupYoudaoPublicDict(req.text, onlineExplain, setHandle, isCancelled);
+                if (provider != "offline_local" && (!localEntry || req.fetchOnlineDictExtra)) {
+                    lookupYoudaoPublicDict(LocalAcademicStore::stripOuterPunct(req.text), onlineExplain, setHandle,
+                                           isCancelled);
                     if (isCancelled()) return;
                 }
                 if (localEntry || !onlineExplain.empty()) {
@@ -1093,7 +1096,9 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                     }
                     const std::string finalDict = oss.str();
                     const std::string srcTag =
-                            onlineExplain.empty() ? "📖 本地学术词典" : "📖 本地术语 + 有道词典";
+                            onlineExplain.empty()
+                                    ? (localEntry->fromDomainGlossary ? "本地学科术语库" : "本地学术词典")
+                                    : (localEntry ? "本地术语 + 网络释义" : "网络词典");
                     if (req.config.enableLocalCache) {
                         LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, srcTag,
                                                                 domainId, finalDict);
@@ -1104,22 +1109,24 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
 
             if (provider == "offline_local") {
+                const bool hasModel = OfflineWorkerManager::instance().isWorkerAvailable();
                 const std::string fb = LocalAcademicStore::instance().buildOfflineFallbackText(
                         req.text, domainId, req.context.glossary);
-                emitDone(st, gen, fb, false, "🔒 纯本机离线词典");
+                emitDone(st, gen, fb, false,
+                         hasModel ? "本地离线小模型" : "仅本地词库 · 未安装离线句翻模型");
                 return;
             }
 
             std::string translated;
             std::string hitBadge;
             if (translateViaEdgeFree(req.text, translated, setHandle, isCancelled)) {
-                hitBadge = "🌐 免 Key · Edge";
+                hitBadge = "Edge 翻译";
             } else if (!isCancelled() && provider == "smart_free" &&
                        translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled)) {
-                hitBadge = "🌐 免 Key · 有道";
+                hitBadge = "在线翻译";
             } else if (!isCancelled() && provider == "smart_free" &&
                        translateViaGoogleGtx(req.text, translated, setHandle, isCancelled)) {
-                hitBadge = "🌐 免 Key · GTX";
+                hitBadge = "在线翻译";
             }
 
             if (isCancelled()) return;
@@ -1138,7 +1145,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             // Network unreachable / all free endpoints blocked -> seamless offline fallback (no API key prompt!)
             const std::string fb =
                     LocalAcademicStore::instance().buildOfflineFallbackText(req.text, domainId, req.context.glossary);
-            emitDone(st, gen, fb, false, "🔒 本机离线词典兜底（当前无网）");
+            emitDone(st, gen, fb, false, "离线词库 · 当前无网");
             return;
         }
 

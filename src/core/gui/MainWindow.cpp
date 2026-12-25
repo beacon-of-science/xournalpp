@@ -23,6 +23,7 @@
 #include "control/settings/SettingsEnums.h"             // for SCROLLBAR_HIDE_HO...
 #include "control/ToolHandler.h"                        // for ToolHandler
 #include "control/zoom/ZoomControl.h"                   // for ZoomControl
+#include "gui/DpiScale.h"
 #include "gui/FloatingHud.h"                            // for FloatingHud
 #include "gui/FloatingToolbox.h"                        // for FloatingToolbox
 #include "gui/GladeGui.h"                               // for GladeGui
@@ -32,6 +33,7 @@
 #include "gui/SearchBar.h"                              // for SearchBar
 #include "gui/StatusBar.h"                              // for StatusBar
 #include "gui/translate/AcademicTranslatePopover.h"
+#include "translate/LocalAcademicStore.h"
 #include "gui/dialog/ModernDialogStyler.h"              // for ModernDialogStyler
 #include "gui/dialog/XojOpenDlg.h"                      // for XojOpenDlg
 #include "gui/toolbarMenubar/ToolButton.h"              // for ToolButton
@@ -1296,19 +1298,42 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
         win->hideSnapLayoutFlyout();
     }
 
-    if (msg == WM_GETMINMAXINFO && lParam != 0 && win && win->isWin32TrueFullscreen()) {
+    if (msg == WM_DPICHANGED && lParam != 0 && win) {
+        const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+        SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                     suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        win->handleDpiChanged();
+        return 0;
+    }
+
+    if (msg == WM_WINDOWPOSCHANGING && lParam != 0 && win && !IsIconic(hwnd)) {
+        const auto* wp = reinterpret_cast<const WINDOWPOS*>(lParam);
+        if (!(wp->flags & SWP_NOSIZE) && wp->cx > 150) {
+            win->applyHeaderCompactForWindowWidth(wp->cx);
+        }
+    }
+
+    if (msg == WM_GETMINMAXINFO && lParam != 0 && win) {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (GetMonitorInfoW(mon, &mi)) {
-            mmi->ptMaxPosition.x = 0;
-            mmi->ptMaxPosition.y = 0;
-            mmi->ptMaxSize.x = mi.rcMonitor.right - mi.rcMonitor.left;
-            mmi->ptMaxSize.y = mi.rcMonitor.bottom - mi.rcMonitor.top;
-            mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
-            mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
-            return 0;
+        if (win->isWin32TrueFullscreen()) {
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(mon, &mi)) {
+                mmi->ptMaxPosition.x = 0;
+                mmi->ptMaxPosition.y = 0;
+                mmi->ptMaxSize.x = mi.rcMonitor.right - mi.rcMonitor.left;
+                mmi->ptMaxSize.y = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
+                mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
+                return 0;
+            }
+        } else {
+            // Let GTK populate default bounds first, then relax min track size so narrow-window icon-only mode works
+            const LRESULT defRes = DefSubclassProc(hwnd, msg, wParam, lParam);
+            mmi->ptMinTrackSize.x = std::min<LONG>(mmi->ptMinTrackSize.x, StudioDpi::dp(520.0, win->getWindow()));
+            mmi->ptMinTrackSize.y = std::min<LONG>(mmi->ptMinTrackSize.y, StudioDpi::dp(380.0, win->getWindow()));
+            return defRes;
         }
     }
 
@@ -1789,6 +1814,25 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
 #endif
                 const bool editableActive =
                         (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (win->translatePopover && win->translatePopover->isVisible()) {
+                    win->translatePopover->hide();
+                    return TRUE;
+                }
+                if (win->pdfFloatingToolBox && win->pdfFloatingToolBox->hasSelection()) {
+                    win->pdfFloatingToolBox->userCancelSelection();
+                    if (win->xournal && win->xournal->getWidget()) {
+                        gtk_widget_queue_draw(win->xournal->getWidget());
+                    }
+                    return TRUE;
+                }
+                if (win->xournal && win->xournal->getSelection()) {
+                    win->xournal->clearSelection();
+                    return TRUE;
+                }
+                if (win->miniInkVisible) {
+                    win->hideMiniInkBar(false);
+                    return TRUE;
+                }
                 if (!editableActive && win->control && win->control->getToolHandler()) {
                     ToolHandler* th = win->control->getToolHandler();
                     if ((th->getToolType() == TOOL_PEN || th->getToolType() == TOOL_HIGHLIGHTER) &&
@@ -1799,10 +1843,6 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 }
                 if (!editableActive && win->focusMode) {
                     win->setFocusMode(false);
-                    return TRUE;
-                }
-                if (win->translatePopover && win->translatePopover->isVisible()) {
-                    win->translatePopover->hide();
                     return TRUE;
                 }
             }
@@ -2229,16 +2269,62 @@ void MainWindow::initXournalWidget() {
     g_signal_connect(winXournal, "size-allocate",
                      G_CALLBACK(+[](GtkWidget*, GtkAllocation* alloc, gpointer selfPtr) {
                          if (alloc && alloc->width > 0) {
-                             static_cast<MainWindow*>(selfPtr)->scheduleTopPillScaleTierForWidth(alloc->width);
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             self->scheduleTopPillScaleTierForWidth(alloc->width);
+                             if (self->miniInkVisible && self->miniInkEventBox && self->mainOverlayWidget &&
+                                 gtk_widget_get_mapped(self->winXournal)) {
+                                 int cx = 0;
+                                 int cy = 0;
+                                 if (gtk_widget_translate_coordinates(
+                                             self->winXournal, GTK_WIDGET(self->mainOverlayWidget), 0, 0, &cx, &cy)) {
+                                     const int ovW =
+                                             gtk_widget_get_allocated_width(GTK_WIDGET(self->mainOverlayWidget));
+                                     const int canvasW = gtk_widget_get_allocated_width(self->winXournal);
+                                     const int rightGap = std::max(0, ovW - (cx + canvasW));
+                                     gtk_widget_set_margin_start(self->miniInkEventBox, std::max(0, cx));
+                                     gtk_widget_set_margin_end(self->miniInkEventBox, rightGap);
+                                 }
+                             }
                          }
                      }),
                      this);
 
     setGtkTouchscreenScrollingForDeviceMapping();
 
-    gtk_box_append(GTK_BOX(get("boxContents")), winXournal);
+    GtkWidget* boxContents = get("boxContents");
+    GtkOverlay* canvasOverlay = GTK_OVERLAY(gtk_overlay_new());
+    gtk_widget_set_hexpand(GTK_WIDGET(canvasOverlay), TRUE);
+    gtk_widget_set_vexpand(GTK_WIDGET(canvasOverlay), TRUE);
+    gtk_container_add(GTK_CONTAINER(canvasOverlay), winXournal);
+    gtk_box_pack_start(GTK_BOX(boxContents), GTK_WIDGET(canvasOverlay), TRUE, TRUE, 0);
+    if (this->topPillShelf && gtk_widget_get_parent(this->topPillShelf) == boxContents) {
+        g_object_ref(this->topPillShelf);
+        gtk_container_remove(GTK_CONTAINER(boxContents), this->topPillShelf);
+        gtk_widget_set_halign(this->topPillShelf, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(this->topPillShelf, GTK_ALIGN_START);
+        gtk_widget_set_hexpand(this->topPillShelf, FALSE);
+        gtk_widget_set_margin_top(this->topPillShelf, 10);
+        gtk_overlay_add_overlay(canvasOverlay, this->topPillShelf);
+        gtk_widget_show_all(this->topPillShelf);
+        gtk_widget_set_no_show_all(this->topPillShelf, TRUE);
+        g_object_unref(this->topPillShelf);
+    }
+    gtk_widget_show(GTK_WIDGET(canvasOverlay));
+    this->canvasOverlayWidget = canvasOverlay;
 
     scrollHandling = std::make_unique<ScrollHandling>(GTK_SCROLLED_WINDOW(winXournal));
+
+    if (GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(winXournal))) {
+        g_signal_connect(vadj, "value-changed",
+                         G_CALLBACK(+[](GtkAdjustment*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self && self->miniInkVisible && !self->miniInkStrokeActive &&
+                                 !self->miniInkHovered) {
+                                 self->hideMiniInkBar(false);
+                             }
+                         }),
+                         this);
+    }
 
     this->xournal = std::make_unique<XournalView>(GTK_SCROLLED_WINDOW(winXournal), control, scrollHandling.get());
 
@@ -2581,12 +2667,11 @@ void MainWindow::updatePanedPosition(int contentWidth) {
 void MainWindow::updateTopPillVisibility() {
     const bool showPill = isTopPillVisible();
     if (this->topPillRevealer) {
-        gtk_widget_set_visible(this->topPillRevealer, showPill);
-        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), showPill);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->topPillRevealer), TRUE);
+        gtk_widget_set_visible(this->topPillRevealer, TRUE);
     }
-    if (this->topPillShelf) {
-        gtk_widget_set_visible(this->topPillShelf, showPill);
-    }
+    const bool immediate = isReduceMotionEnabled() || !this->window || !gtk_widget_get_mapped(this->window);
+    startTopPillSlideAnim(showPill, immediate);
 }
 
 void MainWindow::setToolbarVisible(bool visible) {
@@ -2711,7 +2796,7 @@ bool MainWindow::isWin32CaptionDragPoint(int clientX, int clientY) const {
         return clientX >= wx - pad && clientX < wx + ww + pad && clientY >= wy - pad && clientY < wy + wh + pad;
     };
     if (insideWidget(this->headerLeftCluster) || insideWidget(this->btnNewWindowPlus) ||
-        insideWidget(this->headerRightControls)) {
+        insideWidget(this->modeSegmentEventBox) || insideWidget(this->headerRightControls)) {
         return false;
     }
     return true;
@@ -4157,7 +4242,7 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         gtk_widget_set_name(this->lbHeaderDocTitle, "lbHeaderDocTitle");
         gtk_style_context_add_class(gtk_widget_get_style_context(this->lbHeaderDocTitle), "header-doc-title");
         gtk_label_set_ellipsize(GTK_LABEL(this->lbHeaderDocTitle), PANGO_ELLIPSIZE_MIDDLE);
-        gtk_label_set_width_chars(GTK_LABEL(this->lbHeaderDocTitle), 12);
+        gtk_label_set_width_chars(GTK_LABEL(this->lbHeaderDocTitle), 2);
         gtk_label_set_max_width_chars(GTK_LABEL(this->lbHeaderDocTitle), 28);
         gtk_widget_set_valign(this->lbHeaderDocTitle, GTK_ALIGN_CENTER);
         gtk_widget_set_margin_top(this->lbHeaderDocTitle, 10);
@@ -4272,7 +4357,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
             gtk_widget_set_name(btn, name);
             gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btn, FALSE);
-            gtk_widget_set_size_request(btn, 64, 64);
+            const int ctrlSz = StudioDpi::dp(43.0, this->window);
+            gtk_widget_set_size_request(btn, ctrlSz, ctrlSz);
             gtk_widget_set_valign(btn, GTK_ALIGN_FILL);
             gtk_widget_set_tooltip_text(btn, tooltip);
             gtk_style_context_add_class(gtk_widget_get_style_context(btn), "header-win-ctrl-btn");
@@ -4377,105 +4463,175 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          }),
                          this);
 
-        // Dual-mode segmented toggle pill: 手写 | 阅读 (Ctrl+R)
-        GtkWidget* dualModeBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-        gtk_widget_set_valign(dualModeBox, GTK_ALIGN_CENTER);
-        gtk_widget_set_margin_end(dualModeBox, 6);
-        gtk_style_context_add_class(gtk_widget_get_style_context(dualModeBox), "mode-seg-box");
+        // Scheme A sliding segmented control: [ 阅读 | 手写 ] (Ctrl+R)
+        this->modeSegmentEventBox = gtk_event_box_new();
+        gtk_widget_set_name(this->modeSegmentEventBox, "modeSegmentControl");
+        gtk_event_box_set_visible_window(GTK_EVENT_BOX(this->modeSegmentEventBox), FALSE);
+        gtk_event_box_set_above_child(GTK_EVENT_BOX(this->modeSegmentEventBox), TRUE);
+        gtk_widget_set_valign(this->modeSegmentEventBox, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_start(this->modeSegmentEventBox, 16);
+        gtk_widget_set_can_focus(this->modeSegmentEventBox, FALSE);
+        gtk_widget_add_events(this->modeSegmentEventBox,
+                              GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
+                                      GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
 
-        this->btnModeWrite = gtk_toggle_button_new_with_label("手写");
-        gtk_button_set_relief(GTK_BUTTON(this->btnModeWrite), GTK_RELIEF_NONE);
-        gtk_widget_set_can_focus(this->btnModeWrite, FALSE);
-        gtk_widget_set_tooltip_text(this->btnModeWrite, "手写批注模式 (Ctrl+R)");
-        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnModeWrite), "mode-seg-btn");
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeWrite), TRUE);
+        this->modeSegmentArea = gtk_drawing_area_new();
+        gtk_widget_set_size_request(this->modeSegmentArea, StudioDpi::dp(148.0, this->window),
+                                    StudioDpi::dp(28.0, this->window));
+        gtk_container_add(GTK_CONTAINER(this->modeSegmentEventBox), this->modeSegmentArea);
+        g_signal_connect(this->modeSegmentArea, "draw", G_CALLBACK(onModeSegmentDraw), this);
 
-        this->btnModeRead = gtk_toggle_button_new_with_label("阅读");
-        gtk_button_set_relief(GTK_BUTTON(this->btnModeRead), GTK_RELIEF_NONE);
-        gtk_widget_set_can_focus(this->btnModeRead, FALSE);
-        gtk_widget_set_tooltip_text(this->btnModeRead, "纯 PDF 阅读模式 · 划词翻译与链接直跳 (Ctrl+R)");
-        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnModeRead), "mode-seg-btn");
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeRead), FALSE);
+        auto onModeSegDestroy = +[](GtkWidget*, gpointer selfPtr) {
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            if (self->modeSegTempInkHoldTimerId != 0) {
+                g_source_remove(self->modeSegTempInkHoldTimerId);
+                self->modeSegTempInkHoldTimerId = 0;
+            }
+            self->modeSegAnimTickId = 0;
+            self->modeSegTempInkTickId = 0;
+            self->topPillAnimTickId = 0;
+        };
+        g_signal_connect(this->modeSegmentArea, "destroy", G_CALLBACK(onModeSegDestroy), this);
 
-        g_signal_connect(this->btnModeWrite, "clicked",
-                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                             auto* self = static_cast<MainWindow*>(selfPtr);
-                             if (self->syncingReaderModeBtns) return;
-                             self->setReaderMode(false);
-                         }),
-                         this);
-        g_signal_connect(this->btnModeRead, "clicked",
-                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                             auto* self = static_cast<MainWindow*>(selfPtr);
-                             if (self->syncingReaderModeBtns) return;
-                             self->setReaderMode(true);
-                         }),
-                         this);
-        gtk_widget_add_events(this->btnModeRead, GDK_BUTTON_PRESS_MASK);
-        g_signal_connect(this->btnModeRead, "button-press-event",
-                         G_CALLBACK(+[](GtkWidget* widget, GdkEventButton* ev, gpointer selfPtr) -> gboolean {
-                             if (!ev || ev->button != 3) {
-                                 return FALSE;
-                             }
-                             auto* self = static_cast<MainWindow*>(selfPtr);
-                             Settings* s = self->control ? self->control->getSettings() : nullptr;
-                             if (!s) {
-                                 return FALSE;
-                             }
-                             GtkWidget* menu = gtk_menu_new();
-                             GtkWidget* itemLock = gtk_check_menu_item_new_with_label(
-                                     "纯阅读锁定（数位笔点击不自动切回手写）");
-                             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(itemLock),
-                                                            s->isLockReaderStylusWake());
-                             g_signal_connect(itemLock, "toggled",
-                                              G_CALLBACK(+[](GtkCheckMenuItem* mi, gpointer p) {
-                                                  auto* w = static_cast<MainWindow*>(p);
-                                                  if (auto* st = w->control ? w->control->getSettings() : nullptr) {
-                                                      const bool locked = gtk_check_menu_item_get_active(mi) != FALSE;
-                                                      st->setLockReaderStylusWake(locked);
-                                                      w->showQuickToolToast(
-                                                              locked ? "已开启纯阅读锁定" : "已恢复数位笔自动唤醒手写",
-                                                              Color{0xFF295FCFU}, false);
-                                                  }
-                                              }),
-                                              self);
-                             gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemLock);
+        auto onModeSegMotion = +[](GtkWidget* widget, GdkEventMotion* ev, gpointer selfPtr) -> gboolean {
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            const int w = gtk_widget_get_allocated_width(widget);
+            const int side = (ev && ev->x < w * 0.5) ? 0 : 1;
+            if (self->modeSegHoverSide != side) {
+                self->modeSegHoverSide = side;
+                gtk_widget_set_tooltip_text(
+                        widget, (side == 0) ? "阅读模式 · 划词翻译与链接直跳，右键设置落笔行为 (Ctrl+R)"
+                                            : "手写模式 · 展开完整画笔工具栏 (Ctrl+R)");
+                if (self->modeSegmentArea) {
+                    gtk_widget_queue_draw(self->modeSegmentArea);
+                }
+            }
+            return FALSE;
+        };
+        g_signal_connect(this->modeSegmentEventBox, "motion-notify-event", G_CALLBACK(onModeSegMotion), this);
 
-                             GtkWidget* itemHold = gtk_check_menu_item_new_with_label(
-                                     "停笔自动拉直（画线停顿 0.36s 自动规整）");
-                             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(itemHold),
-                                                            s->isHoldToStraightenEnabled());
-                             g_signal_connect(itemHold, "toggled",
-                                              G_CALLBACK(+[](GtkCheckMenuItem* mi, gpointer p) {
-                                                  auto* w = static_cast<MainWindow*>(p);
-                                                  if (auto* st = w->control ? w->control->getSettings() : nullptr) {
-                                                      const bool on = gtk_check_menu_item_get_active(mi) != FALSE;
-                                                      st->setHoldToStraightenEnabled(on);
-                                                      w->showQuickToolToast(
-                                                              on ? "已开启停笔自动拉直" : "已关闭停笔自动拉直",
-                                                              Color{0xFF295FCFU}, false);
-                                                  }
-                                              }),
-                                              self);
-                             gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemHold);
+        auto onModeSegLeave = +[](GtkWidget*, GdkEventCrossing*, gpointer selfPtr) -> gboolean {
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            if (self->modeSegHoverSide != -1) {
+                self->modeSegHoverSide = -1;
+                if (self->modeSegmentArea) {
+                    gtk_widget_queue_draw(self->modeSegmentArea);
+                }
+            }
+            return FALSE;
+        };
+        g_signal_connect(this->modeSegmentEventBox, "leave-notify-event", G_CALLBACK(onModeSegLeave), this);
 
-                             gtk_widget_show_all(menu);
-                             g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
-                             gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_WEST,
-                                                      GDK_GRAVITY_NORTH_WEST, reinterpret_cast<const GdkEvent*>(ev));
-                             return TRUE;
-                         }),
-                         this);
+        auto onModeSegPress = +[](GtkWidget* widget, GdkEventButton* ev, gpointer selfPtr) -> gboolean {
+            if (!ev) {
+                return FALSE;
+            }
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            if (ev->button == 1) {
+                const int w = gtk_widget_get_allocated_width(widget);
+                const bool toRead = (ev->x < w * 0.5);
+                self->setWorkspaceMode(toRead ? WorkspaceMode::Reading : WorkspaceMode::Handwriting, false, false, true);
+                return TRUE;
+            }
+            if (ev->button != 3) {
+                return FALSE;
+            }
+            Settings* s = self->control ? self->control->getSettings() : nullptr;
+            if (!s) {
+                return FALSE;
+            }
+            GtkWidget* menu = gtk_menu_new();
+            GtkWidget* headerItem = gtk_menu_item_new_with_label("数位笔在阅读模式中的行为");
+            gtk_widget_set_sensitive(headerItem, FALSE);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), headerItem);
 
-        gtk_box_pack_start(GTK_BOX(dualModeBox), this->btnModeWrite, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(dualModeBox), this->btnModeRead, FALSE, FALSE, 0);
+            const ReaderPenBehavior curBeh = s->getReaderPenBehavior();
+            GSList* radioGroup = nullptr;
+            struct BehOpt {
+                ReaderPenBehavior val;
+                const char* label;
+            };
+            static const BehOpt kBehOpts[3] = {
+                    {ReaderPenBehavior::SmartInk, "智能书写（推荐 · 保留阅读界面）"},
+                    {ReaderPenBehavior::SwitchToHandwriting, "自动切换至手写模式（展开完整工具栏）"},
+                    {ReaderPenBehavior::ReadOnly, "纯阅读（数位笔仅用于选词与点击链接）"},
+            };
+            for (const auto& opt: kBehOpts) {
+                GtkWidget* ri = gtk_radio_menu_item_new_with_label(radioGroup, opt.label);
+                radioGroup = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(ri));
+                gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(ri), curBeh == opt.val);
+                g_object_set_data(G_OBJECT(ri), "pen-beh-val", GINT_TO_POINTER(static_cast<int>(opt.val)));
+                auto onBehToggled = +[](GtkCheckMenuItem* mi, gpointer p) {
+                    if (!gtk_check_menu_item_get_active(mi)) {
+                        return;
+                    }
+                    auto* w = static_cast<MainWindow*>(p);
+                    if (auto* st = w->control ? w->control->getSettings() : nullptr) {
+                        const auto b = static_cast<ReaderPenBehavior>(
+                                GPOINTER_TO_INT(g_object_get_data(G_OBJECT(mi), "pen-beh-val")));
+                        st->setReaderPenBehavior(b);
+                        w->refreshModeSegment();
+                        const char* msg = (b == ReaderPenBehavior::SmartInk)
+                                                  ? "已切换为智能书写（落笔不切界面）"
+                                                  : ((b == ReaderPenBehavior::SwitchToHandwriting)
+                                                             ? "已切换为落笔展开手写模式"
+                                                             : "已切换为纯阅读模式");
+                        w->showQuickToolToast(msg, Color{0xFF295FCFU}, false);
+                    }
+                };
+                g_signal_connect(ri, "toggled", G_CALLBACK(onBehToggled), self);
+                gtk_menu_shell_append(GTK_MENU_SHELL(menu), ri);
+            }
+
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+
+            GtkWidget* itemHold = gtk_check_menu_item_new_with_label("停笔自动拉直（画线停顿 0.36s 自动规整）");
+            gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(itemHold), s->isHoldToStraightenEnabled());
+            auto onHoldToggled = +[](GtkCheckMenuItem* mi, gpointer p) {
+                auto* w = static_cast<MainWindow*>(p);
+                if (auto* st = w->control ? w->control->getSettings() : nullptr) {
+                    const bool on = gtk_check_menu_item_get_active(mi) != FALSE;
+                    st->setHoldToStraightenEnabled(on);
+                    w->showQuickToolToast(on ? "已开启停笔自动拉直" : "已关闭停笔自动拉直", Color{0xFF295FCFU}, false);
+                }
+            };
+            g_signal_connect(itemHold, "toggled", G_CALLBACK(onHoldToggled), self);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), itemHold);
+
+            gtk_widget_show_all(menu);
+            g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
+            gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+                                     reinterpret_cast<const GdkEvent*>(ev));
+            return TRUE;
+        };
+        g_signal_connect(this->modeSegmentEventBox, "button-press-event", G_CALLBACK(onModeSegPress), this);
+
+        this->headerModeSep = gtk_drawing_area_new();
+        gtk_widget_set_size_request(this->headerModeSep, 1, StudioDpi::dp(14.0, this->window));
+        gtk_widget_set_valign(this->headerModeSep, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_start(this->headerModeSep, StudioDpi::dp(11.0, this->window));
+        gtk_widget_set_margin_end(this->headerModeSep, StudioDpi::dp(11.0, this->window));
+        auto onModeSepDraw = +[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+            auto* self = static_cast<MainWindow*>(p);
+            const double ww = gtk_widget_get_allocated_width(w);
+            const double hh = gtk_widget_get_allocated_height(w);
+            if (self->darkMode) {
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+            } else {
+                cairo_set_source_rgb(cr, 0xBF / 255.0, 0xCB / 255.0, 0xDC / 255.0);
+            }
+            cairo_rectangle(cr, 0.0, 0.0, std::max(1.0, ww), hh);
+            cairo_fill(cr);
+            return FALSE;
+        };
+        g_signal_connect(this->headerModeSep, "draw", G_CALLBACK(onModeSepDraw), this);
 
         this->btnHeaderTranslate = gtk_button_new_with_label("译");
         gtk_widget_set_name(this->btnHeaderTranslate, "btnHeaderTranslate");
         gtk_button_set_relief(GTK_BUTTON(this->btnHeaderTranslate), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(this->btnHeaderTranslate, FALSE);
         gtk_widget_set_valign(this->btnHeaderTranslate, GTK_ALIGN_CENTER);
-        gtk_widget_set_tooltip_text(this->btnHeaderTranslate, "翻译引擎设置（百度 / 有道 / DeepSeek / 通义千问 / Ollama）");
+        gtk_widget_set_tooltip_text(this->btnHeaderTranslate, "学术速查（Edge 免 Key 翻译 + 7 万词全学科离线词库）");
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderTranslate), "header-translate-btn");
         g_signal_connect(this->btnHeaderTranslate, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
@@ -4490,7 +4646,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          }),
                          this);
 
-        gtk_box_pack_start(GTK_BOX(controls), dualModeBox, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->modeSegmentEventBox, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->headerModeSep, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderTranslate, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnSearch, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderMode, FALSE, FALSE, 0);
@@ -4634,6 +4791,9 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
 
     // Pass-through 600ms target pulse highlight layer for links, search hits & annotations
     initTargetPulseOverlay(overlay);
+
+    // Pure-overlay mini floating ink bar shown during SmartInk writing in Reading mode
+    initMiniInkBar(overlay);
 
     // Native borderless in-window modal sheet (sits below theme reveal overlay)
     initModalSheetOverlay(overlay);
@@ -4873,23 +5033,45 @@ void MainWindow::updateFloatingExitFocusVisibility() {
     const bool topPillShowingExit = isTopPillVisible();
     const bool dockShowingExit =
             this->studioDockMode && this->floatingToolbox && !this->floatingToolbox->isCollapsed();
-    const bool showFallback = this->focusMode && (this->readerMode || (!topPillShowingExit && !dockShowingExit));
+    const bool showFallback = this->focusMode && (isReaderMode() || (!topPillShowingExit && !dockShowingExit));
     gtk_widget_set_visible(this->floatingExitFocusBtn, showFallback);
 }
 
 void MainWindow::applyHeaderCompactForWindowWidth(int winWidth) {
-    const int tier = (winWidth < 860) ? 2 : ((winWidth < 1240) ? 1 : 0);
+    const double s = StudioDpi::getUiDpiScale(this->window);
+    const int tier = (winWidth < static_cast<int>(std::lround(680.0 * s)))
+                             ? 2
+                             : ((winWidth < static_cast<int>(std::lround(900.0 * s))) ? 1 : 0);
     if (tier == this->headerCompactTier) {
         return;
     }
     this->headerCompactTier = tier;
     const bool hideAux = (tier >= 1);
     const bool ultraCompact = (tier >= 2);
+    applyHeaderModeSegLayoutForTier(tier);
     if (this->btnHeaderMode) {
         gtk_widget_set_visible(this->btnHeaderMode, !hideAux);
     }
     if (this->btnHeaderTheme) {
         gtk_widget_set_visible(this->btnHeaderTheme, !hideAux);
+    }
+    if (this->undoIconArea) {
+        if (GtkWidget* btn = gtk_widget_get_parent(this->undoIconArea)) {
+            gtk_widget_set_visible(btn, !hideAux);
+        }
+    }
+    if (this->redoIconArea) {
+        if (GtkWidget* btn = gtk_widget_get_parent(this->redoIconArea)) {
+            gtk_widget_set_visible(btn, !hideAux);
+        }
+    }
+    if (this->btnNewWindowPlus) {
+        gtk_widget_set_visible(this->btnNewWindowPlus, !ultraCompact);
+    }
+    if (this->focusToggleIconArea) {
+        if (GtkWidget* btn = gtk_widget_get_parent(this->focusToggleIconArea)) {
+            gtk_widget_set_visible(btn, !ultraCompact);
+        }
     }
     if (this->headerBarOverlay) {
         GtkStyleContext* ctx = gtk_widget_get_style_context(this->headerBarOverlay);
@@ -4928,9 +5110,11 @@ void MainWindow::setFocusMode(bool enabled) {
         if (this->window) {
             const int winW = gtk_widget_get_allocated_width(this->window);
             if (winW > 200) {
+                const int wCompact = StudioDpi::dp(680.0, this->window);
+                const int wMedium = StudioDpi::dp(893.0, this->window);
                 const PillScaleTier targetTier =
-                        (winW < 1020) ? PillScaleTier::Compact :
-                        ((winW < 1340) ? PillScaleTier::Medium : PillScaleTier::Large);
+                        (winW < wCompact) ? PillScaleTier::Compact :
+                        ((winW < wMedium) ? PillScaleTier::Medium : PillScaleTier::Large);
                 if (targetTier != this->pillScaleTier) {
                     this->pillScaleTier = targetTier;
                     applyTopPillScaleTier(targetTier);
@@ -5716,37 +5900,43 @@ void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride, GtkWidg
 }
 
 bool MainWindow::isTopPillVisible() const {
-    return this->topPillRevealer && !this->readerMode && !this->studioDockMode &&
+    return this->topPillRevealer && !isReaderMode() && !this->studioDockMode &&
            control->getSettings()->isToolbarVisible() &&
            gtk_toolbar_get_n_items(GTK_TOOLBAR(this->toolbarWidgets[1].get())) != 0;
 }
 
 int MainWindow::getTopPillClearance() const {
-    // Top pill now sits in its own dedicated shelf above the scroll viewport, so no overlay clearance is needed.
-    return 0;
+    if (this->focusMode && !isTopPillVisible()) {
+        return StudioDpi::dp(14.0, this->window);
+    }
+    return StudioDpi::dp(58.0, this->window);
 }
 
 void MainWindow::scheduleTopPillScaleTierForWidth(int vpWidth) {
+    const int wCompact = StudioDpi::dp(680.0, this->window);
+    const int wCompactUp = StudioDpi::dp(706.0, this->window);
+    const int wMedium = StudioDpi::dp(893.0, this->window);
+    const int wLargeUp = StudioDpi::dp(920.0, this->window);
     PillScaleTier next = this->pillScaleTier;
     switch (this->pillScaleTier) {
         case PillScaleTier::Large:
-            if (vpWidth < 1020) {
+            if (vpWidth < wCompact) {
                 next = PillScaleTier::Compact;
-            } else if (vpWidth < 1340) {
+            } else if (vpWidth < wMedium) {
                 next = PillScaleTier::Medium;
             }
             break;
         case PillScaleTier::Medium:
-            if (vpWidth >= 1380) {
+            if (vpWidth >= wLargeUp) {
                 next = PillScaleTier::Large;
-            } else if (vpWidth < 1020) {
+            } else if (vpWidth < wCompact) {
                 next = PillScaleTier::Compact;
             }
             break;
         case PillScaleTier::Compact:
-            if (vpWidth >= 1380) {
+            if (vpWidth >= wLargeUp) {
                 next = PillScaleTier::Large;
-            } else if (vpWidth >= 1060) {
+            } else if (vpWidth >= wCompactUp) {
                 next = PillScaleTier::Medium;
             }
             break;
@@ -5822,6 +6012,7 @@ void MainWindow::applyTopPillScaleTier(PillScaleTier tier) {
         // Collapse low-frequency tools (Hand & Text) on compact windows before shrinking buttons
         const bool hideLowFreq = (tier == PillScaleTier::Compact);
         GtkToolbar* tb = GTK_TOOLBAR(this->toolbarWidgets[1].get());
+        gtk_toolbar_set_show_arrow(tb, TRUE);
         const int nItems = gtk_toolbar_get_n_items(tb);
         for (int i = 0; i < nItems; ++i) {
             GtkToolItem* it = gtk_toolbar_get_nth_item(tb, i);
@@ -6208,8 +6399,125 @@ auto MainWindow::getToolbarModel() const -> ToolbarModel* { return this->toolbar
 
 auto MainWindow::getToolMenuHandler() const -> ToolMenuHandler* { return this->toolbar.get(); }
 
+namespace {
+std::string& gRawMainCssTemplate() {
+    static std::string raw;
+    return raw;
+}
+GtkCssProvider*& gAppCssProvider() {
+    static GtkCssProvider* prov = nullptr;
+    return prov;
+}
+double& gLastCssUiScale() {
+    static double s = -1.0;
+    return s;
+}
+
+std::string scaleCssPxValues(const std::string& css, double ratio) {
+    if (std::fabs(ratio - 1.0) < 0.01) {
+        return css;
+    }
+    std::string out;
+    out.reserve(css.size() + css.size() / 8);
+    const size_t n = css.size();
+    size_t i = 0;
+    while (i < n) {
+        const char c = css[i];
+        if ((c >= '0' && c <= '9') ||
+            (c == '.' && i + 1 < n && css[i + 1] >= '0' && css[i + 1] <= '9')) {
+            // Avoid transforming numbers that are part of identifiers (e.g. #h2px or tbTop2)
+            const bool prevIsIdent = (i > 0) &&
+                                     (std::isalnum(static_cast<unsigned char>(css[i - 1])) || css[i - 1] == '_' ||
+                                      css[i - 1] == '#' || css[i - 1] == '-');
+            if (!prevIsIdent) {
+                size_t j = i;
+                bool hasDot = false;
+                while (j < n && ((css[j] >= '0' && css[j] <= '9') || (css[j] == '.' && !hasDot))) {
+                    if (css[j] == '.') hasDot = true;
+                    ++j;
+                }
+                if (j + 2 <= n && css[j] == 'p' && css[j + 1] == 'x' &&
+                    (j + 2 == n || !std::isalnum(static_cast<unsigned char>(css[j + 2])))) {
+                    const double val = std::strtod(css.substr(i, j - i).c_str(), nullptr);
+                    if (val > 1.2 && val < 900.0) {
+                        const double scaled = std::max(1.0, val * ratio);
+                        char buf[32];
+                        if (hasDot || scaled < 10.0) {
+                            std::snprintf(buf, sizeof(buf), "%.1fpx", scaled);
+                        } else {
+                            std::snprintf(buf, sizeof(buf), "%dpx", static_cast<int>(std::lround(scaled)));
+                        }
+                        out += buf;
+                        i = j + 2;
+                        continue;
+                    }
+                    out.append(css, i, (j + 2) - i);
+                    i = j + 2;
+                    continue;
+                }
+            }
+        }
+        out.push_back(c);
+        ++i;
+    }
+    return out;
+}
+}  // namespace
+
+void MainWindow::reloadScaledMainCSS(double uiScale) {
+    auto& raw = gRawMainCssTemplate();
+    if (raw.empty()) {
+        return;
+    }
+    auto& prov = gAppCssProvider();
+    if (!prov) {
+        prov = gtk_css_provider_new();
+        gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(prov),
+                                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    const double clampedScale = std::clamp(uiScale, 0.85, 3.50);
+    if (std::fabs(gLastCssUiScale() - clampedScale) < 0.01) {
+        return;
+    }
+    gLastCssUiScale() = clampedScale;
+    // xournalpp.css is authored at 144 DPI (1.50x) baseline
+    const std::string scaledCss = scaleCssPxValues(raw, clampedScale / 1.50);
+    gtk_css_provider_load_from_data(prov, scaledCss.c_str(), static_cast<gssize>(scaledCss.size()), nullptr);
+}
+
+void MainWindow::applyDynamicCssForDpi(double uiScale) {
+    this->appliedUiDpiScale = uiScale;
+    reloadScaledMainCSS(uiScale);
+}
+
+void MainWindow::handleDpiChanged() {
+    const double uiScale = StudioDpi::getUiDpiScale(this->window);
+    applyDynamicCssForDpi(uiScale);
+    const int ctrlSz = StudioDpi::dp(43.0, this->window);
+    if (this->winMinBtn) gtk_widget_set_size_request(this->winMinBtn, ctrlSz, ctrlSz);
+    if (this->winMaxBtn) gtk_widget_set_size_request(this->winMaxBtn, ctrlSz, ctrlSz);
+    if (this->winCloseBtn) gtk_widget_set_size_request(this->winCloseBtn, ctrlSz, ctrlSz);
+    applyHeaderModeSegLayoutForTier(this->modeSegTier);
+    setDPI();
+    if (this->xournal) {
+        this->xournal->layoutPages();
+    }
+    if (this->window) {
+        gtk_widget_queue_resize(this->window);
+    }
+}
+
 void MainWindow::loadMainCSS(GladeSearchpath* gladeSearchPath, const gchar* cssFilename) {
     auto filepath = gladeSearchPath->findFile("", cssFilename);
+    gchar* contents = nullptr;
+    gsize len = 0;
+    if (g_file_get_contents(char_cast(filepath.u8string().c_str()), &contents, &len, nullptr) && contents) {
+        gRawMainCssTemplate().assign(contents, len);
+        g_free(contents);
+        gLastCssUiScale() = -1.0;
+        reloadScaledMainCSS(StudioDpi::getUiDpiScale(nullptr));
+        return;
+    }
     xoj::util::GObjectSPtr<GtkCssProvider> provider(gtk_css_provider_new(), xoj::util::adopt);
     gtk_css_provider_load_from_path(provider.get(), char_cast(filepath.u8string().c_str()), nullptr);
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(provider.get()),
@@ -6877,8 +7185,8 @@ void MainWindow::applyFavoritePenSlot(size_t idx) {
     if (!this->control || !this->control->getSettings() || !this->control->getToolHandler()) {
         return;
     }
-    if (this->readerMode) {
-        setReaderMode(false);
+    if (isReaderMode()) {
+        setWorkspaceMode(WorkspaceMode::Handwriting, false, false, true);
     }
     const auto& preset = this->control->getSettings()->getFavoritePen(idx);
     ToolHandler* th = this->control->getToolHandler();
@@ -6962,106 +7270,901 @@ void MainWindow::syncFavoritePenSelection() {
     }
 }
 
-void MainWindow::toggleReaderMode() { setReaderMode(!this->readerMode, false); }
-
 void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
-    auto syncButtons = [this](bool isRead) {
-        this->syncingReaderModeBtns = true;
-        if (this->btnModeWrite) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeWrite), !isRead);
-        if (this->btnModeRead) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnModeRead), isRead);
-        this->syncingReaderModeBtns = false;
+    setWorkspaceMode(enabled ? WorkspaceMode::Reading : WorkspaceMode::Handwriting, fromStylusAutoWake, false, true);
+}
+
+void MainWindow::toggleReaderMode() {
+    setWorkspaceMode(this->workspaceMode == WorkspaceMode::Reading ? WorkspaceMode::Handwriting
+                                                                   : WorkspaceMode::Reading,
+                     false, false, true);
+}
+
+void MainWindow::setSmartInkToolType(ToolType type) {
+    if (type != TOOL_PEN && type != TOOL_HIGHLIGHTER && type != TOOL_ERASER) {
+        return;
+    }
+    this->smartInkToolType = type;
+    if (type == TOOL_PEN || type == TOOL_HIGHLIGHTER) {
+        this->lastSmartInkDrawTool = type;
+    }
+    refreshMiniInkBarUi();
+}
+
+void MainWindow::stopMiniInkAnim() {
+    if (this->miniInkAnimTickId != 0 && this->miniInkEventBox) {
+        gtk_widget_remove_tick_callback(this->miniInkEventBox, this->miniInkAnimTickId);
+        this->miniInkAnimTickId = 0;
+    }
+}
+
+void MainWindow::startMiniInkAnim(double targetOpacity, double targetMarginTop, double durationMs) {
+    if (!this->miniInkEventBox || !this->mainOverlayWidget) {
+        return;
+    }
+    stopMiniInkAnim();
+
+    int baseTop = 104;
+    if (this->winXournal && gtk_widget_get_mapped(this->winXournal)) {
+        int cx = 0;
+        int cy = 0;
+        if (gtk_widget_translate_coordinates(this->winXournal, GTK_WIDGET(this->mainOverlayWidget), 0, 0, &cx, &cy)) {
+            const int ovW = gtk_widget_get_allocated_width(GTK_WIDGET(this->mainOverlayWidget));
+            const int canvasW = gtk_widget_get_allocated_width(this->winXournal);
+            const int rightGap = std::max(0, ovW - (cx + canvasW));
+            gtk_widget_set_margin_start(this->miniInkEventBox, std::max(0, cx));
+            gtk_widget_set_margin_end(this->miniInkEventBox, rightGap);
+            baseTop = std::max(12, cy + 12);
+        }
+    }
+    const double resolvedTargetTop = (targetOpacity > 0.01) ? static_cast<double>(baseTop)
+                                                            : static_cast<double>(std::max(8, baseTop - 4));
+    (void)targetMarginTop;
+
+    if (isReduceMotionEnabled() || durationMs <= 0.0) {
+        this->miniInkOpacity = targetOpacity;
+        gtk_widget_set_opacity(this->miniInkEventBox, targetOpacity);
+        gtk_widget_set_margin_top(this->miniInkEventBox, static_cast<gint>(std::lround(resolvedTargetTop)));
+        if (targetOpacity <= 0.01) {
+            this->miniInkVisible = false;
+            gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(this->mainOverlayWidget), this->miniInkEventBox, TRUE);
+            gtk_widget_hide(this->miniInkEventBox);
+        } else {
+            this->miniInkVisible = true;
+            gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(this->mainOverlayWidget), this->miniInkEventBox, FALSE);
+            gtk_widget_show(this->miniInkEventBox);
+        }
+        return;
+    }
+
+    if (targetOpacity > 0.01 && !this->miniInkVisible) {
+        this->miniInkOpacity = 0.0;
+        gtk_widget_set_opacity(this->miniInkEventBox, 0.0);
+        gtk_widget_set_margin_top(this->miniInkEventBox, std::max(8, baseTop - 4));
+        gtk_widget_show(this->miniInkEventBox);
+        this->miniInkVisible = true;
+    }
+    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(this->mainOverlayWidget), this->miniInkEventBox,
+                                         targetOpacity <= 0.01);
+
+    this->miniInkStartOpacity = this->miniInkOpacity;
+    this->miniInkTargetOpacity = targetOpacity;
+    this->miniInkStartMargin = gtk_widget_get_margin_top(this->miniInkEventBox);
+    this->miniInkTargetMargin = resolvedTargetTop;
+    this->miniInkAnimStartUs = g_get_monotonic_time();
+    this->miniInkAnimDurationMs = durationMs;
+
+    this->miniInkAnimTickId = gtk_widget_add_tick_callback(
+            this->miniInkEventBox,
+            +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+                auto* self = static_cast<MainWindow*>(p);
+                const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->miniInkAnimStartUs) / 1000.0;
+                const double rawT = std::clamp(elapsedMs / std::max(1.0, self->miniInkAnimDurationMs), 0.0, 1.0);
+                // Smooth ease-out cubic
+                const double t = 1.0 - (1.0 - rawT) * (1.0 - rawT) * (1.0 - rawT);
+                self->miniInkOpacity =
+                        self->miniInkStartOpacity + (self->miniInkTargetOpacity - self->miniInkStartOpacity) * t;
+                const double marginTop =
+                        self->miniInkStartMargin + (self->miniInkTargetMargin - self->miniInkStartMargin) * t;
+                gtk_widget_set_opacity(w, self->miniInkOpacity);
+                gtk_widget_set_margin_top(w, static_cast<gint>(std::lround(marginTop)));
+                if (rawT >= 1.0) {
+                    self->miniInkAnimTickId = 0;
+                    if (self->miniInkTargetOpacity <= 0.01) {
+                        self->miniInkVisible = false;
+                        if (self->mainOverlayWidget) {
+                            gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(self->mainOverlayWidget), w, TRUE);
+                        }
+                        gtk_widget_hide(w);
+                    }
+                    return G_SOURCE_REMOVE;
+                }
+                return G_SOURCE_CONTINUE;
+            },
+            this, nullptr);
+}
+
+void MainWindow::notifySmartInkStrokeStart() {
+    if (!isReaderMode() || !this->miniInkEventBox) {
+        return;
+    }
+    this->miniInkStrokeActive = true;
+    if (this->miniInkAutoHideTimerId != 0) {
+        g_source_remove(this->miniInkAutoHideTimerId);
+        this->miniInkAutoHideTimerId = 0;
+    }
+    setModeSegTempInkActive(true);
+    refreshMiniInkBarUi();
+    startMiniInkAnim(1.0, 12.0, 120.0);
+}
+
+void MainWindow::notifySmartInkStrokeEnd() {
+    this->miniInkStrokeActive = false;
+    setModeSegTempInkActive(false);
+    if (!isReaderMode() || !this->miniInkEventBox) {
+        return;
+    }
+    if (this->miniInkAutoHideTimerId != 0) {
+        g_source_remove(this->miniInkAutoHideTimerId);
+        this->miniInkAutoHideTimerId = 0;
+    }
+    this->miniInkAutoHideTimerId = g_timeout_add(
+            2500,
+            +[](gpointer p) -> gboolean {
+                auto* self = static_cast<MainWindow*>(p);
+                self->miniInkAutoHideTimerId = 0;
+                if (!self->miniInkStrokeActive && !self->miniInkHovered) {
+                    self->hideMiniInkBar(false);
+                }
+                return G_SOURCE_REMOVE;
+            },
+            this);
+}
+
+void MainWindow::hideMiniInkBar(bool immediate) {
+    if (this->miniInkAutoHideTimerId != 0) {
+        g_source_remove(this->miniInkAutoHideTimerId);
+        this->miniInkAutoHideTimerId = 0;
+    }
+    if (!this->miniInkEventBox || (!this->miniInkVisible && !immediate)) {
+        return;
+    }
+    startMiniInkAnim(0.0, 8.0, immediate ? 0.0 : 180.0);
+}
+
+void MainWindow::refreshMiniInkBarUi() {
+    if (!this->miniInkEventBox || !this->control || !this->control->getToolHandler()) {
+        return;
+    }
+    auto syncActive = [](GtkWidget* btn, bool on) {
+        if (!btn) return;
+        GtkStyleContext* sc = gtk_widget_get_style_context(btn);
+        if (on) gtk_style_context_add_class(sc, "active");
+        else gtk_style_context_remove_class(sc, "active");
     };
-    const int oldShelfH = (this->topPillShelf && gtk_widget_get_visible(this->topPillShelf))
-                                  ? gtk_widget_get_allocated_height(this->topPillShelf)
-                                  : 0;
-    const bool unchanged = (this->readerMode == enabled);
-    this->readerMode = enabled;
-    syncButtons(enabled);
+    syncActive(this->miniBtnPen, this->smartInkToolType == TOOL_PEN);
+    syncActive(this->miniBtnHl, this->smartInkToolType == TOOL_HIGHLIGHTER);
+    syncActive(this->miniBtnEraser, this->smartInkToolType == TOOL_ERASER);
+    for (int i = 0; i < 3; ++i) {
+        if (this->miniColorAreas[i]) {
+            gtk_widget_queue_draw(this->miniColorAreas[i]);
+        }
+    }
+}
+
+void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
+    if (!overlay || this->miniInkEventBox) {
+        return;
+    }
+    this->miniInkEventBox = gtk_event_box_new();
+    gtk_widget_set_name(this->miniInkEventBox, "miniInkFloatingBar");
+    gtk_event_box_set_visible_window(GTK_EVENT_BOX(this->miniInkEventBox), FALSE);
+    gtk_widget_set_halign(this->miniInkEventBox, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(this->miniInkEventBox, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(this->miniInkEventBox, 8);
+    gtk_widget_add_events(this->miniInkEventBox, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+
+    g_signal_connect(this->miniInkEventBox, "enter-notify-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer p) -> gboolean {
+                         auto* self = static_cast<MainWindow*>(p);
+                         self->miniInkHovered = true;
+                         if (self->miniInkAutoHideTimerId != 0) {
+                             g_source_remove(self->miniInkAutoHideTimerId);
+                             self->miniInkAutoHideTimerId = 0;
+                         }
+                         return FALSE;
+                     }),
+                     this);
+    g_signal_connect(this->miniInkEventBox, "leave-notify-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEventCrossing* ev, gpointer p) -> gboolean {
+                         if (ev && ev->detail == GDK_NOTIFY_INFERIOR) {
+                             return FALSE;
+                         }
+                         auto* self = static_cast<MainWindow*>(p);
+                         self->miniInkHovered = false;
+                         if (!self->miniInkStrokeActive && self->miniInkVisible) {
+                             self->notifySmartInkStrokeEnd();
+                         }
+                         return FALSE;
+                     }),
+                     this);
+    g_signal_connect(this->miniInkEventBox, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer p) {
+                         auto* self = static_cast<MainWindow*>(p);
+                         if (self->miniInkAutoHideTimerId != 0) {
+                             g_source_remove(self->miniInkAutoHideTimerId);
+                             self->miniInkAutoHideTimerId = 0;
+                         }
+                         self->miniInkAnimTickId = 0;
+                     }),
+                     this);
+
+    GtkWidget* bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bar), "mini-ink-floating-bar");
+
+    auto makeToolBtn = [&](const char* iconName, const char* fallbackLabel, const char* tooltip, ToolType tt) {
+        GtkWidget* b = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(b, FALSE);
+        gtk_widget_set_tooltip_text(b, tooltip);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "mini-ink-tool-btn");
+        GtkWidget* img = gtk_image_new_from_icon_name(iconName, GTK_ICON_SIZE_MENU);
+        gtk_image_set_pixel_size(GTK_IMAGE(img), StudioDpi::dp(15.0, this->window));
+        if (img) {
+            gtk_container_add(GTK_CONTAINER(b), img);
+        } else {
+            gtk_button_set_label(GTK_BUTTON(b), fallbackLabel);
+        }
+        g_object_set_data(G_OBJECT(b), "mini-tool-type", GINT_TO_POINTER(static_cast<int>(tt)));
+        g_signal_connect(b, "clicked",
+                         G_CALLBACK(+[](GtkButton* btn, gpointer p) {
+                             auto* self = static_cast<MainWindow*>(p);
+                             const auto type = static_cast<ToolType>(
+                                     GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "mini-tool-type")));
+                             self->setSmartInkToolType(type);
+                             if (!self->miniInkStrokeActive) {
+                                 self->notifySmartInkStrokeEnd();
+                             }
+                         }),
+                         this);
+        return b;
+    };
+
+    this->miniBtnPen = makeToolBtn("xopp-tool-pencil", "✎", "临时钢笔", TOOL_PEN);
+    this->miniBtnHl = makeToolBtn("xopp-tool-highlighter", "▰", "临时荧光笔", TOOL_HIGHLIGHTER);
+    this->miniBtnEraser = makeToolBtn("xopp-tool-eraser", "◇", "临时橡皮擦", TOOL_ERASER);
+    gtk_box_pack_start(GTK_BOX(bar), this->miniBtnPen, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), this->miniBtnHl, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), this->miniBtnEraser, FALSE, FALSE, 0);
+
+    GtkWidget* sep1 = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_top(sep1, 6);
+    gtk_widget_set_margin_bottom(sep1, 6);
+    gtk_widget_set_margin_start(sep1, 2);
+    gtk_widget_set_margin_end(sep1, 2);
+    gtk_box_pack_start(GTK_BOX(bar), sep1, FALSE, FALSE, 0);
+
+    static const uint32_t kMiniPenColors[3] = {0xFF222F40U, 0xFF295FCFU, 0xFFD64942U};
+    static const uint32_t kMiniHlColors[3] = {0xFFFFDC33U, 0xFFFF994DU, 0xFF48D996U};
+    struct SwatchCtx {
+        MainWindow* win;
+        int idx;
+    };
+    for (int i = 0; i < 3; ++i) {
+        GtkWidget* b = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(b, FALSE);
+        gtk_widget_set_size_request(b, StudioDpi::dp(23.0, this->window), StudioDpi::dp(23.0, this->window));
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "mini-ink-swatch-btn");
+        GtkWidget* area = gtk_drawing_area_new();
+        gtk_widget_set_size_request(area, StudioDpi::dp(18.0, this->window), StudioDpi::dp(18.0, this->window));
+        gtk_container_add(GTK_CONTAINER(b), area);
+        this->miniColorBtns[i] = b;
+        this->miniColorAreas[i] = area;
+
+        auto* sctx = new SwatchCtx{this, i};
+        g_signal_connect_data(
+                area, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                    auto* c = static_cast<SwatchCtx*>(p);
+                    if (!c->win->control || !c->win->control->getToolHandler()) {
+                        return FALSE;
+                    }
+                    const bool isHl = (c->win->lastSmartInkDrawTool == TOOL_HIGHLIGHTER);
+                    const uint32_t col = isHl ? kMiniHlColors[c->idx] : kMiniPenColors[c->idx];
+                    const uint32_t activeCol =
+                            static_cast<uint32_t>(c->win->control->getToolHandler()
+                                                          ->getTool(c->win->lastSmartInkDrawTool)
+                                                          .getColor()) |
+                            0xFF000000U;
+                    const bool sel = (col == activeCol) && (c->win->smartInkToolType != TOOL_ERASER);
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double cx = ww * 0.5;
+                    const double cy = hh * 0.5;
+                    const double s = std::min(ww, hh) / 22.0;
+                    const double r = ((col >> 16) & 0xFFU) / 255.0;
+                    const double g = ((col >> 8) & 0xFFU) / 255.0;
+                    const double bl = (col & 0xFFU) / 255.0;
+
+                    if (isHl) {
+                        if (sel) {
+                            cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);
+                            cairo_set_line_width(cr, 1.8 * s);
+                            cairo_rectangle(cr, cx - 8.5 * s, cy - 6.5 * s, 17.0 * s, 13.0 * s);
+                            cairo_stroke(cr);
+                        }
+                        cairo_set_source_rgb(cr, r, g, bl);
+                        cairo_rectangle(cr, cx - 6.5 * s, cy - 4.5 * s, 13.0 * s, 9.0 * s);
+                        cairo_fill_preserve(cr);
+                        cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.22);
+                        cairo_set_line_width(cr, 0.9 * s);
+                        cairo_stroke(cr);
+                    } else {
+                        if (sel) {
+                            cairo_arc(cr, cx, cy, 9.5 * s, 0.0, 2.0 * M_PI);
+                            cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);
+                            cairo_set_line_width(cr, 1.9 * s);
+                            cairo_stroke(cr);
+                        }
+                        cairo_arc(cr, cx, cy, (sel ? 6.8 : 7.4) * s, 0.0, 2.0 * M_PI);
+                        cairo_set_source_rgb(cr, r, g, bl);
+                        cairo_fill_preserve(cr);
+                        cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.22);
+                        cairo_set_line_width(cr, 0.9 * s);
+                        cairo_stroke(cr);
+                    }
+                    return FALSE;
+                }),
+                sctx, [](gpointer p, GClosure*) { delete static_cast<SwatchCtx*>(p); }, GConnectFlags(0));
+
+        g_object_set_data(G_OBJECT(b), "mini-sw-idx", GINT_TO_POINTER(i));
+        g_signal_connect(b, "clicked",
+                         G_CALLBACK(+[](GtkButton* btn, gpointer p) {
+                             auto* self = static_cast<MainWindow*>(p);
+                             if (!self->control || !self->control->getToolHandler()) return;
+                             const int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "mini-sw-idx"));
+                             const ToolType dt = self->lastSmartInkDrawTool;
+                             const uint32_t col =
+                                     (dt == TOOL_HIGHLIGHTER) ? kMiniHlColors[idx] : kMiniPenColors[idx];
+                             self->control->getToolHandler()->getTool(dt).setColor(Color(col));
+                             self->setSmartInkToolType(dt);
+                             if (!self->miniInkStrokeActive) {
+                                 self->notifySmartInkStrokeEnd();
+                             }
+                         }),
+                         this);
+        gtk_box_pack_start(GTK_BOX(bar), b, FALSE, FALSE, 0);
+    }
+
+    GtkWidget* sep2 = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_top(sep2, 6);
+    gtk_widget_set_margin_bottom(sep2, 6);
+    gtk_widget_set_margin_start(sep2, 2);
+    gtk_widget_set_margin_end(sep2, 2);
+    gtk_box_pack_start(GTK_BOX(bar), sep2, FALSE, FALSE, 0);
+
+    GtkWidget* btnMore = gtk_button_new_with_label("⋯");
+    gtk_button_set_relief(GTK_BUTTON(btnMore), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(btnMore, FALSE);
+    gtk_widget_set_tooltip_text(btnMore, "展开完整手写工具栏并进入手写模式");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnMore), "mini-ink-tool-btn");
+    g_signal_connect(btnMore, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer p) {
+                         auto* self = static_cast<MainWindow*>(p);
+                         self->toolBeforeReaderMode = static_cast<int>(self->smartInkToolType);
+                         self->hideMiniInkBar(true);
+                         self->setWorkspaceMode(WorkspaceMode::Handwriting, false, false, true);
+                     }),
+                     this);
+    gtk_box_pack_start(GTK_BOX(bar), btnMore, FALSE, FALSE, 0);
+
+    gtk_widget_show_all(bar);
+    gtk_container_add(GTK_CONTAINER(this->miniInkEventBox), bar);
+    gtk_overlay_add_overlay(overlay, this->miniInkEventBox);
+    gtk_overlay_set_overlay_pass_through(overlay, this->miniInkEventBox, TRUE);
+    gtk_widget_set_opacity(this->miniInkEventBox, 0.0);
+    gtk_widget_set_no_show_all(this->miniInkEventBox, TRUE);
+    gtk_widget_hide(this->miniInkEventBox);
+    refreshMiniInkBarUi();
+}
+
+namespace {
+double evalCubicBezierMode(double t, double x1, double y1, double x2, double y2) {
+    t = std::clamp(t, 0.0, 1.0);
+    auto sampleX = [&](double u) {
+        const double inv = 1.0 - u;
+        return 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
+    };
+    auto sampleDX = [&](double u) {
+        const double inv = 1.0 - u;
+        return 3.0 * inv * inv * x1 + 6.0 * inv * u * (x2 - x1) + 3.0 * u * u * (1.0 - x2);
+    };
+    auto sampleY = [&](double u) {
+        const double inv = 1.0 - u;
+        return 3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u;
+    };
+    double u = t;
+    for (int i = 0; i < 6; ++i) {
+        const double err = sampleX(u) - t;
+        const double dx = sampleDX(u);
+        if (std::fabs(dx) < 1e-6) break;
+        u = std::clamp(u - err / dx, 0.0, 1.0);
+    }
+    return sampleY(u);
+}
+
+void roundedRectPathMode(cairo_t* cr, double x, double y, double w, double h, double r) {
+    const double rad = std::min(r, std::min(w, h) * 0.5);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - rad, y + rad, rad, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - rad, y + h - rad, rad, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + rad, y + h - rad, rad, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + rad, y + rad, rad, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+void drawOpenBookGlyph(cairo_t* cr, double cx, double cy, double size) {
+    const double s = size / 24.0;
+    cairo_save(cr);
+    cairo_translate(cr, cx - size * 0.5, cy - size * 0.5);
+    cairo_scale(cr, s, s);
+    cairo_set_line_width(cr, 1.85);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    // Left page
+    cairo_move_to(cr, 12.0, 6.0);
+    cairo_curve_to(cr, 8.6, 4.0, 5.2, 3.8, 2.2, 5.0);
+    cairo_line_to(cr, 2.2, 19.0);
+    cairo_curve_to(cr, 5.2, 17.6, 8.6, 17.8, 12.0, 20.0);
+    // Right page
+    cairo_curve_to(cr, 15.4, 17.8, 18.8, 17.6, 21.8, 19.0);
+    cairo_line_to(cr, 21.8, 5.0);
+    cairo_curve_to(cr, 18.8, 3.8, 15.4, 4.0, 12.0, 6.0);
+    // Spine
+    cairo_move_to(cr, 12.0, 6.0);
+    cairo_line_to(cr, 12.0, 20.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+void drawTiltedPenGlyph(cairo_t* cr, double cx, double cy, double size) {
+    const double s = size / 24.0;
+    cairo_save(cr);
+    cairo_translate(cr, cx - size * 0.5, cy - size * 0.5);
+    cairo_scale(cr, s, s);
+    cairo_set_line_width(cr, 1.85);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, 4.2, 15.8);
+    cairo_line_to(cr, 15.8, 4.2);
+    cairo_curve_to(cr, 17.4, 2.6, 19.6, 2.6, 20.6, 3.6);
+    cairo_curve_to(cr, 21.6, 4.6, 21.6, 6.8, 19.8, 8.4);
+    cairo_line_to(cr, 8.2, 19.8);
+    cairo_line_to(cr, 3.0, 21.0);
+    cairo_close_path(cr);
+    cairo_move_to(cr, 14.0, 6.0);
+    cairo_line_to(cr, 18.0, 10.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+}  // namespace
+
+void MainWindow::refreshModeSegment() {
+    if (this->modeSegmentArea) {
+        gtk_widget_queue_draw(this->modeSegmentArea);
+    }
+}
+
+void MainWindow::applyHeaderModeSegLayoutForTier(int tier) {
+    this->modeSegTier = tier;
+    if (this->modeSegmentArea) {
+        const double baseW = (tier >= 2) ? 64.0 : ((tier == 1) ? 132.0 : 148.0);
+        gtk_widget_set_size_request(this->modeSegmentArea, StudioDpi::dp(baseW, this->window),
+                                    StudioDpi::dp(28.0, this->window));
+        gtk_widget_queue_draw(this->modeSegmentArea);
+    }
+    if (this->modeSegmentEventBox) {
+        const double m = (tier >= 2) ? 4.0 : ((tier == 1) ? 7.0 : 11.0);
+        gtk_widget_set_margin_start(this->modeSegmentEventBox, StudioDpi::dp(m, this->window));
+    }
+    if (this->headerModeSep) {
+        const double m = (tier >= 2) ? 4.0 : ((tier == 1) ? 7.0 : 11.0);
+        gtk_widget_set_size_request(this->headerModeSep, 1, StudioDpi::dp(14.0, this->window));
+        gtk_widget_set_margin_start(this->headerModeSep, StudioDpi::dp(m, this->window));
+        gtk_widget_set_margin_end(this->headerModeSep, StudioDpi::dp(m, this->window));
+        gtk_widget_queue_draw(this->headerModeSep);
+    }
+}
+
+void MainWindow::startModeSegSliderAnim(double target, bool immediate) {
+    if (!this->modeSegmentArea) {
+        this->modeSegProgress = target;
+        return;
+    }
+    if (this->modeSegAnimTickId != 0) {
+        gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegAnimTickId);
+        this->modeSegAnimTickId = 0;
+    }
+    this->modeSegAnimTarget = target;
+    if (immediate || isReduceMotionEnabled() || std::fabs(this->modeSegProgress - target) < 0.001) {
+        this->modeSegProgress = target;
+        gtk_widget_queue_draw(this->modeSegmentArea);
+        return;
+    }
+    this->modeSegAnimFrom = this->modeSegProgress;
+    this->modeSegAnimStartUs = g_get_monotonic_time();
+    auto onTick = +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+        auto* self = static_cast<MainWindow*>(p);
+        const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->modeSegAnimStartUs) / 1000.0;
+        const double rawT = std::clamp(elapsedMs / 160.0, 0.0, 1.0);
+        const double eased = evalCubicBezierMode(rawT, 0.2, 0.75, 0.25, 1.0);
+        self->modeSegProgress = self->modeSegAnimFrom + (self->modeSegAnimTarget - self->modeSegAnimFrom) * eased;
+        gtk_widget_queue_draw(w);
+        if (rawT >= 1.0) {
+            self->modeSegProgress = self->modeSegAnimTarget;
+            self->modeSegAnimTickId = 0;
+            return G_SOURCE_REMOVE;
+        }
+        return G_SOURCE_CONTINUE;
+    };
+    this->modeSegAnimTickId = gtk_widget_add_tick_callback(this->modeSegmentArea, onTick, this, nullptr);
+}
+
+void MainWindow::setModeSegTempInkActive(bool active) {
+    if (!this->modeSegmentArea) {
+        return;
+    }
+    if (this->modeSegTempInkHoldTimerId != 0) {
+        g_source_remove(this->modeSegTempInkHoldTimerId);
+        this->modeSegTempInkHoldTimerId = 0;
+    }
+    if (this->modeSegTempInkTickId != 0) {
+        gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegTempInkTickId);
+        this->modeSegTempInkTickId = 0;
+    }
+    if (active) {
+        if (!isReaderMode()) {
+            return;
+        }
+        this->modeSegTempInkGlow = 1.0;
+        gtk_widget_queue_draw(this->modeSegmentArea);
+        return;
+    }
+    if (this->modeSegTempInkGlow <= 0.01) {
+        return;
+    }
+    if (isReduceMotionEnabled()) {
+        this->modeSegTempInkGlow = 0.0;
+        gtk_widget_queue_draw(this->modeSegmentArea);
+        return;
+    }
+    this->modeSegTempInkHoldTimerId = g_timeout_add(
+            750,
+            +[](gpointer p) -> gboolean {
+                auto* self = static_cast<MainWindow*>(p);
+                self->modeSegTempInkHoldTimerId = 0;
+                if (!self->modeSegmentArea || self->miniInkStrokeActive) {
+                    return G_SOURCE_REMOVE;
+                }
+                if (self->modeSegTempInkTickId != 0) {
+                    gtk_widget_remove_tick_callback(self->modeSegmentArea, self->modeSegTempInkTickId);
+                    self->modeSegTempInkTickId = 0;
+                }
+                self->modeSegTempInkGlowFrom = self->modeSegTempInkGlow;
+                self->modeSegTempInkStartUs = g_get_monotonic_time();
+                auto onGlowTick = +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
+                    auto* win = static_cast<MainWindow*>(sp);
+                    const double ms = static_cast<double>(g_get_monotonic_time() - win->modeSegTempInkStartUs) / 1000.0;
+                    const double rawT = std::clamp(ms / 180.0, 0.0, 1.0);
+                    win->modeSegTempInkGlow = win->modeSegTempInkGlowFrom * (1.0 - rawT);
+                    gtk_widget_queue_draw(w);
+                    if (rawT >= 1.0) {
+                        win->modeSegTempInkGlow = 0.0;
+                        win->modeSegTempInkTickId = 0;
+                        return G_SOURCE_REMOVE;
+                    }
+                    return G_SOURCE_CONTINUE;
+                };
+                self->modeSegTempInkTickId =
+                        gtk_widget_add_tick_callback(self->modeSegmentArea, onGlowTick, self, nullptr);
+                return G_SOURCE_REMOVE;
+            },
+            this);
+}
+
+void MainWindow::stopTopPillSlideAnim() {
+    if (this->topPillAnimTickId != 0 && this->topPillShelf) {
+        gtk_widget_remove_tick_callback(this->topPillShelf, this->topPillAnimTickId);
+        this->topPillAnimTickId = 0;
+    }
+}
+
+void MainWindow::startTopPillSlideAnim(bool show, bool immediate) {
+    if (!this->topPillShelf || !this->canvasOverlayWidget) {
+        return;
+    }
+    this->topPillTargetVisible = show;
+    stopTopPillSlideAnim();
+
+    const double targetOpacity = show ? 1.0 : 0.0;
+    const double targetMargin = show ? 10.0 : 4.0;
+    if (immediate) {
+        this->topPillAnimOpacity = targetOpacity;
+        this->topPillAnimMargin = targetMargin;
+        gtk_widget_set_opacity(this->topPillShelf, targetOpacity);
+        gtk_widget_set_margin_top(this->topPillShelf, static_cast<gint>(std::lround(targetMargin)));
+        gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->topPillShelf, !show);
+        gtk_widget_set_visible(this->topPillShelf, show);
+        return;
+    }
+
+    if (show && !gtk_widget_get_visible(this->topPillShelf)) {
+        this->topPillAnimOpacity = 0.0;
+        this->topPillAnimMargin = 4.0;
+        gtk_widget_set_opacity(this->topPillShelf, 0.0);
+        gtk_widget_set_margin_top(this->topPillShelf, 4);
+        gtk_widget_show(this->topPillShelf);
+    }
+    gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->topPillShelf, !show);
+
+    if (std::fabs(this->topPillAnimOpacity - targetOpacity) < 0.01 &&
+        std::fabs(this->topPillAnimMargin - targetMargin) < 0.2) {
+        this->topPillAnimOpacity = targetOpacity;
+        this->topPillAnimMargin = targetMargin;
+        gtk_widget_set_opacity(this->topPillShelf, targetOpacity);
+        gtk_widget_set_margin_top(this->topPillShelf, static_cast<gint>(std::lround(targetMargin)));
+        if (!show) {
+            gtk_widget_hide(this->topPillShelf);
+        }
+        return;
+    }
+
+    this->topPillFromOpacity = this->topPillAnimOpacity;
+    this->topPillFromMargin = this->topPillAnimMargin;
+    this->topPillTargetOpacity = targetOpacity;
+    this->topPillTargetMargin = targetMargin;
+    // Reading -> Handwriting: slide in during 40..200ms; Handwriting -> Reading: slide out 0..160ms
+    this->topPillAnimDelayMs = (show && this->topPillAnimOpacity < 0.05) ? 40.0 : 0.0;
+    this->topPillAnimDurationMs = 160.0;
+    this->topPillAnimStartUs = g_get_monotonic_time();
+
+    auto onPillTick = +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+        auto* self = static_cast<MainWindow*>(p);
+        const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->topPillAnimStartUs) / 1000.0;
+        if (elapsedMs < self->topPillAnimDelayMs) {
+            return G_SOURCE_CONTINUE;
+        }
+        const double rawT = std::clamp((elapsedMs - self->topPillAnimDelayMs) / self->topPillAnimDurationMs, 0.0, 1.0);
+        const double eased = evalCubicBezierMode(rawT, 0.2, 0.75, 0.25, 1.0);
+        self->topPillAnimOpacity =
+                self->topPillFromOpacity + (self->topPillTargetOpacity - self->topPillFromOpacity) * eased;
+        self->topPillAnimMargin =
+                self->topPillFromMargin + (self->topPillTargetMargin - self->topPillFromMargin) * eased;
+        gtk_widget_set_opacity(w, self->topPillAnimOpacity);
+        gtk_widget_set_margin_top(w, static_cast<gint>(std::lround(self->topPillAnimMargin)));
+        if (rawT >= 1.0) {
+            self->topPillAnimOpacity = self->topPillTargetOpacity;
+            self->topPillAnimMargin = self->topPillTargetMargin;
+            self->topPillAnimTickId = 0;
+            if (!self->topPillTargetVisible) {
+                gtk_widget_hide(w);
+                if (self->canvasOverlayWidget) {
+                    gtk_overlay_set_overlay_pass_through(self->canvasOverlayWidget, w, TRUE);
+                }
+            }
+            return G_SOURCE_REMOVE;
+        }
+        return G_SOURCE_CONTINUE;
+    };
+    this->topPillAnimTickId = gtk_widget_add_tick_callback(this->topPillShelf, onPillTick, this, nullptr);
+}
+
+gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const double w = gtk_widget_get_allocated_width(widget);
+    const double h = gtk_widget_get_allocated_height(widget);
+    if (w < 20.0 || h < 16.0) {
+        return FALSE;
+    }
+    const bool dark = self->darkMode;
+    const double uiS = StudioDpi::getUiDpiScale(widget);
+    const bool compactIconOnly = (self->modeSegTier >= 2) || (w < 84.0 * uiS);
+    const double pad = 2.2 * uiS;
+    const double thumbW = (w - pad * 2.0) * 0.5;
+    const double thumbH = h - pad * 2.0;
+    const double p = std::clamp(self->modeSegProgress, 0.0, 1.0);
+    const double thumbX = pad + p * thumbW;
+
+    // Track pill background (#CAD5E4 light / #263040 dark)
+    roundedRectPathMode(cr, 0.0, 0.0, w, h, 8.2 * uiS);
+    if (dark) {
+        cairo_set_source_rgb(cr, 0x26 / 255.0, 0x30 / 255.0, 0x40 / 255.0);
+    } else {
+        cairo_set_source_rgb(cr, 0xCA / 255.0, 0xD5 / 255.0, 0xE4 / 255.0);
+    }
+    cairo_fill(cr);
+
+    // Subtle elevation shadow under sliding white thumb
+    roundedRectPathMode(cr, thumbX, pad + 0.8 * uiS, thumbW, thumbH, 6.2 * uiS);
+    if (dark) {
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.30);
+    } else {
+        cairo_set_source_rgba(cr, 30.0 / 255.0, 54.0 / 255.0, 82.0 / 255.0, 0.12);
+    }
+    cairo_fill(cr);
+
+    // Sliding active thumb
+    roundedRectPathMode(cr, thumbX, pad, thumbW, thumbH, 6.2 * uiS);
+    if (dark) {
+        cairo_set_source_rgb(cr, 0x3B / 255.0, 0x46 / 255.0, 0x5B / 255.0);
+    } else {
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    }
+    cairo_fill(cr);
+
+    auto lerp = [](double a, double b, double t) { return a + (b - a) * t; };
+    auto setMixedColor = [&](double activeWeight, bool hovered) {
+        double r0, g0, b0, r1, g1, b1;
+        if (dark) {
+            r0 = (hovered ? 0xC4 : 0x94) / 255.0;
+            g0 = (hovered ? 0xD9 : 0xA3) / 255.0;
+            b0 = (hovered ? 0xFF : 0xB8) / 255.0;
+            r1 = 0x93 / 255.0;
+            g1 = 0xB8 / 255.0;
+            b1 = 0xFF / 255.0;
+        } else {
+            r0 = (hovered ? 0x10 : 0x41) / 255.0;
+            g0 = (hovered ? 0x4C : 0x53) / 255.0;
+            b0 = (hovered ? 0xB9 : 0x6A) / 255.0;
+            r1 = 0x19 / 255.0;
+            g1 = 0x56 / 255.0;
+            b1 = 0xC3 / 255.0;
+        }
+        cairo_set_source_rgb(cr, lerp(r0, r1, activeWeight), lerp(g0, g1, activeWeight), lerp(b0, b1, activeWeight));
+    };
+
+    const bool isReadOnly = self->control && self->control->getSettings() &&
+                            self->control->getSettings()->getReaderPenBehavior() == ReaderPenBehavior::ReadOnly;
+    const double iconSz = 13.5 * uiS;
+    const double gap = 4.5 * uiS;
+
+    PangoLayout* layout = nullptr;
+    PangoFontDescription* fontDesc = nullptr;
+    if (!compactIconOnly) {
+        layout = pango_cairo_create_layout(cr);
+        fontDesc = pango_font_description_from_string("Segoe UI, Microsoft YaHei UI");
+        pango_font_description_set_absolute_size(fontDesc, 10.6 * uiS * PANGO_SCALE);
+        pango_font_description_set_weight(fontDesc, PANGO_WEIGHT_SEMIBOLD);
+        pango_layout_set_font_description(layout, fontDesc);
+    }
+
+    auto drawHalf = [&](int side, const char* label, double activeWeight, double iconGlow) {
+        const double segX = pad + side * thumbW;
+        const double segMidX = segX + thumbW * 0.5;
+        const double segMidY = h * 0.5;
+        const bool hovered = (self->modeSegHoverSide == side);
+
+        double textW = 0.0;
+        double textH = 0.0;
+        if (layout) {
+            pango_font_description_set_weight(
+                    fontDesc, (activeWeight > 0.5) ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM);
+            pango_layout_set_font_description(layout, fontDesc);
+            pango_layout_set_text(layout, label, -1);
+            int pw = 0;
+            int ph = 0;
+            pango_layout_get_pixel_size(layout, &pw, &ph);
+            textW = static_cast<double>(pw);
+            textH = static_cast<double>(ph);
+        }
+
+        const double totalW = compactIconOnly ? iconSz : (iconSz + gap + textW);
+        const double startX = segMidX - totalW * 0.5;
+        const double iconCx = startX + iconSz * 0.5;
+
+        // Soft blue glow halo behind pen icon during SmartInk stroke in Reading mode
+        if (side == 1 && iconGlow > 0.01 && activeWeight < 0.5) {
+            cairo_arc(cr, iconCx, segMidY, 9.0 * uiS, 0.0, 2.0 * M_PI);
+            if (dark) {
+                cairo_set_source_rgba(cr, 0x7A / 255.0, 0xA7 / 255.0, 1.0, 0.18 * iconGlow);
+            } else {
+                cairo_set_source_rgba(cr, 0x19 / 255.0, 0x56 / 255.0, 0xC3 / 255.0, 0.13 * iconGlow);
+            }
+            cairo_fill(cr);
+        }
+
+        const double effectiveIconWeight = std::max(activeWeight, (side == 1) ? iconGlow : 0.0);
+        setMixedColor(effectiveIconWeight, hovered);
+        if (side == 0) {
+            drawOpenBookGlyph(cr, iconCx, segMidY, iconSz);
+            // Clear lock badge on top-right corner of book icon when ReadOnly lock is enabled
+            if (isReadOnly) {
+                const double lx = iconCx + 4.8 * uiS;
+                const double ly = segMidY - 3.8 * uiS;
+                // Halo cutout matching thumb/track background under left side
+                cairo_set_line_width(cr, 2.0 * uiS);
+                const double bgR = dark ? lerp(0x26 / 255.0, 0x3B / 255.0, activeWeight)
+                                        : lerp(0xCA / 255.0, 1.0, activeWeight);
+                const double bgG = dark ? lerp(0x30 / 255.0, 0x46 / 255.0, activeWeight)
+                                        : lerp(0xD5 / 255.0, 1.0, activeWeight);
+                const double bgB = dark ? lerp(0x40 / 255.0, 0x5B / 255.0, activeWeight)
+                                        : lerp(0xE4 / 255.0, 1.0, activeWeight);
+                cairo_set_source_rgb(cr, bgR, bgG, bgB);
+                roundedRectPathMode(cr, lx - 3.2 * uiS, ly - 1.5 * uiS, 6.4 * uiS, 5.0 * uiS, 1.2 * uiS);
+                cairo_fill_preserve(cr);
+                cairo_stroke(cr);
+                cairo_arc(cr, lx, ly - 1.5 * uiS, 1.9 * uiS, M_PI, 2.0 * M_PI);
+                cairo_stroke(cr);
+
+                // High-contrast accent lock glyph (amber-orange on light, bright gold on dark) so it pops cleanly
+                if (dark) {
+                    cairo_set_source_rgb(cr, 0xF5 / 255.0, 0xB9 / 255.0, 0x42 / 255.0);
+                } else {
+                    cairo_set_source_rgb(cr, 0xD9 / 255.0, 0x6B / 255.0, 0x00 / 255.0);
+                }
+                roundedRectPathMode(cr, lx - 3.0 * uiS, ly - 1.4 * uiS, 6.0 * uiS, 4.7 * uiS, 1.1 * uiS);
+                cairo_fill(cr);
+                cairo_set_line_width(cr, 1.25 * uiS);
+                cairo_arc(cr, lx, ly - 1.4 * uiS, 1.75 * uiS, M_PI, 2.0 * M_PI);
+                cairo_stroke(cr);
+            }
+        } else {
+            drawTiltedPenGlyph(cr, iconCx, segMidY, iconSz);
+        }
+
+        if (layout) {
+            setMixedColor(activeWeight, hovered);
+            cairo_move_to(cr, startX + iconSz + gap, segMidY - textH * 0.5 - 0.5);
+            pango_cairo_show_layout(cr, layout);
+        }
+    };
+
+    drawHalf(0, "阅读", 1.0 - p, 0.0);
+    drawHalf(1, "手写", p, (self->workspaceMode == WorkspaceMode::Reading) ? self->modeSegTempInkGlow : 0.0);
+
+    if (fontDesc) {
+        pango_font_description_free(fontDesc);
+    }
+    if (layout) {
+        g_object_unref(layout);
+    }
+    return FALSE;
+}
+
+void MainWindow::setWorkspaceMode(WorkspaceMode mode, bool fromStylusAutoWake, bool silentToast, bool persistForFile) {
+    (void)fromStylusAutoWake;
+    const bool enabled = (mode == WorkspaceMode::Reading);
+    const bool immediate = silentToast || isReduceMotionEnabled() || !this->window || !gtk_widget_get_mapped(this->window);
+    const bool unchanged = (this->workspaceMode == mode);
+    this->workspaceMode = mode;
+    this->currentInputIntent = InputIntent::Idle;
+
+    if (persistForFile && this->control && this->control->getDocument()) {
+        Document* doc = this->control->getDocument();
+        doc->lock_shared();
+        const fs::path effPath = !doc->getFilepath().empty() ? doc->getFilepath() : doc->getPdfFilepath();
+        doc->unlock_shared();
+        if (!effPath.empty()) {
+            const auto u8 = effPath.u8string();
+            AcademicTranslate::LocalAcademicStore::instance().saveFileWorkspaceMode(
+                    std::string(char_cast(u8)), static_cast<int>(mode));
+        }
+    }
+
+    startModeSegSliderAnim(enabled ? 0.0 : 1.0, immediate);
     if (unchanged) {
+        if (!enabled) {
+            hideMiniInkBar(true);
+            setModeSegTempInkActive(false);
+        }
         updateTopPillVisibility();
         updateFloatingExitFocusVisibility();
         updateSearchCardOffset();
         return;
     }
 
-    // Capture viewport-center PDF coordinate before shelf height changes so the line stays locked
-    size_t anchorPage = npos;
-    double anchorCenterPdfY = 0.0;
-    bool hasCenterAnchor = false;
-    if (this->xournal) {
-        anchorPage = this->xournal->getCurrentPage();
-        if (anchorPage != npos) {
-            if (auto vis = std::unique_ptr<xoj::util::Rectangle<double>>(this->xournal->getVisibleRect(anchorPage))) {
-                anchorCenterPdfY = vis->y + vis->height * 0.5;
-                hasCenterAnchor = true;
-            }
-        }
-    }
-
-    auto lockViewportCenter = [this, hasCenterAnchor, anchorPage, anchorCenterPdfY, oldShelfH]() {
-        if (!this->xournal || !this->xournal->getWidget()) {
-            return;
-        }
-        GtkWidget* sw = gtk_widget_get_ancestor(this->xournal->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
-        if (!sw) {
-            return;
-        }
-        GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sw));
-        if (!vadj) {
-            return;
-        }
-        if (hasCenterAnchor && anchorPage != npos) {
-            if (XojPageView* pv = this->xournal->getViewFor(anchorPage)) {
-                const double zoom = this->xournal->getZoom();
-                const auto pagePix = pv->getPixelPosition();
-                const double pageSize = gtk_adjustment_get_page_size(vadj);
-                const double upper = std::max(0.0, gtk_adjustment_get_upper(vadj) - pageSize);
-                const double targetVal = pagePix.y + anchorCenterPdfY * zoom - pageSize * 0.5;
-                gtk_adjustment_set_value(vadj, std::clamp(targetVal, 0.0, upper));
-            }
-            struct RelockCtx {
-                MainWindow* win;
-                size_t page;
-                double pdfY;
-            };
-            auto* rc = new RelockCtx{this, anchorPage, anchorCenterPdfY};
-            g_idle_add(
-                    +[](gpointer p) -> gboolean {
-                        auto* r = static_cast<RelockCtx*>(p);
-                        if (r->win && r->win->xournal && r->win->xournal->getWidget()) {
-                            GtkWidget* sw2 = gtk_widget_get_ancestor(r->win->xournal->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
-                            if (sw2) {
-                                GtkAdjustment* va = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sw2));
-                                XojPageView* pv = r->win->xournal->getViewFor(r->page);
-                                if (va && pv) {
-                                    const double z = r->win->xournal->getZoom();
-                                    const auto pp = pv->getPixelPosition();
-                                    const double ps = gtk_adjustment_get_page_size(va);
-                                    const double up = std::max(0.0, gtk_adjustment_get_upper(va) - ps);
-                                    gtk_adjustment_set_value(va, std::clamp(pp.y + r->pdfY * z - ps * 0.5, 0.0, up));
-                                }
-                            }
-                        }
-                        delete r;
-                        return G_SOURCE_REMOVE;
-                    },
-                    rc);
-            return;
-        }
-        int newShelfH = 0;
-        if (this->topPillShelf && gtk_widget_get_visible(this->topPillShelf)) {
-            int natH = 0;
-            gtk_widget_get_preferred_height(this->topPillShelf, nullptr, &natH);
-            newShelfH = std::max(gtk_widget_get_allocated_height(this->topPillShelf), natH);
-        }
-        const int delta = newShelfH - oldShelfH;
-        if (delta != 0) {
-            const double cur = gtk_adjustment_get_value(vadj);
-            const double upper = gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj);
-            gtk_adjustment_set_value(vadj, std::clamp(cur + delta, 0.0, std::max(0.0, upper)));
-        }
-    };
-
+    // 0 ms immediate tool switch so writing/selecting never waits for animations
     ToolHandler* th = this->control ? this->control->getToolHandler() : nullptr;
     if (enabled) {
         if (th) {
@@ -7071,17 +8174,22 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
             th->selectTool(TOOL_SELECT_PDF_TEXT_LINEAR);
             th->fireToolChanged();
         }
-        updateTopPillVisibility();
-        updateFloatingExitFocusVisibility();
         if (this->drawModeBadgeBtn) {
             gtk_widget_hide(this->drawModeBadgeBtn);
         }
-        lockViewportCenter();
-        updateSearchCardOffset();
-        showQuickToolToast("阅读模式 · 划词翻译与链接直跳", Color{0xFF295FCFU}, false);
-    } else {
-        updateTopPillVisibility();
+        startTopPillSlideAnim(false, immediate);
+        if (this->floatingHud) {
+            if (immediate) {
+                this->floatingHud->notifyActivity();
+            } else {
+                this->floatingHud->transitionForWorkspaceMode(true);
+            }
+        }
         updateFloatingExitFocusVisibility();
+        updateSearchCardOffset();
+    } else {
+        hideMiniInkBar(true);
+        setModeSegTempInkActive(false);
         if (this->focusMode && this->pillExitFocusRevealer) {
             gtk_revealer_set_reveal_child(GTK_REVEALER(this->pillExitFocusRevealer), TRUE);
         }
@@ -7098,22 +8206,22 @@ void MainWindow::setReaderMode(bool enabled, bool fromStylusAutoWake) {
             th->getTool(TOOL_HIGHLIGHTER).setDrawingType(static_cast<DrawingType>(this->hlDrawingTypeBeforeReader));
             th->fireToolChanged();
         }
-        lockViewportCenter();
+        startTopPillSlideAnim(isTopPillVisible(), immediate);
+        if (this->floatingHud) {
+            if (!immediate) {
+                this->floatingHud->transitionForWorkspaceMode(false);
+            }
+        }
+        updateFloatingExitFocusVisibility();
         updateSearchCardOffset();
         syncToolbarForToolState(true);
-        if (fromStylusAutoWake) {
-            showQuickToolToast("数位笔落笔 · 已切换手写模式", Color{0xFF222F40U}, false);
-        } else {
-            showQuickToolToast("手写批注模式", Color{0xFF222F40U}, false);
-        }
     }
 }
 
 void MainWindow::setDPI() const {
     if (auto dpi = this->getControl()->getSettings()->getDisplayDpi(); dpi == -1) {
-        auto res = xoj::util::gtk::getWidgetDPI(this->window);
-        this->getControl()->getZoomControl()->setZoom100Value(res.value_or(Util::DPI_NORMALIZATION_FACTOR) /
-                                                              Util::DPI_NORMALIZATION_FACTOR);
+        const double effDpi = StudioDpi::getMonitorEffectiveDpi(this->window);
+        this->getControl()->getZoomControl()->setZoom100Value(effDpi / Util::DPI_NORMALIZATION_FACTOR);
     } else {
         this->getControl()->getZoomControl()->setZoom100Value(dpi / Util::DPI_NORMALIZATION_FACTOR);
     }

@@ -24,6 +24,7 @@
 #include <glib.h>         // for gchar, gboolean, gint
 #include <libxml/tree.h>  // for xmlNodePtr, xmlDocPtr
 
+#include "control/WorkspaceModeTypes.h"
 #include "control/tools/StrokeStabilizerEnum.h"  // for AveragingMethod, Pre...
 #include "model/Font.h"                          // for XojFont
 #include "util/Color.h"                          // for Color
@@ -475,6 +476,9 @@ public:
 
     bool isLockReaderStylusWake() const;
     void setLockReaderStylusWake(bool locked);
+
+    ReaderPenBehavior getReaderPenBehavior() const;
+    void setReaderPenBehavior(ReaderPenBehavior behavior);
 
     bool isHighlighterFlatCap() const;
     void setHighlighterFlatCap(bool flatCap);
@@ -1076,7 +1080,7 @@ private:
     int pdfOpenZoomMode = 0;
     int pdfOpenZoomPercent = 115;
     bool reduceMotion = false;
-    bool mousePanStylusWrite = true;
+    bool mousePanStylusWrite = false;
 
     /**
      *  Percentage by which the page's zoom must change
@@ -1294,6 +1298,8 @@ private:
     bool eraserHighlighterOnly = false;
     bool eraserAutoSwitchBack = false;
     bool lockReaderStylusWake = false;
+    ReaderPenBehavior readerPenBehavior = ReaderPenBehavior::SmartInk;
+    bool hasReaderPenBehaviorAttr = false;
     bool highlighterFlatCap = true;
     uint32_t pdfTextMarkupColor = 0xFFFFDC33U;
     bool pdfToolboxHighlightFirst = true;
