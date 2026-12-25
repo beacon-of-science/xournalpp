@@ -107,7 +107,8 @@ public:
     void setFocusMode(bool enabled);
     void toggleFocusMode();
     bool isFocusMode() const { return focusMode; }
-    void updateHeaderTitle(const std::string& docTitle, bool modified);
+    void updateFloatingExitFocusVisibility();
+    void updateHeaderTitle(const std::string& docTitle, bool modified, bool hasDiskPath = true);
     void syncImeForFocus(std::optional<bool> textEditorOverride = std::nullopt);
     bool isStudioDockMode() const { return studioDockMode; }
     bool isTopPillVisible() const;
@@ -169,6 +170,8 @@ private:
     void updateTopPillVisibility();
     void scheduleTopPillScaleTierForWidth(int vpWidth);
     void applyTopPillScaleTier(PillScaleTier tier);
+    void applyHeaderCompactForWindowWidth(int winWidth);
+    bool isReduceMotionEnabled() const;
     void stopSidebarAnimation();
     void finalizeSidebarHide();
     void stopThemeRevealAnimation();
@@ -266,7 +269,14 @@ private:
     GtkWidget* winCloseBtn = nullptr;
     GtkWidget* winMaxIconArea = nullptr;
     GtkWidget* lbHeaderDocTitle = nullptr;
+    GtkWidget* btnHeaderSave = nullptr;
+    GtkWidget* btnHeaderMode = nullptr;
+    GtkWidget* btnHeaderTheme = nullptr;
+    GtkWidget* floatingExitFocusBtn = nullptr;
     bool docModified = false;
+    bool docHasDiskPath = false;
+    std::string docFileExt = ".pdf";
+    int headerCompactTier = -1;
     bool canUndoCached = false;
     bool canRedoCached = false;
     bool captionDragPending = false;
@@ -296,7 +306,7 @@ private:
     double themeRevealProgress = 1.0;
     bool themeRevealToDark = false;
     gint64 themeRevealStartUs = 0;
-    gint64 themeRevealDurationUs = 420000;
+    gint64 themeRevealDurationUs = 320000;
     guint themeRevealTickId = 0;
 
     // Sun <-> Moon rotational morph state (0.0 = moon, 1.0 = sun)

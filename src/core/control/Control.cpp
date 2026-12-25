@@ -2209,7 +2209,8 @@ void Control::updateWindowTitle() {
 
     this->doc->lock_shared();
     const fs::path& refPath = doc->getFilepath().empty() ? doc->getPdfFilepath() : doc->getFilepath();
-    if (refPath.empty()) {
+    const bool hasDiskPath = !refPath.empty();
+    if (!hasDiskPath) {
         title = _("Unsaved Document");
         headerDocTitle = "未命名笔记.pdf";
         modified = undoRedo && undoRedo->isChanged();
@@ -2234,7 +2235,7 @@ void Control::updateWindowTitle() {
 
     gtk_window_set_title(getGtkWindow(), title.c_str());
     if (this->win) {
-        this->win->updateHeaderTitle(headerDocTitle, modified);
+        this->win->updateHeaderTitle(headerDocTitle, modified, hasDiskPath);
     }
 }
 
@@ -2420,9 +2421,10 @@ void Control::close(std::function<void(bool)> callback, const bool allowDestroy,
         const std::string saveLabel = saveAs ? "另存为…" : "保存";
 
         enum { SAVE = 1, DISCARD, CANCEL };
-        std::vector<XojMsgBox::Button> buttons = {{saveLabel, SAVE}, {"不保存", DISCARD}};
+        std::vector<XojMsgBox::Button> buttons = {{saveLabel, SAVE, XojMsgBox::Button::Role::Primary},
+                                                  {"不保存", DISCARD, XojMsgBox::Button::Role::Destructive}};
         if (allowCancel) {
-            buttons.emplace_back("取消", CANCEL);
+            buttons.emplace_back("取消", CANCEL, XojMsgBox::Button::Role::Secondary);
         }
         const std::string secondary = "如果不保存，最近的书写与批注将会丢失。";
         XojMsgBox::askQuestion(getGtkWindow(), message, secondary, std::move(buttons),
@@ -2768,6 +2770,17 @@ void Control::setLineStyle(const string& style) {
         this->selectTool(TOOL_PEN);
     }
     this->toolHandler->setLineStyle(stl);
+    if (this->win) {
+        this->win->notifyToolColorChanged();
+        const auto& dashes = stl.getDashes();
+        const char* lbl = "钢笔 · 实线";
+        if (dashes.size() == 2) {
+            lbl = (dashes[0] <= 1.2) ? "钢笔 · 点线" : "钢笔 · 横虚线";
+        } else if (dashes.size() >= 4) {
+            lbl = "钢笔 · 点划线";
+        }
+        this->win->showQuickToolToast(lbl, this->toolHandler->getColor(), false);
+    }
 }
 
 void Control::setEraserType(EraserType type) {
@@ -2777,6 +2790,13 @@ void Control::setEraserType(EraserType type) {
         }
     }
     this->toolHandler->setEraserType(type);
+    if (this->win && type != ERASER_TYPE_NONE) {
+        this->win->notifyToolColorChanged();
+        const char* lbl = (type == ERASER_TYPE_DELETE_STROKE) ? "橡皮 · 删除整笔" :
+                          (type == ERASER_TYPE_WHITEOUT)      ? "橡皮 · 留白遮盖" :
+                                                                "橡皮 · 局部擦除";
+        this->win->showQuickToolToast(lbl, Color(0xFF94A3B8U), true);
+    }
 }
 
 void Control::setToolSize(ToolSize size) {

@@ -1,5 +1,7 @@
 #include "BaseElementView.h"
 
+#include <cmath>
+
 #include <glib-object.h>  // for G_CALLBACK, g_signal_connect
 
 #include "control/settings/Settings.h"  // for Settings
@@ -10,6 +12,17 @@
 #include "BackgroundSelectDialogBase.h"  // for BackgroundSelectDialogBase
 
 constexpr int BORDER_WIDTH = 2;
+
+namespace {
+void roundedSelectionRect(cairo_t* cr, double x, double y, double w, double h, double r) {
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+}  // namespace
 
 BaseElementView::BaseElementView(size_t id, BackgroundSelectDialogBase* dlg): dlg(dlg), id(id) {
     this->widget = gtk_drawing_area_new();
@@ -96,16 +109,13 @@ void BaseElementView::paint(cairo_t* cr) {
         cairo_set_operator(cr2, CAIRO_OPERATOR_OVER);
 
         if (this->selected) {
-            // Draw border
-            Util::cairo_set_source_rgbi(cr2, dlg->getSettings()->getBorderColor());
-            cairo_set_line_width(cr2, BORDER_WIDTH);
-            cairo_set_line_cap(cr2, CAIRO_LINE_CAP_BUTT);
-            cairo_set_line_join(cr2, CAIRO_LINE_JOIN_BEVEL);
-
-            cairo_rectangle(cr2, Shadow::getShadowTopLeftSize() + BORDER_WIDTH / 2,
-                            Shadow::getShadowTopLeftSize() + BORDER_WIDTH / 2, width + BORDER_WIDTH,
-                            height + BORDER_WIDTH);
-
+            // Draw crisp Modern Studio rounded indigo selection ring
+            cairo_set_source_rgba(cr2, 0.161, 0.373, 0.812, 0.12);  // subtle mist fill
+            roundedSelectionRect(cr2, Shadow::getShadowTopLeftSize() - 2, Shadow::getShadowTopLeftSize() - 2,
+                                 width + 2 * BORDER_WIDTH + 4, height + 2 * BORDER_WIDTH + 4, 8.0);
+            cairo_fill_preserve(cr2);
+            cairo_set_source_rgb(cr2, 0.161, 0.373, 0.812);  // #295FCF
+            cairo_set_line_width(cr2, 2.4);
             cairo_stroke(cr2);
 
             Shadow::drawShadow(cr2, Shadow::getShadowTopLeftSize(), Shadow::getShadowTopLeftSize(),

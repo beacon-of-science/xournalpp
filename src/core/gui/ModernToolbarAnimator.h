@@ -9,6 +9,7 @@
 #pragma once
 
 #include <functional>
+#include <vector>
 
 #include <gtk/gtk.h>
 
@@ -16,7 +17,16 @@
 
 class ModernToolbarAnimator {
 public:
-    ModernToolbarAnimator(GtkToolbar* toolbar, std::function<Color()> getActiveColor, std::function<bool()> isDarkMode);
+    struct ToolVisualState {
+        bool isPen = false;
+        bool isEraser = false;
+        int eraserType = 0;  // 0=default, 1=delete stroke, 2=whiteout
+        std::vector<double> penDashes;
+        bool reduceMotion = false;
+    };
+
+    ModernToolbarAnimator(GtkToolbar* toolbar, std::function<Color()> getActiveColor, std::function<bool()> isDarkMode,
+                          std::function<ToolVisualState()> getToolState = nullptr);
     ~ModernToolbarAnimator();
 
     ModernToolbarAnimator(const ModernToolbarAnimator&) = delete;
@@ -47,8 +57,8 @@ private:
         double targetH = 0.0;
 
         bool tickStep(double factor);
-        void syncTarget(bool found, const GdkRectangle& rect, bool& needTick);
-        void draw(cairo_t* cr, bool dark) const;
+        void syncTarget(bool found, const GdkRectangle& rect, bool reduceMotion, bool& needTick);
+        void draw(cairo_t* cr, bool dark, const ToolVisualState& state) const;
     };
 
     static gboolean onDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
@@ -63,6 +73,7 @@ private:
     GtkToolbar* toolbar = nullptr;
     std::function<Color()> getActiveColor;
     std::function<bool()> isDarkMode;
+    std::function<ToolVisualState()> getToolState;
 
     gulong drawSignalId = 0;
     gulong destroySignalId = 0;

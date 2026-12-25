@@ -31,6 +31,16 @@ void SidebarPreviewPages::enableSidebar() {
     SidebarPreviewBase::enableSidebar();
 
     pageSelected(this->selectedEntry);
+    // Re-ensure current page thumbnail is scrolled into view once stack switch finishes layout
+    g_idle_add(
+            +[](gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<SidebarPreviewPages*>(selfPtr);
+                if (self->enabled && self->selectedEntry != npos && self->selectedEntry < self->previews.size()) {
+                    SidebarPreviewBase::scrollToPreview(self);
+                }
+                return G_SOURCE_REMOVE;
+            },
+            this);
 }
 
 auto SidebarPreviewPages::getName() -> std::string { return _("Page Preview"); }

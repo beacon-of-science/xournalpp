@@ -52,6 +52,9 @@ public:
     void setCollapsed(bool collapsed);
     bool isCollapsed() const { return collapsedPuckMode; }
 
+    /// Update dock header Focus Mode exit button visibility.
+    void setFocusMode(bool enabled);
+
     /// Callback invoked when the user clicks "undock back to top pill" inside the dock header.
     void setOnUndockCallback(std::function<void()> cb);
 
@@ -76,6 +79,7 @@ private:
     void getViewportBounds(int& width, int& height) const;
     void clampPositionToViewport(int w, int h, int& outX, int& outY) const;
     void getToolboxNaturalSize(int& w, int& h) const;
+    void adaptToViewportWidth(int vw);
 
 private:
     MainWindow* mainWindow = nullptr;
@@ -86,8 +90,10 @@ private:
     GtkWidget* dockGrip = nullptr;
     GtkWidget* dockPuck = nullptr;
     GtkWidget* dockPuckArea = nullptr;
+    GtkWidget* btnDockExitFocus = nullptr;
     GtkWidget* btnCollapse = nullptr;
     GtkWidget* btnUndock = nullptr;
+    int lastWidthTier = -1;  // 0 = regular, 1 = compact, 2 = narrow
 
     double floatingToolboxX = 200.0;
     double floatingToolboxY = 200.0;

@@ -12,6 +12,7 @@
 #include "control/settings/Settings.h"  // for Settings
 #include "gui/Builder.h"
 #include "gui/MainWindow.h"                                 // for MainWindow
+#include "gui/dialog/ModernDialogStyler.h"                  // for ModernDialogStyler
 #include "gui/ToolitemDragDrop.h"                           // for ToolItemD...
 #include "gui/toolbarMenubar/AbstractToolItem.h"            // for AbstractT...
 #include "gui/toolbarMenubar/ToolMenuHandler.h"             // for ToolMenuH...
@@ -262,6 +263,7 @@ auto ToolbarCustomizeDialog::buildColorDataVector(const Palette& palette) -> std
 
 void ToolbarCustomizeDialog::show(GtkWindow* parent) {
     gtk_window_set_transient_for(this->window.get(), parent);
+    ModernDialogStyler::apply(this->window.get(), parent);
 
     gtk_window_set_position(this->window.get(), GTK_WIN_POS_CENTER_ON_PARENT);
     gtk_widget_show_all(GTK_WIDGET(this->window.get()));

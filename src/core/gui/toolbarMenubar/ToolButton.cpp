@@ -1,6 +1,7 @@
 #include "ToolButton.h"
 
-#include <utility>  // for move
+#include <algorithm>  // for clamp
+#include <utility>    // for move
 
 #include <cairo.h>
 #include <glib.h>
@@ -13,6 +14,8 @@
 #include "util/raii/GObjectSPtr.h"  // for WidgetSPtr
 
 namespace {
+std::function<std::vector<double>()> g_activeDashProvider;
+
 double strokeSegmentHeightForId(const std::string& id) {
     if (id == "VERY_FINE") {
         return 2.0;
@@ -71,6 +74,23 @@ GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string&
                 }
                 cairo_set_line_width(cr, d->lineWidth);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                if (g_activeDashProvider) {
+                    const auto dashes = g_activeDashProvider();
+                    if (!dashes.empty()) {
+                        // Scale dash preview cleanly to the 24px toolbar sample line
+                        std::vector<double> scaled;
+                        scaled.reserve(dashes.size());
+                        for (size_t i = 0; i < dashes.size(); ++i) {
+                            const double raw = dashes[i];
+                            if (i % 2 == 0) {
+                                scaled.push_back(raw <= 1.2 ? 0.8 : std::clamp(raw * 1.4, 3.0, 7.0));
+                            } else {
+                                scaled.push_back(std::clamp(raw * 1.7 + d->lineWidth * 0.55, 4.5, 8.0));
+                            }
+                        }
+                        cairo_set_dash(cr, scaled.data(), static_cast<int>(scaled.size()), 0.0);
+                    }
+                }
                 cairo_move_to(cr, cx - segHalfW, cy);
                 cairo_line_to(cr, cx + segHalfW, cy);
                 cairo_stroke(cr);
@@ -190,6 +210,10 @@ auto ToolButton::getNewToolIcon() const -> GtkWidget* {
     GtkWidget* img = gtk_image_new_from_icon_name(iconName.c_str(), GTK_ICON_SIZE_LARGE_TOOLBAR);
     gtk_image_set_pixel_size(GTK_IMAGE(img), 24);
     return img;
+}
+
+void ToolButton::setActiveDashProvider(std::function<std::vector<double>()> provider) {
+    g_activeDashProvider = std::move(provider);
 }
 
 void ToolButton::setPopoverFactory(const PopoverFactory* factory) { popoverFactory = factory; }

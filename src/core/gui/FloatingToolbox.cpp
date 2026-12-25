@@ -97,6 +97,34 @@ FloatingToolbox::FloatingToolbox(MainWindow* theMainWindow, GtkOverlay* overlay)
     this->btnCollapse = theMainWindow->get("btnDockCollapse");
     this->btnUndock = theMainWindow->get("btnDockUndock");
 
+    // Enable toolbar overflow arrows so narrow windows never clip the floating toolbox right edge
+    for (int index = TBFloatFirst; index <= TBFloatLast; index++) {
+        if (GtkWidget* tb = theMainWindow->get(TOOLBAR_DEFINITIONS[index].guiName); tb && GTK_IS_TOOLBAR(tb)) {
+            gtk_toolbar_set_show_arrow(GTK_TOOLBAR(tb), TRUE);
+        }
+    }
+
+    // Add direct "退出专注" chip inside the dock header for touch/stylus users in Focus Mode
+    if (this->dockHeader) {
+        this->btnDockExitFocus = gtk_button_new_with_label("退出专注");
+        gtk_button_set_relief(GTK_BUTTON(this->btnDockExitFocus), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(this->btnDockExitFocus, FALSE);
+        gtk_widget_set_tooltip_text(this->btnDockExitFocus, "退出专注模式 (Esc)");
+        gtk_widget_set_no_show_all(this->btnDockExitFocus, TRUE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnDockExitFocus), "dock-exit-focus-btn");
+        g_signal_connect(this->btnDockExitFocus, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<FloatingToolbox*>(selfPtr);
+                             if (self->mainWindow) {
+                                 self->mainWindow->setFocusMode(false);
+                             }
+                         }),
+                         this);
+        gtk_box_pack_start(GTK_BOX(this->dockHeader), this->btnDockExitFocus, FALSE, FALSE, 2);
+        gtk_box_reorder_child(GTK_BOX(this->dockHeader), this->btnDockExitFocus, 1);
+        gtk_widget_hide(this->btnDockExitFocus);
+    }
+
     this->floatingToolboxX = 80.0;
     this->floatingToolboxY = 260.0;
     this->floatingToolboxState = recalcSize;
@@ -249,7 +277,39 @@ void FloatingToolbox::setCollapsed(bool collapsed) {
     this->floatingToolboxX = clampedX + tw * 0.5;
     this->floatingToolboxY = clampedY + th * 0.5;
 
+    if (this->mainWindow) {
+        this->mainWindow->updateFloatingExitFocusVisibility();
+    }
     gtk_widget_queue_resize(GTK_WIDGET(this->overlay));
+}
+
+void FloatingToolbox::setFocusMode(bool enabled) {
+    if (this->btnDockExitFocus) {
+        gtk_widget_set_visible(this->btnDockExitFocus, enabled && this->pinnedDockMode && !this->collapsedPuckMode);
+    }
+    this->floatingToolboxState = recalcSize;
+    if (this->overlay) {
+        gtk_widget_queue_resize(GTK_WIDGET(this->overlay));
+    }
+}
+
+void FloatingToolbox::adaptToViewportWidth(int vw) {
+    if (!this->floatingToolbox) {
+        return;
+    }
+    const int tier = (vw < 400) ? 2 : ((vw < 540) ? 1 : 0);
+    if (tier == this->lastWidthTier) {
+        return;
+    }
+    this->lastWidthTier = tier;
+    GtkStyleContext* ctx = gtk_widget_get_style_context(this->floatingToolbox);
+    gtk_style_context_remove_class(ctx, "floating-compact");
+    gtk_style_context_remove_class(ctx, "floating-narrow");
+    if (tier == 1) {
+        gtk_style_context_add_class(ctx, "floating-compact");
+    } else if (tier == 2) {
+        gtk_style_context_add_class(ctx, "floating-narrow");
+    }
 }
 
 void FloatingToolbox::updateDockChildrenVisibility() {
@@ -280,6 +340,9 @@ void FloatingToolbox::updateDockChildrenVisibility() {
             }
             if (this->dockHeader) {
                 gtk_widget_show_all(this->dockHeader);
+                if (this->btnDockExitFocus) {
+                    gtk_widget_set_visible(this->btnDockExitFocus, this->mainWindow && this->mainWindow->isFocusMode());
+                }
             }
             for (int index = TBFloatFirst; index <= TBFloatLast; index++) {
                 GtkWidget* tb = this->mainWindow->get(TOOLBAR_DEFINITIONS[index].guiName);
@@ -404,10 +467,22 @@ auto FloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widget,
         return false;
     }
 
-    gtk_widget_get_allocation(widget, allocation);
     GtkRequisition natural{};
     gtk_widget_get_preferred_size(widget, nullptr, &natural);
-    allocation->width = natural.width;
+
+    int vw = 800;
+    int vh = 600;
+    self->getViewportBounds(vw, vh);
+    if (self->pinnedDockMode && !self->collapsedPuckMode) {
+        self->adaptToViewportWidth(vw);
+        // Re-measure after compact/narrow class toggle and strictly clamp max width to viewport
+        gtk_widget_get_preferred_size(widget, nullptr, &natural);
+        const int margin = static_cast<int>(DOCK_EDGE_MARGIN);
+        const int maxAllowedW = std::max(180, vw - 2 * margin);
+        allocation->width = std::min(natural.width, maxAllowedW);
+    } else {
+        allocation->width = natural.width;
+    }
     allocation->height = natural.height;
 
     GtkWidget* scrolledWindow =

@@ -32,6 +32,8 @@ public:
     void notifyActivity();
     void notifyPenDown();
     void setSuppressed(bool suppressed);
+    void setSearchBarVisible(bool visible, int barHeight = 0);
+    void setSearchNavigating(bool navigating);
     void setModeIsDock(bool isDock);
     void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
 
@@ -39,6 +41,8 @@ public:
 
 private:
     void fadeTo(double targetOpacity, int durationMs);
+    void updateBottomMargin();
+    bool isReduceMotionEnabled() const;
     void scheduleAutoHide();
     void stopFade();
     void stopAutoHideTimer();
@@ -75,6 +79,13 @@ private:
     bool popoverOpen = false;
     bool suppressed = false;
     bool modeIsDock = false;
+    bool searchBarVisible = false;
+    bool searchNavigating = false;
+    int searchBarHeight = 0;
+    GtkWidget* searchBarWidget = nullptr;
+    gulong searchAllocHandlerId = 0;
+    gulong searchShowHandlerId = 0;
+    gulong searchHideHandlerId = 0;
 
     double currOpacity = 0.94;
     double fadeFrom = 0.94;

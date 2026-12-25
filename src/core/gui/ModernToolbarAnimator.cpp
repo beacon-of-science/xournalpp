@@ -75,39 +75,53 @@ bool ModernToolbarAnimator::PillTrack::tickStep(double factor) {
     return settled;
 }
 
-void ModernToolbarAnimator::PillTrack::syncTarget(bool found, const GdkRectangle& rect, bool& needTick) {
+void ModernToolbarAnimator::PillTrack::syncTarget(bool found, const GdkRectangle& rect, bool reduceMotion,
+                                                  bool& needTick) {
     if (found) {
         const double nx = rect.x + this->insetX;
         const double ny = rect.y + this->insetY;
         const double nw = std::max(0.0, rect.width - 2.0 * this->insetX);
         const double nh = std::max(0.0, rect.height - 2.0 * this->insetY);
 
-        if (!this->hasCurrent) {
+        if (!this->hasCurrent || reduceMotion) {
             this->hasCurrent = true;
             this->currX = nx;
             this->currY = ny;
             this->currW = nw;
             this->currH = nh;
-            this->currAlpha = 0.0;
+            this->currAlpha = reduceMotion ? 1.0 : 0.0;
         }
         const bool changed = !this->hasTarget || std::abs(nx - this->targetX) > 0.5 ||
                              std::abs(ny - this->targetY) > 0.5 || std::abs(nw - this->targetW) > 0.5 ||
                              std::abs(nh - this->targetH) > 0.5;
+        // For long jumps across distant tools (e.g. Pen -> Hand), snap position and crossfade cleanly
+        if (!reduceMotion && this->hasTarget && std::abs(nx - this->currX) > 160.0) {
+            this->currX = nx;
+            this->currY = ny;
+            this->currW = nw;
+            this->currH = nh;
+            this->currAlpha = 0.25;
+        }
         this->hasTarget = true;
         this->targetX = nx;
         this->targetY = ny;
         this->targetW = nw;
         this->targetH = nh;
-        if (changed || std::abs(this->currAlpha - 1.0) > 0.02) {
+        if (!reduceMotion && (changed || std::abs(this->currAlpha - 1.0) > 0.02)) {
             needTick = true;
         }
     } else if (this->hasTarget) {
         this->hasTarget = false;
-        needTick = true;
+        if (reduceMotion) {
+            this->hasCurrent = false;
+            this->currAlpha = 0.0;
+        } else {
+            needTick = true;
+        }
     }
 }
 
-void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark) const {
+void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVisualState& state) const {
     if (!this->hasCurrent || this->currAlpha <= 0.01) {
         return;
     }
@@ -123,24 +137,61 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark) const {
     cairo_fill(cr);
 
     if (this->drawBottomBar) {
-        const double barW = std::min(18.0, std::max(12.0, this->currW * 0.42));
+        const double barW = std::min(20.0, std::max(14.0, this->currW * 0.46));
         const double barH = 2.6;
         const double barX = this->currX + (this->currW - barW) * 0.5;
         const double barY = this->currY + this->currH - barH - 3.0;
-        drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
-        if (dark) {
-            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.95 * this->currAlpha);  // #7AA7FF
+
+        if (state.isEraser && state.eraserType == 1) {
+            // Delete-stroke eraser: unmistakable coral segmented bar with center slash
+            cairo_set_source_rgba(cr, dark ? 0.941 : 0.851, dark ? 0.459 : 0.282, dark ? 0.431 : 0.231,
+                                  0.96 * this->currAlpha);
+            cairo_set_line_width(cr, barH);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_move_to(cr, barX, barY + barH * 0.5);
+            cairo_line_to(cr, barX + barW * 0.42, barY + barH * 0.5);
+            cairo_move_to(cr, barX + barW * 0.58, barY + barH * 0.5);
+            cairo_line_to(cr, barX + barW, barY + barH * 0.5);
+            cairo_stroke(cr);
+        } else if (state.isEraser && state.eraserType == 2) {
+            // Whiteout eraser: subtle white outlined pill indicator
+            drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95 * this->currAlpha);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0.39, 0.45, 0.55, 0.55 * this->currAlpha);
+            cairo_set_line_width(cr, 0.8);
+            cairo_stroke(cr);
+        } else if (state.isPen && !state.penDashes.empty()) {
+            // Dashed/dotted pen: mirror active line style right beneath the active Pen icon
+            cairo_set_source_rgba(cr, dark ? 0.478 : 0.161, dark ? 0.655 : 0.373, dark ? 1.0 : 0.812,
+                                  0.96 * this->currAlpha);
+            cairo_set_line_width(cr, barH);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            const double dashes[] = {state.penDashes[0] <= 1.2 ? 1.0 : 4.2, 4.0};
+            cairo_set_dash(cr, dashes, 2, 0.0);
+            cairo_move_to(cr, barX, barY + barH * 0.5);
+            cairo_line_to(cr, barX + barW, barY + barH * 0.5);
+            cairo_stroke(cr);
         } else {
-            cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.96 * this->currAlpha);  // #295FCF
+            drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
+            if (dark) {
+                cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.95 * this->currAlpha);  // #7AA7FF
+            } else {
+                cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.96 * this->currAlpha);  // #295FCF
+            }
+            cairo_fill(cr);
         }
-        cairo_fill(cr);
     }
     cairo_restore(cr);
 }
 
 ModernToolbarAnimator::ModernToolbarAnimator(GtkToolbar* toolbar, std::function<Color()> getActiveColor,
-                                             std::function<bool()> isDarkMode):
-        toolbar(toolbar), getActiveColor(std::move(getActiveColor)), isDarkMode(std::move(isDarkMode)) {
+                                             std::function<bool()> isDarkMode,
+                                             std::function<ToolVisualState()> getToolState):
+        toolbar(toolbar),
+        getActiveColor(std::move(getActiveColor)),
+        isDarkMode(std::move(isDarkMode)),
+        getToolState(std::move(getToolState)) {
     if (!this->toolbar) {
         return;
     }
@@ -244,19 +295,26 @@ gboolean ModernToolbarAnimator::onTick(GtkWidget* widget, GdkFrameClock*, gpoint
 gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userData) {
     auto* self = static_cast<ModernToolbarAnimator*>(userData);
 
+    ToolVisualState state{};
+    if (self->getToolState) {
+        state = self->getToolState();
+    }
+
     bool needTick = false;
     GdkRectangle toolRect{};
-    self->toolTrack.syncTarget(self->findActiveRectForAction(self->toolTrack.actionName, toolRect), toolRect, needTick);
+    self->toolTrack.syncTarget(self->findActiveRectForAction(self->toolTrack.actionName, toolRect), toolRect,
+                               state.reduceMotion, needTick);
     GdkRectangle sizeRect{};
-    self->sizeTrack.syncTarget(self->findActiveRectForAction(self->sizeTrack.actionName, sizeRect), sizeRect, needTick);
+    self->sizeTrack.syncTarget(self->findActiveRectForAction(self->sizeTrack.actionName, sizeRect), sizeRect,
+                               state.reduceMotion, needTick);
 
     if (needTick) {
         self->startTickIfNeeded();
     }
 
     const bool dark = self->isDarkMode ? self->isDarkMode() : false;
-    self->toolTrack.draw(cr, dark);
-    self->sizeTrack.draw(cr, dark);
+    self->toolTrack.draw(cr, dark, state);
+    self->sizeTrack.draw(cr, dark, state);
 
     // Return FALSE so GTK draws toolbar tool buttons on top of the sliding pills.
     return FALSE;

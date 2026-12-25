@@ -3285,6 +3285,21 @@ This setting can make it easier to draw with touch.</property>
                                                 <property name="width">2</property>
                                               </packing>
                                             </child>
+                                            <child>
+                                              <object class="GtkCheckButton" id="cbReduceMotion">
+                                                <property name="label">减少界面动画（关闭主题扩散、波纹与平滑滑块）</property>
+                                                <property name="name">cbReduceMotion</property>
+                                                <property name="visible">True</property>
+                                                <property name="can-focus">True</property>
+                                                <property name="receives-default">False</property>
+                                                <property name="draw-indicator">True</property>
+                                              </object>
+                                              <packing>
+                                                <property name="left-attach">0</property>
+                                                <property name="top-attach">8</property>
+                                                <property name="width">2</property>
+                                              </packing>
+                                            </child>
                                           </object>
                                         </child>
                                         <child type="label">

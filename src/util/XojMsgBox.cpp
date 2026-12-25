@@ -32,6 +32,7 @@
 
 GtkWindow* defaultWindow = nullptr;
 XojMsgBox::CustomSheetHandler g_customSheetHandler = nullptr;
+XojMsgBox::PopupStylerFn g_popupWindowStyler = nullptr;
 
 namespace {
 #ifdef _WIN32
@@ -177,6 +178,10 @@ XojMsgBox::XojMsgBox(GtkDialog* dialog, xoj::util::move_only_function<void(int)>
 
 
 void XojMsgBox::setCustomSheetHandler(CustomSheetHandler handler) { g_customSheetHandler = handler; }
+
+void XojMsgBox::setPopupWindowStyler(PopupStylerFn fn) { g_popupWindowStyler = fn; }
+
+auto XojMsgBox::getPopupWindowStyler() -> PopupStylerFn { return g_popupWindowStyler; }
 
 /**
  * Set window for messages without window

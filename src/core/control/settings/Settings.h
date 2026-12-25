@@ -420,6 +420,11 @@ public:
     int getPdfOpenZoomPercent() const;
     void setPdfOpenZoomPercent(int percent);
 
+    /// Reduce UI transitions/ripples (also honors GTK's gtk-enable-animations == FALSE)
+    bool getReduceMotion() const;
+    void setReduceMotion(bool reduce);
+    bool isReduceMotionEnabled() const;
+
     unsigned int getPreloadPagesBefore() const;
     void setPreloadPagesBefore(unsigned int n);
 
@@ -1010,6 +1015,7 @@ private:
     int pdfPageCacheSize{};
     int pdfOpenZoomMode = 0;
     int pdfOpenZoomPercent = 115;
+    bool reduceMotion = false;
 
     /**
      *  Percentage by which the page's zoom must change

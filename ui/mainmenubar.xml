@@ -160,6 +160,7 @@
     <item>
      <attribute name="label" translatable="yes">Preferences</attribute>
      <attribute name="action">app.preferences</attribute>
+     <attribute name="accel">&lt;Ctrl&gt;comma</attribute>
      <attribute name="hidden-when">macos-menubar</attribute>
     </item>
     <submenu id="menuViewToolbar">

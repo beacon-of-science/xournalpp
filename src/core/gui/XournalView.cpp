@@ -167,12 +167,24 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
             }
             control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
             if (MainWindow* win = control->getWindow()) {
+                ToolHandler* th = control->getToolHandler();
                 if (next == TOOL_ERASER) {
-                    win->showQuickToolToast("已切换 · 橡皮擦", Color(0xFF94A3B8U), true);
+                    const EraserType et = th->getEraserType();
+                    const char* lbl = (et == ERASER_TYPE_DELETE_STROKE) ? "橡皮 · 删除整笔" :
+                                      (et == ERASER_TYPE_WHITEOUT)      ? "橡皮 · 留白遮盖" :
+                                                                          "橡皮 · 局部擦除";
+                    win->showQuickToolToast(lbl, Color(0xFF94A3B8U), true);
                 } else if (next == TOOL_HIGHLIGHTER) {
-                    win->showQuickToolToast("已切换 · 荧光笔", control->getToolHandler()->getColor(), false);
+                    win->showQuickToolToast("荧光笔", th->getColor(), false);
                 } else {
-                    win->showQuickToolToast("已切换 · 钢笔", control->getToolHandler()->getColor(), false);
+                    const auto& dashes = th->getLineStyle().getDashes();
+                    const char* lbl = "钢笔 · 实线";
+                    if (dashes.size() == 2) {
+                        lbl = (dashes[0] <= 1.2) ? "钢笔 · 点线" : "钢笔 · 横虚线";
+                    } else if (dashes.size() >= 4) {
+                        lbl = "钢笔 · 点划线";
+                    }
+                    win->showQuickToolToast(lbl, th->getColor(), false);
                 }
             }
             return true;

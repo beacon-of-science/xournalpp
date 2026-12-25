@@ -1,29 +1,48 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E3A8A"/>
-      <stop offset="52%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
-    </linearGradient>
-    <linearGradient id="paperGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+    <linearGradient id="sheetGrad" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#F2F6FC"/>
+    </linearGradient>
+    <linearGradient id="spineGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1E40AF"/>
+      <stop offset="100%" stop-color="#295FCF"/>
     </linearGradient>
     <linearGradient id="inkGrad" x1="0%" y1="50%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#1D4ED8"/>
       <stop offset="100%" stop-color="#0EA5E9"/>
     </linearGradient>
-    <filter id="cardShadow" x="-15%" y="-15%" width="135%" height="140%">
-      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.22"/>
+    <filter id="docShadow" x="-15%" y="-12%" width="130%" height="132%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.20"/>
     </filter>
   </defs>
-  <rect x="34" y="18" width="188" height="220" rx="28" fill="url(#paperGrad)" filter="url(#cardShadow)"/>
-  <rect x="34" y="18" width="188" height="220" rx="28" fill="none" stroke="#CBD5E1" stroke-width="3"/>
-  <rect x="64" y="64" width="128" height="8" rx="4" fill="#CBD5E1" opacity="0.72"/>
-  <rect x="64" y="96" width="104" height="8" rx="4" fill="#CBD5E1" opacity="0.60"/>
-  <rect x="64" y="128" width="84" height="8" rx="4" fill="#CBD5E1" opacity="0.50"/>
-  <path d="M 68 178 C 96 122, 122 204, 152 148 C 166 124, 180 116, 188 114"
-        fill="none" stroke="url(#inkGrad)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="34" y="18" width="188" height="26" rx="13" fill="url(#bgGrad)"/>
+
+  <!-- Bound notebook sheet -->
+  <g filter="url(#docShadow)">
+    <rect x="34" y="16" width="182" height="224" rx="20" fill="url(#sheetGrad)" stroke="#CBD5E1" stroke-width="3"/>
+    <!-- Left indigo notebook spine -->
+    <path d="M 54 16 H 70 V 240 H 54 A 20 20 0 0 1 34 220 V 36 A 20 20 0 0 1 54 16 Z" fill="url(#spineGrad)"/>
+  </g>
+
+  <!-- Subtle notebook binding stitch dots -->
+  <circle cx="52" cy="54" r="4" fill="#DBEAFE" opacity="0.8"/>
+  <circle cx="52" cy="100" r="4" fill="#DBEAFE" opacity="0.8"/>
+  <circle cx="52" cy="146" r="4" fill="#DBEAFE" opacity="0.8"/>
+  <circle cx="52" cy="192" r="4" fill="#DBEAFE" opacity="0.8"/>
+
+  <!-- Ruled note lines -->
+  <rect x="88" y="54" width="102" height="6" rx="3" fill="#CBD5E1" opacity="0.72"/>
+  <rect x="88" y="84" width="102" height="6" rx="3" fill="#CBD5E1" opacity="0.62"/>
+  <rect x="88" y="114" width="102" height="6" rx="3" fill="#CBD5E1" opacity="0.52"/>
+  <rect x="88" y="144" width="102" height="6" rx="3" fill="#CBD5E1" opacity="0.46"/>
+
+  <!-- Expressive handwritten ink curve -->
+  <path d="M 92 134 C 110 74, 132 146, 158 92 C 170 68, 182 62, 190 60"
+        fill="none" stroke="url(#inkGrad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Bottom indigo XOPP badge -->
+  <rect x="80" y="170" width="122" height="48" rx="13" fill="url(#spineGrad)"/>
+  <text x="141" y="204" text-anchor="middle" fill="#FFFFFF"
+        font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="800" letter-spacing="1.8">XOPP</text>
 </svg>

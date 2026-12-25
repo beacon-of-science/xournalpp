@@ -45,10 +45,19 @@ private:
 
 public:
     struct Button {
-        Button(std::string l, int r): label(std::move(l)), response(r) {}
+        enum class Role { Auto, Primary, Secondary, Destructive };
+        Button(std::string l, int r, Role rl = Role::Auto): label(std::move(l)), response(r), role(rl) {}
         std::string label;
         int response;
+        Role role = Role::Auto;
     };
+
+    /**
+     * Optional global styler callback applied to non-native popup dialogs before showing.
+     */
+    using PopupStylerFn = void (*)(GtkWindow* popupWin, GtkWindow* parentWin);
+    static void setPopupWindowStyler(PopupStylerFn fn);
+    static PopupStylerFn getPopupWindowStyler();
 
     /**
      * Optional custom in-window modal sheet handler (returns true if handled natively inside targetWin).

@@ -513,6 +513,8 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->iconTheme = iconThemeFromString(reinterpret_cast<const char*>(value));
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("themeVariant")) == 0) {
         this->themeVariant = themeVariantFromString(reinterpret_cast<const char*>(value));
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("reduceMotion")) == 0) {
+        this->reduceMotion = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlightPosition")) == 0) {
         this->highlightPosition = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("cursorHighlightColor")) == 0) {
@@ -1189,6 +1191,7 @@ void Settings::save() {
     SAVE_DOUBLE_PROP(cursorHighlightRadius);
     SAVE_DOUBLE_PROP(cursorHighlightBorderWidth);
     SAVE_BOOL_PROP(useStockIcons);
+    SAVE_BOOL_PROP(reduceMotion);
 
     SAVE_BOOL_PROP(disableScrollbarFadeout);
     SAVE_BOOL_PROP(disableAudio);
@@ -2097,6 +2100,30 @@ void Settings::setForceZoomToFitOnLoad(bool force) {
 }
 
 auto Settings::getForceZoomToFitOnLoad() const -> bool { return this->forceZoomToFitOnLoad; }
+
+auto Settings::getReduceMotion() const -> bool { return this->reduceMotion; }
+
+void Settings::setReduceMotion(bool reduce) {
+    if (this->reduceMotion == reduce) {
+        return;
+    }
+    this->reduceMotion = reduce;
+    save();
+}
+
+auto Settings::isReduceMotionEnabled() const -> bool {
+    if (this->reduceMotion) {
+        return true;
+    }
+    if (GtkSettings* gs = gtk_settings_get_default()) {
+        gboolean enabled = TRUE;
+        g_object_get(gs, "gtk-enable-animations", &enabled, nullptr);
+        if (!enabled) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void Settings::setEdgePanSpeed(double speed) {
     if (this->edgePanSpeed == speed) {

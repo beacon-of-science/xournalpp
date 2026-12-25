@@ -9,7 +9,9 @@
 
 #include "control/Control.h"
 #include "control/ScrollHandler.h"
+#include "control/settings/Settings.h"
 #include "gui/MainWindow.h"
+#include "gui/XournalView.h"
 #include "model/Document.h"
 #include "util/Util.h"
 #include "util/gtk4_helper.h"
@@ -20,7 +22,8 @@ constexpr double ARROW_ANIM_STIFFNESS = 24.0;
 constexpr int DEPTH_INDENT_PX = 16;
 constexpr int ROW_MARGIN_X = 8;
 constexpr int ROW_PAD_LEFT = 8;
-constexpr int ARROW_BOX_SIZE = 22;
+constexpr int ARROW_BOX_SIZE = 20;
+constexpr int EXPANDER_HIT_SIZE = 32;
 
 void applyTabularNums(GtkLabel* label) {
     if (!label) {
@@ -59,6 +62,109 @@ std::string stripMarkup(const char* markup) {
     }
     return std::string(markup);
 }
+
+std::string buildHighlightedSearchMarkup(const std::string& plainTitle, const std::string& foldedQuery,
+                                         bool isDark) {
+    if (plainTitle.empty() || foldedQuery.empty()) {
+        gchar* esc = g_markup_escape_text(plainTitle.c_str(), -1);
+        std::string out = esc ? esc : "";
+        g_free(esc);
+        return out;
+    }
+
+    // Locate match using UTF-8 safe character-by-character casefold matching
+    const char* p = plainTitle.c_str();
+    const char* end = p + plainTitle.size();
+    std::vector<const char*> charStarts;
+    std::string foldedTitle;
+    std::vector<size_t> foldedOffsets;
+    while (p < end) {
+        const char* next = g_utf8_next_char(p);
+        charStarts.push_back(p);
+        foldedOffsets.push_back(foldedTitle.size());
+        gchar* norm = g_utf8_normalize(p, static_cast<gssize>(next - p), G_NORMALIZE_DEFAULT);
+        if (norm) {
+            gchar* fc = g_utf8_casefold(norm, -1);
+            if (fc) {
+                foldedTitle += fc;
+                g_free(fc);
+            }
+            g_free(norm);
+        }
+        p = next;
+    }
+    charStarts.push_back(end);
+    foldedOffsets.push_back(foldedTitle.size());
+
+    const size_t matchFoldedPos = foldedTitle.find(foldedQuery);
+    if (matchFoldedPos == std::string::npos) {
+        gchar* esc = g_markup_escape_text(plainTitle.c_str(), -1);
+        std::string out = esc ? esc : "";
+        g_free(esc);
+        return out;
+    }
+
+    const size_t totalChars = charStarts.size() - 1;
+    size_t matchStartChar = 0;
+    while (matchStartChar < totalChars && foldedOffsets[matchStartChar + 1] <= matchFoldedPos) {
+        matchStartChar++;
+    }
+    const size_t matchFoldedEnd = matchFoldedPos + foldedQuery.size();
+    size_t matchEndChar = matchStartChar;
+    while (matchEndChar < totalChars && foldedOffsets[matchEndChar] < matchFoldedEnd) {
+        matchEndChar++;
+    }
+
+    // When match sits deep in the title, window around it keeping ~6 chars of leading context
+    size_t winStartChar = 0;
+    std::string prefixEllipsis;
+    if (matchStartChar > 14) {
+        winStartChar = matchStartChar > 6 ? matchStartChar - 6 : 0;
+        prefixEllipsis = "…";
+    }
+
+    auto escapeSpan = [](const char* a, const char* b) -> std::string {
+        if (b <= a) {
+            return {};
+        }
+        gchar* esc = g_markup_escape_text(a, static_cast<gssize>(b - a));
+        std::string res = esc ? esc : "";
+        g_free(esc);
+        return res;
+    };
+
+    std::string before = prefixEllipsis + escapeSpan(charStarts[winStartChar], charStarts[matchStartChar]);
+    std::string hit = escapeSpan(charStarts[matchStartChar], charStarts[matchEndChar]);
+    std::string after = escapeSpan(charStarts[matchEndChar], end);
+    const char* hitColor = isDark ? "#93B8FF" : "#1D4ED8";
+    return before + "<b foreground=\"" + hitColor + "\">" + hit + "</b>" + after;
+}
+
+bool isPointInsideExpander(GtkWidget* expanderBtn, GtkWidget* refWidget, double x, double y,
+                           GdkWindow* eventWindow) {
+    if (!expanderBtn || !gtk_widget_get_visible(expanderBtn) || !gtk_widget_get_mapped(expanderBtn)) {
+        return false;
+    }
+    if (eventWindow) {
+        GdkWindow* btnWin = gtk_widget_get_window(expanderBtn);
+        if (btnWin && eventWindow == btnWin) {
+            return true;
+        }
+    }
+    if (!refWidget) {
+        return false;
+    }
+    int bx = 0;
+    int by = 0;
+    if (!gtk_widget_translate_coordinates(expanderBtn, refWidget, 0, 0, &bx, &by)) {
+        return false;
+    }
+    GtkAllocation alloc{};
+    gtk_widget_get_allocation(expanderBtn, &alloc);
+    constexpr double HIT_PAD = 3.0;
+    return x >= bx - HIT_PAD && x <= bx + alloc.width + HIT_PAD && y >= by - HIT_PAD &&
+           y <= by + alloc.height + HIT_PAD;
+}
 }  // namespace
 
 SidebarIndexPage::TocNode::~TocNode() {
@@ -94,6 +200,8 @@ SidebarIndexPage::SidebarIndexPage(Control* control):
     gtk_widget_set_hexpand(this->searchEntry, TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->searchEntry), "modern-toc-search");
     g_signal_connect(this->searchEntry, "search-changed", G_CALLBACK(onSearchChanged), this);
+    g_signal_connect(this->searchEntry, "activate", G_CALLBACK(onSearchActivate), this);
+    g_signal_connect(this->searchEntry, "key-press-event", G_CALLBACK(onSearchKeyPress), this);
     g_signal_connect(this->searchEntry, "focus-in-event", G_CALLBACK(onSearchFocusIn), this);
     g_signal_connect(this->searchEntry, "focus-out-event", G_CALLBACK(onSearchFocusOut), this);
 
@@ -263,27 +371,36 @@ std::unique_ptr<SidebarIndexPage::TocNode> SidebarIndexPage::buildNodeWidget(Raw
         node->expanderBtn = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(node->expanderBtn), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(node->expanderBtn, FALSE);
+        gtk_widget_set_size_request(node->expanderBtn, EXPANDER_HIT_SIZE, EXPANDER_HIT_SIZE);
+        gtk_widget_set_valign(node->expanderBtn, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(node->expanderBtn, "展开 / 收起章节");
+        gtk_widget_add_events(node->expanderBtn, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
         gtk_style_context_add_class(gtk_widget_get_style_context(node->expanderBtn), "modern-toc-expander");
         node->expanderArea = gtk_drawing_area_new();
         gtk_widget_set_size_request(node->expanderArea, ARROW_BOX_SIZE, ARROW_BOX_SIZE);
+        gtk_widget_set_halign(node->expanderArea, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(node->expanderArea, GTK_ALIGN_CENTER);
         g_signal_connect(node->expanderArea, "draw", G_CALLBACK(onExpanderArrowDraw), node.get());
         gtk_container_add(GTK_CONTAINER(node->expanderBtn), node->expanderArea);
-        g_signal_connect(node->expanderBtn, "clicked", G_CALLBACK(onExpanderClicked), node.get());
+        g_signal_connect(node->expanderBtn, "button-press-event", G_CALLBACK(onExpanderButtonPress), node.get());
+        g_signal_connect(node->expanderBtn, "button-release-event", G_CALLBACK(onExpanderButtonRelease), node.get());
         gtk_box_pack_start(GTK_BOX(node->rowCard), node->expanderBtn, FALSE, FALSE, 0);
     } else {
         GtkWidget* leafSpacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_set_size_request(leafSpacer, ARROW_BOX_SIZE + 4, -1);
+        gtk_widget_set_size_request(leafSpacer, EXPANDER_HIT_SIZE, -1);
         gtk_box_pack_start(GTK_BOX(node->rowCard), leafSpacer, FALSE, FALSE, 0);
     }
 
-    GtkWidget* titleLabel = gtk_label_new(nullptr);
-    gtk_label_set_markup(GTK_LABEL(titleLabel), node->titleMarkup.c_str());
-    gtk_label_set_xalign(GTK_LABEL(titleLabel), 0.0f);
-    gtk_label_set_ellipsize(GTK_LABEL(titleLabel), PANGO_ELLIPSIZE_END);
-    gtk_widget_set_hexpand(titleLabel, TRUE);
-    gtk_style_context_add_class(gtk_widget_get_style_context(titleLabel),
+    node->titleLabel = gtk_label_new(nullptr);
+    gtk_label_set_markup(GTK_LABEL(node->titleLabel), node->titleMarkup.c_str());
+    gtk_label_set_xalign(GTK_LABEL(node->titleLabel), 0.0f);
+    gtk_label_set_lines(GTK_LABEL(node->titleLabel), 1);
+    gtk_label_set_line_wrap(GTK_LABEL(node->titleLabel), FALSE);
+    gtk_label_set_ellipsize(GTK_LABEL(node->titleLabel), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(node->titleLabel, TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(node->titleLabel),
                                 depth == 0 ? "toc-title-root" : "toc-title-child");
-    gtk_box_pack_start(GTK_BOX(node->rowCard), titleLabel, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(node->rowCard), node->titleLabel, TRUE, TRUE, 0);
 
     node->pageBadge = gtk_label_new(node->pageText.c_str());
     applyTabularNums(GTK_LABEL(node->pageBadge));
@@ -295,6 +412,7 @@ std::unique_ptr<SidebarIndexPage::TocNode> SidebarIndexPage::buildNodeWidget(Raw
     gtk_box_pack_end(GTK_BOX(node->rowCard), node->pageBadge, FALSE, FALSE, 0);
 
     gtk_container_add(GTK_CONTAINER(node->eventBox), node->rowCard);
+    g_signal_connect(node->eventBox, "button-press-event", G_CALLBACK(onRowButtonPress), node.get());
     g_signal_connect(node->eventBox, "button-release-event", G_CALLBACK(onRowButtonRelease), node.get());
     g_signal_connect(node->eventBox, "enter-notify-event", G_CALLBACK(onRowHoverEnter), node.get());
     g_signal_connect(node->eventBox, "leave-notify-event", G_CALLBACK(onRowHoverLeave), node.get());
@@ -443,15 +561,22 @@ void SidebarIndexPage::setActiveNode(TocNode* node, bool ensureVisible) {
     }
 }
 
+bool SidebarIndexPage::isReduceMotionEnabled() const {
+    return this->control && this->control->getSettings() && this->control->getSettings()->isReduceMotionEnabled();
+}
+
 void SidebarIndexPage::setNodeExpanded(TocNode* node, bool expanded, bool animate) {
     if (!node || !node->childRevealer) {
         return;
+    }
+    if (isReduceMotionEnabled()) {
+        animate = false;
     }
     if (node->expanded == expanded && animate) {
         return;
     }
     node->expanded = expanded;
-    gtk_revealer_set_transition_duration(GTK_REVEALER(node->childRevealer), animate ? 160 : 0);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(node->childRevealer), animate ? 150 : 0);
     gtk_revealer_set_reveal_child(GTK_REVEALER(node->childRevealer), expanded);
 
     if (node->expanderArea) {
@@ -462,6 +587,10 @@ void SidebarIndexPage::setNodeExpanded(TocNode* node, bool expanded, bool animat
                         gtk_widget_add_tick_callback(node->expanderArea, onExpanderArrowTick, node, nullptr);
             }
         } else {
+            if (node->arrowTickId != 0) {
+                gtk_widget_remove_tick_callback(node->expanderArea, node->arrowTickId);
+                node->arrowTickId = 0;
+            }
             node->arrowProgress = expanded ? 1.0 : 0.0;
             gtk_widget_queue_draw(node->expanderArea);
         }
@@ -550,6 +679,8 @@ void SidebarIndexPage::scrollNodeIntoView(TocNode* node) {
 bool SidebarIndexPage::filterNodeRecursive(TocNode* node, const std::string& foldedQuery) {
     const bool selfMatch = foldedQuery.empty() || node->foldedTitle.find(foldedQuery) != std::string::npos ||
                            node->pageText == foldedQuery;
+    node->selfMatchedSearch = !foldedQuery.empty() && selfMatch;
+
     bool childMatch = false;
     for (auto& child: node->children) {
         if (filterNodeRecursive(child.get(), foldedQuery)) {
@@ -559,6 +690,26 @@ bool SidebarIndexPage::filterNodeRecursive(TocNode* node, const std::string& fol
     const bool visible = selfMatch || childMatch;
     node->hasVisibleMatch = visible;
     gtk_widget_set_visible(node->wrapper, visible);
+
+    if (node->titleLabel) {
+        if (!foldedQuery.empty() && selfMatch) {
+            GtkWidget* toplevel = gtk_widget_get_toplevel(node->titleLabel);
+            const bool dark =
+                    toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+            gtk_label_set_line_wrap(GTK_LABEL(node->titleLabel), TRUE);
+            gtk_label_set_line_wrap_mode(GTK_LABEL(node->titleLabel), PANGO_WRAP_WORD_CHAR);
+            gtk_label_set_lines(GTK_LABEL(node->titleLabel), 2);
+            gtk_label_set_ellipsize(GTK_LABEL(node->titleLabel), PANGO_ELLIPSIZE_END);
+            std::string hl = buildHighlightedSearchMarkup(node->plainTitle, foldedQuery, dark);
+            gtk_label_set_markup(GTK_LABEL(node->titleLabel), hl.c_str());
+        } else {
+            gtk_label_set_line_wrap(GTK_LABEL(node->titleLabel), FALSE);
+            gtk_label_set_lines(GTK_LABEL(node->titleLabel), 1);
+            gtk_label_set_ellipsize(GTK_LABEL(node->titleLabel), PANGO_ELLIPSIZE_END);
+            gtk_label_set_markup(GTK_LABEL(node->titleLabel), node->titleMarkup.c_str());
+        }
+    }
+
     if (node->childRevealer) {
         if (!foldedQuery.empty() && childMatch) {
             gtk_revealer_set_transition_duration(GTK_REVEALER(node->childRevealer), 0);
@@ -569,6 +720,19 @@ bool SidebarIndexPage::filterNodeRecursive(TocNode* node, const std::string& fol
         }
     }
     return visible;
+}
+
+SidebarIndexPage::TocNode* SidebarIndexPage::findFirstSearchMatch(
+        const std::vector<std::unique_ptr<TocNode>>& nodes) const {
+    for (const auto& u: nodes) {
+        if (u->selfMatchedSearch) {
+            return u.get();
+        }
+        if (TocNode* hit = findFirstSearchMatch(u->children)) {
+            return hit;
+        }
+    }
+    return nullptr;
 }
 
 void SidebarIndexPage::applySearchFilter() {
@@ -629,6 +793,41 @@ void SidebarIndexPage::onSearchChanged(GtkSearchEntry*, gpointer userData) {
     static_cast<SidebarIndexPage*>(userData)->applySearchFilter();
 }
 
+void SidebarIndexPage::onSearchActivate(GtkEntry*, gpointer userData) {
+    auto* self = static_cast<SidebarIndexPage*>(userData);
+    if (!self->searchActive) {
+        return;
+    }
+    if (TocNode* hit = self->findFirstSearchMatch(self->rootNodes)) {
+        self->setActiveNode(hit, true);
+        if (hit->link && hit->link->dest) {
+            self->control->getScrollHandler()->scrollToLinkDest(*hit->link->dest);
+        }
+    }
+}
+
+gboolean SidebarIndexPage::onSearchKeyPress(GtkWidget* widget, GdkEventKey* event, gpointer userData) {
+    auto* self = static_cast<SidebarIndexPage*>(userData);
+    if (!event) {
+        return FALSE;
+    }
+    if (event->keyval == GDK_KEY_Escape) {
+        const char* txt = gtk_entry_get_text(GTK_ENTRY(widget));
+        if (txt && txt[0] != '\0') {
+            gtk_entry_set_text(GTK_ENTRY(widget), "");
+            return TRUE;
+        }
+        if (MainWindow* win = self->control->getWindow(); win && win->getXournal()) {
+            win->getXournal()->requestFocus();
+            return TRUE;
+        }
+    } else if (event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter) {
+        onSearchActivate(GTK_ENTRY(widget), userData);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 void SidebarIndexPage::onExpandToggleClicked(GtkButton*, gpointer userData) {
     auto* self = static_cast<SidebarIndexPage*>(userData);
     const bool nextExpand = !self->allExpanded;
@@ -636,13 +835,28 @@ void SidebarIndexPage::onExpandToggleClicked(GtkButton*, gpointer userData) {
     self->updateExpandAllState();
 }
 
-gboolean SidebarIndexPage::onRowButtonRelease(GtkWidget*, GdkEventButton* event, gpointer userData) {
-    if (!event || event->button != 1) {
+gboolean SidebarIndexPage::onRowButtonPress(GtkWidget* widget, GdkEventButton* event, gpointer userData) {
+    auto* node = static_cast<TocNode*>(userData);
+    if (!event || event->button != 1 || !node) {
         return FALSE;
     }
+    if (isPointInsideExpander(node->expanderBtn, widget, event->x, event->y, event->window)) {
+        node->pressedInContent = false;
+        return TRUE;
+    }
+    node->pressedInContent = true;
+    return TRUE;
+}
+
+gboolean SidebarIndexPage::onRowButtonRelease(GtkWidget* widget, GdkEventButton* event, gpointer userData) {
     auto* node = static_cast<TocNode*>(userData);
-    if (!node || !node->owner) {
+    if (!event || event->button != 1 || !node || !node->owner) {
         return FALSE;
+    }
+    const bool startedInContent = node->pressedInContent;
+    node->pressedInContent = false;
+    if (!startedInContent || isPointInsideExpander(node->expanderBtn, widget, event->x, event->y, event->window)) {
+        return TRUE;
     }
     node->owner->setActiveNode(node, false);
     if (node->link && node->link->dest) {
@@ -682,7 +896,7 @@ gboolean SidebarIndexPage::onChildBoxDraw(GtkWidget* widget, cairo_t* cr, gpoint
     // Draw a subtle 1px vertical hierarchy guide line aligned under the parent chevron center
     const int effDepth = std::min(node->depth, 5);
     const double spacerOffset = effDepth > 0 ? (effDepth * DEPTH_INDENT_PX + 6.0) : 0.0;
-    const double lineX = std::floor(ROW_MARGIN_X + ROW_PAD_LEFT + spacerOffset + (ARROW_BOX_SIZE + 4.0) * 0.5) + 0.5;
+    const double lineX = std::floor(ROW_MARGIN_X + ROW_PAD_LEFT + spacerOffset + EXPANDER_HIT_SIZE * 0.5) + 0.5;
 
     cairo_save(cr);
     if (dark) {
@@ -698,13 +912,33 @@ gboolean SidebarIndexPage::onChildBoxDraw(GtkWidget* widget, cairo_t* cr, gpoint
     return FALSE;
 }
 
-void SidebarIndexPage::onExpanderClicked(GtkButton*, gpointer userData) {
+gboolean SidebarIndexPage::onExpanderButtonPress(GtkWidget*, GdkEventButton* event, gpointer userData) {
+    if (!event || event->button != 1) {
+        return FALSE;
+    }
+    auto* node = static_cast<TocNode*>(userData);
+    if (node) {
+        node->pressedInContent = false;
+    }
+    // Consume full press event so row EventBox never treats it as a page jump
+    return TRUE;
+}
+
+gboolean SidebarIndexPage::onExpanderButtonRelease(GtkWidget* widget, GdkEventButton* event, gpointer userData) {
+    if (!event || event->button != 1) {
+        return FALSE;
+    }
     auto* node = static_cast<TocNode*>(userData);
     if (!node || !node->owner) {
-        return;
+        return TRUE;
     }
-    node->owner->setNodeExpanded(node, !node->expanded, true);
-    node->owner->updateExpandAllState();
+    GtkAllocation alloc{};
+    gtk_widget_get_allocation(widget, &alloc);
+    if (event->x >= -4.0 && event->x <= alloc.width + 4.0 && event->y >= -4.0 && event->y <= alloc.height + 4.0) {
+        node->owner->setNodeExpanded(node, !node->expanded, true);
+        node->owner->updateExpandAllState();
+    }
+    return TRUE;
 }
 
 gboolean SidebarIndexPage::onExpanderArrowDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {

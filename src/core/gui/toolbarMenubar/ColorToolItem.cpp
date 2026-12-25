@@ -43,7 +43,7 @@ gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
     st->activeProgress += (targetActive - st->activeProgress) * factor;
     st->hoverProgress += (targetHover - st->hoverProgress) * factor;
     if (st->rippleProgress < 1.0) {
-        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.30);
+        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.20);
     }
 
     gtk_widget_queue_draw(widget);
@@ -100,24 +100,36 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
         cairo_stroke(cr);
     }
 
-    // Restrained double-ring selection matching Studio.html: white gap + outer ink-colored ring
+    // Restrained high-contrast double-ring selection for light & dark toolbars
+    const double lum = st->color.getRelativeLuminance();
     if (st->activeProgress > 0.02) {
-        cairo_arc(cr, cx, cy, baseDotRadius + 3.8, 0.0, 2.0 * M_PI);
+        // Inner background gap ring (keeps dark ink swatches cleanly detached from outer ring)
+        cairo_arc(cr, cx, cy, baseDotRadius + 1.8, 0.0, 2.0 * M_PI);
         if (dark) {
-            cairo_set_source_rgba(cr, 0.125, 0.137, 0.173, st->activeProgress);  // #20232C
+            cairo_set_source_rgba(cr, 0.141, 0.161, 0.200, st->activeProgress);  // #242933
         } else {
             cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, st->activeProgress);
         }
         cairo_set_line_width(cr, 2.4);
         cairo_stroke(cr);
 
-        cairo_arc(cr, cx, cy, baseDotRadius + 3.8, 0.0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, r, g, b, st->activeProgress);
-        cairo_set_line_width(cr, 2.4);
+        cairo_arc(cr, cx, cy, baseDotRadius + 3.9, 0.0, 2.0 * M_PI);
+        if (dark && lum < 0.28) {
+            cairo_set_source_rgba(cr, 0.796, 0.835, 0.882, st->activeProgress);  // #CBD5E1 high-contrast ring
+        } else if (!dark && lum > 0.78) {
+            cairo_set_source_rgba(cr, 0.200, 0.255, 0.333, st->activeProgress);  // #334155
+        } else {
+            cairo_set_source_rgba(cr, r, g, b, st->activeProgress);
+        }
+        cairo_set_line_width(cr, 2.1);
         cairo_stroke(cr);
     } else if (st->hoverProgress > 0.02) {
-        cairo_arc(cr, cx, cy, baseDotRadius + 3.2, 0.0, 2.0 * M_PI);
-        cairo_set_source_rgba(cr, r, g, b, 0.22 * st->hoverProgress);
+        cairo_arc(cr, cx, cy, baseDotRadius + 3.4, 0.0, 2.0 * M_PI);
+        if (dark && lum < 0.25) {
+            cairo_set_source_rgba(cr, 0.796, 0.835, 0.882, 0.34 * st->hoverProgress);
+        } else {
+            cairo_set_source_rgba(cr, r, g, b, 0.28 * st->hoverProgress);
+        }
         cairo_set_line_width(cr, 1.8);
         cairo_stroke(cr);
     }
@@ -127,14 +139,17 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     cairo_set_source_rgb(cr, r, g, b);
     cairo_fill_preserve(cr);
 
-    // Subtle crisp edge on every swatch so light/white inks remain cleanly defined
-    const double lum = st->color.getRelativeLuminance();
-    if (lum > 0.72) {
-        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.22);
+    // Subtle crisp edge so dark ink on dark bar (#222F40 on #242933) and white ink on light bar stay distinct
+    if (dark && lum < 0.20) {
+        cairo_set_source_rgba(cr, 0.796, 0.835, 0.882, 0.46);
+        cairo_set_line_width(cr, 1.2);
+    } else if (lum > 0.72) {
+        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.24);
+        cairo_set_line_width(cr, 1.0);
     } else {
-        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.10);
+        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.12);
+        cairo_set_line_width(cr, 1.0);
     }
-    cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
 
     // Recolor secondary indicator dot if active
@@ -170,11 +185,22 @@ GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, std::op
                      G_CALLBACK(+[](GtkToggleButton* b, gpointer data) {
                          auto* s = static_cast<SwatchAnimState*>(data);
                          const bool nowActive = gtk_toggle_button_get_active(b);
-                         if (nowActive && !s->wasActive) {
+                         gboolean animEnabled = TRUE;
+                         if (GtkSettings* gs = gtk_settings_get_default()) {
+                             g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+                         }
+                         if (nowActive && !s->wasActive && animEnabled) {
                              s->rippleProgress = 0.0;
+                         } else {
+                             s->rippleProgress = 1.0;
                          }
                          s->wasActive = nowActive;
-                         startSwatchTick(s);
+                         if (!animEnabled) {
+                             s->activeProgress = nowActive ? 1.0 : 0.0;
+                             gtk_widget_queue_draw(s->area);
+                         } else {
+                             startSwatchTick(s);
+                         }
                      }),
                      st);
     g_signal_connect(btn, "enter-notify-event",

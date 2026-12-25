@@ -117,27 +117,39 @@ if (APPLE)
 endif()
 
 if (WIN32)
-  # generate .ico from .png
+  # generate .ico from .png (app icon + 4 distinct Modern Studio file-type icons)
   find_package(ImageMagick REQUIRED COMPONENTS magick)
   set (ICON_SIZES 16 24 32 48 64 128 256)
-  foreach (SIZE IN LISTS ICON_SIZES)
-    set (RESIZED_ICON ${PROJECT_BINARY_DIR}/xournalpp-icon-${SIZE}.png)
+  set (ALL_ICO_OUTPUTS "")
+
+  macro(xpp_add_ico_target BASENAME SVG_NAME)
+    set (_DEPS "")
+    foreach (SIZE IN LISTS ICON_SIZES)
+      set (_PNG ${PROJECT_BINARY_DIR}/${BASENAME}-${SIZE}.png)
+      add_custom_command (
+                  OUTPUT ${_PNG}
+                  COMMAND rsvg-convert ${PROJECT_SOURCE_DIR}/ui/pixmaps/${SVG_NAME} --width=${SIZE} --height=${SIZE} -o ${_PNG}
+                  DEPENDS ${PROJECT_SOURCE_DIR}/ui/pixmaps/${SVG_NAME}
+      )
+      list (APPEND _DEPS ${_PNG})
+    endforeach()
+    set (_ICO ${CMAKE_CURRENT_BINARY_DIR}/win32/${BASENAME}.ico)
     add_custom_command (
-                OUTPUT ${RESIZED_ICON}
-                COMMAND rsvg-convert ${PROJECT_SOURCE_DIR}/ui/pixmaps/com.github.xournalpp.xournalpp.svg --width=${SIZE} --height=${SIZE} -o ${RESIZED_ICON}
-                DEPENDS ${PROJECT_SOURCE_DIR}/ui/pixmaps/com.github.xournalpp.xournalpp.svg
-	)
-  set (ICON_DEPS ${ICON_DEPS} ${RESIZED_ICON})
-  unset (RESIZED_ICON)
-  endforeach()
-  add_custom_command (
-    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/win32/xournalpp.ico
-                COMMAND magick ${ICON_DEPS} ${CMAKE_CURRENT_BINARY_DIR}/win32/xournalpp.ico
-                DEPENDS ${ICON_DEPS}
-  )
+      OUTPUT ${_ICO}
+                  COMMAND magick ${_DEPS} ${_ICO}
+                  DEPENDS ${_DEPS}
+    )
+    list (APPEND ALL_ICO_OUTPUTS ${_ICO})
+  endmacro()
+
+  xpp_add_ico_target(xournalpp com.github.xournalpp.xournalpp.svg)
+  xpp_add_ico_target(xournalpp-pdf application-pdf-xopp.svg)
+  xpp_add_ico_target(xournalpp-xopp application-x-xopp.svg)
+  xpp_add_ico_target(xournalpp-xopt application-x-xopt.svg)
+  xpp_add_ico_target(xournalpp-xoj application-x-xojpp.svg)
+
   unset(ICON_SIZES)
-  unset(ICON_DEPS)
-  add_custom_target(xournalpp_icon DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/win32/xournalpp.ico)
+  add_custom_target(xournalpp_icon DEPENDS ${ALL_ICO_OUTPUTS})
   add_dependencies(xournalpp xournalpp_icon)
   add_dependencies(xournalpp-wrapper xournalpp_icon)
   
@@ -158,7 +170,7 @@ if (WIN32)
 
   configure_file(exe/win32/xpp.rc.in ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
   set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc PROPERTIES
-          OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/win32/xournalpp.ico)
+          OBJECT_DEPENDS "${ALL_ICO_OUTPUTS}")
   target_sources(xournalpp PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
   target_sources(xournalpp-wrapper PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
 endif ()

@@ -151,10 +151,10 @@ SectionEnd
 	WriteRegStr SHCTX "Software\Classes\Applications\xournalpp.exe\SupportedTypes" "${EXT}" ""
 !macroend
 
-!macro AddProgId PROGID CMD DESC
+!macro AddProgId PROGID CMD DESC ICON_IDX
 	; Define ProgId. See https://docs.microsoft.com/en-us/windows/win32/shell/fa-progids
 	WriteRegStr SHCTX "Software\Classes\${PROGID}" "" "${DESC}"
-	WriteRegStr SHCTX "Software\Classes\${PROGID}\DefaultIcon" "" '"${CMD}",0'
+	WriteRegStr SHCTX "Software\Classes\${PROGID}\DefaultIcon" "" '"${CMD}",${ICON_IDX}'
 	WriteRegStr SHCTX "Software\Classes\${PROGID}\shell" "" "open"
 	WriteRegStr SHCTX "Software\Classes\${PROGID}\shell\open\command" "" '"${CMD}" "%1"'
 	WriteRegStr SHCTX "Software\Classes\${PROGID}\shell\edit" "" "Edit with Xournal++"
@@ -284,10 +284,10 @@ Section "Xournal++" SecXournalpp
 	!insertmacro RegisterExt ".pdf" "Xournal++.AnnotatePdf"
 	push $R0
 	StrCpy $R0 "$INSTDIR\bin\xournalpp.exe"
-	!insertmacro AddProgId "Xournal++.File" "$R0" "Xournal++ file"
-	!insertmacro AddProgId "Xournal++.Template" "$R0" "Xournal++ template file"
-	!insertmacro AddProgId "Xournal++.Xournal" "$R0" "Xournal file"
-	!insertmacro AddProgId "Xournal++.AnnotatePdf" "$R0" "PDF file"
+	!insertmacro AddProgId "Xournal++.File" "$R0" "Xournal++ 手写笔记" "2"
+	!insertmacro AddProgId "Xournal++.Template" "$R0" "Xournal++ 纸张模板" "3"
+	!insertmacro AddProgId "Xournal++.Xournal" "$R0" "Xournal 经典笔记" "4"
+	!insertmacro AddProgId "Xournal++.AnnotatePdf" "$R0" "PDF 文档" "1"
 	pop $R0
 
 	; Create uninstaller

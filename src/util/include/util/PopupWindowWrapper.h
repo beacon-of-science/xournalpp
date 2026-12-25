@@ -16,6 +16,7 @@
 #include <gtk/gtk.h>
 
 #include "util/Assert.h"
+#include "util/XojMsgBox.h"
 #include "util/gtk4_helper.h"
 
 namespace xoj::popup {
@@ -41,6 +42,9 @@ public:
     void show(GtkWindow* parent) {
         gtk_window_set_transient_for(popup->getWindow(), parent);
         gtk_window_set_modal(popup->getWindow(), true);
+        if (auto styler = XojMsgBox::getPopupWindowStyler()) {
+            styler(popup->getWindow(), parent);
+        }
 
 #if GTK_MAJOR_VERSION == 3
         gtk_window_set_position(popup->getWindow(), GTK_WIN_POS_CENTER_ON_PARENT);

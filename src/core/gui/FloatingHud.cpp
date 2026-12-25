@@ -15,7 +15,10 @@
 
 namespace {
 constexpr int FADE_IN_MS = 140;
-constexpr int FADE_OUT_MS = 300;
+constexpr int FADE_OUT_MS = 280;
+constexpr int PEN_DOWN_FADE_OUT_MS = 140;
+constexpr int HUD_BASE_MARGIN_BOTTOM = 24;
+constexpr int HUD_SEARCH_GAP = 14;
 constexpr guint AUTO_HIDE_DELAY_MS = 2800;
 
 enum class HudGlyph { Prev, Next, ZoomOut, ZoomIn, ModeToggle };
@@ -141,7 +144,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_container_add(GTK_CONTAINER(eventBox), box);
 
     // Page navigation cluster
-    GtkWidget* btnPrev = makeHudButton(mainWindow, HudGlyph::Prev, "Previous page");
+    GtkWidget* btnPrev = makeHudButton(mainWindow, HudGlyph::Prev, "上一页");
     g_signal_connect(btnPrev, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
@@ -153,7 +156,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     this->pageLabel = gtk_label_new("1 / 1");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->pageLabel), "hud-page-label");
 
-    GtkWidget* btnNext = makeHudButton(mainWindow, HudGlyph::Next, "Next page");
+    GtkWidget* btnNext = makeHudButton(mainWindow, HudGlyph::Next, "下一页");
     g_signal_connect(btnNext, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
@@ -163,7 +166,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      this);
 
     // Zoom cluster
-    GtkWidget* btnZoomOut = makeHudButton(mainWindow, HudGlyph::ZoomOut, "Zoom out");
+    GtkWidget* btnZoomOut = makeHudButton(mainWindow, HudGlyph::ZoomOut, "缩小");
     g_signal_connect(btnZoomOut, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
@@ -175,7 +178,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     GtkWidget* btnZoomMenu = gtk_button_new();
     gtk_button_set_relief(GTK_BUTTON(btnZoomMenu), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(btnZoomMenu, FALSE);
-    gtk_widget_set_tooltip_text(btnZoomMenu, "Zoom presets & default PDF open zoom");
+    gtk_widget_set_tooltip_text(btnZoomMenu, "缩放预设与打开新 PDF 默认比例");
     gtk_style_context_add_class(gtk_widget_get_style_context(btnZoomMenu), "hud-zoom-btn");
     this->zoomLabel = gtk_label_new("100%");
     gtk_container_add(GTK_CONTAINER(btnZoomMenu), this->zoomLabel);
@@ -191,7 +194,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
-    GtkWidget* btnZoomIn = makeHudButton(mainWindow, HudGlyph::ZoomIn, "Zoom in");
+    GtkWidget* btnZoomIn = makeHudButton(mainWindow, HudGlyph::ZoomIn, "放大");
     g_signal_connect(btnZoomIn, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<FloatingHud*>(selfPtr);
@@ -220,6 +223,42 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_widget_show_all(this->container);
 
     this->control->getZoomControl()->addZoomListener(this);
+
+    // Observe bottom searchBar visibility/height so FloatingHud always clears search count & close button
+    if (this->mainWindow) {
+        this->searchBarWidget = this->mainWindow->get("searchBar");
+        if (this->searchBarWidget) {
+            this->searchBarVisible = gtk_widget_get_visible(this->searchBarWidget) != FALSE;
+            this->searchBarHeight = gtk_widget_get_allocated_height(this->searchBarWidget);
+            this->searchAllocHandlerId = g_signal_connect(
+                    this->searchBarWidget, "size-allocate",
+                    G_CALLBACK(+[](GtkWidget*, GtkAllocation* alloc, gpointer selfPtr) {
+                        auto* self = static_cast<FloatingHud*>(selfPtr);
+                        if (alloc && alloc->height > 0 && self->searchBarHeight != alloc->height) {
+                            self->searchBarHeight = alloc->height;
+                            if (self->searchBarVisible) {
+                                self->updateBottomMargin();
+                            }
+                        }
+                    }),
+                    this);
+            this->searchShowHandlerId = g_signal_connect(
+                    this->searchBarWidget, "show",
+                    G_CALLBACK(+[](GtkWidget* w, gpointer selfPtr) {
+                        auto* self = static_cast<FloatingHud*>(selfPtr);
+                        self->setSearchBarVisible(true, gtk_widget_get_allocated_height(w));
+                    }),
+                    this);
+            this->searchHideHandlerId = g_signal_connect(
+                    this->searchBarWidget, "hide",
+                    G_CALLBACK(+[](GtkWidget*, gpointer selfPtr) {
+                        static_cast<FloatingHud*>(selfPtr)->setSearchBarVisible(false, 0);
+                    }),
+                    this);
+            updateBottomMargin();
+        }
+    }
+
     updateZoomLabel();
     scheduleAutoHide();
 }
@@ -465,7 +504,47 @@ FloatingHud::~FloatingHud() {
     if (this->vadj && this->vadjHandlerId != 0) {
         g_signal_handler_disconnect(this->vadj, this->vadjHandlerId);
     }
+    if (this->searchBarWidget) {
+        if (this->searchAllocHandlerId != 0) {
+            g_signal_handler_disconnect(this->searchBarWidget, this->searchAllocHandlerId);
+        }
+        if (this->searchShowHandlerId != 0) {
+            g_signal_handler_disconnect(this->searchBarWidget, this->searchShowHandlerId);
+        }
+        if (this->searchHideHandlerId != 0) {
+            g_signal_handler_disconnect(this->searchBarWidget, this->searchHideHandlerId);
+        }
+    }
 }
+
+bool FloatingHud::isReduceMotionEnabled() const {
+    return this->control && this->control->getSettings() && this->control->getSettings()->isReduceMotionEnabled();
+}
+
+void FloatingHud::updateBottomMargin() {
+    if (!this->container) {
+        return;
+    }
+    int bottomMargin = HUD_BASE_MARGIN_BOTTOM;
+    if (this->searchBarVisible) {
+        const int barH = this->searchBarHeight > 20 ? this->searchBarHeight : 58;
+        bottomMargin = HUD_BASE_MARGIN_BOTTOM + barH + HUD_SEARCH_GAP;
+    }
+    gtk_widget_set_margin_bottom(this->container, bottomMargin);
+    if (this->overlay) {
+        gtk_widget_queue_resize(GTK_WIDGET(this->overlay));
+    }
+}
+
+void FloatingHud::setSearchBarVisible(bool visible, int barHeight) {
+    this->searchBarVisible = visible;
+    if (barHeight > 0) {
+        this->searchBarHeight = barHeight;
+    }
+    updateBottomMargin();
+}
+
+void FloatingHud::setSearchNavigating(bool navigating) { this->searchNavigating = navigating; }
 
 void FloatingHud::connectScrollAdjustments(GtkAdjustment* h, GtkAdjustment* v) {
     if (this->hadj && this->hadjHandlerId != 0) {
@@ -492,7 +571,9 @@ void FloatingHud::updatePageInfo(size_t currentPage, size_t pageCount) {
     const size_t dispCurr = pageCount == 0 ? 0 : std::clamp<size_t>(oneBased, 1, pageCount);
     std::string text = std::to_string(dispCurr) + " / " + std::to_string(pageCount);
     gtk_label_set_text(GTK_LABEL(this->pageLabel), text.c_str());
-    notifyActivity();
+    if (!this->searchNavigating) {
+        notifyActivity();
+    }
 }
 
 void FloatingHud::setModeIsDock(bool isDock) {
@@ -556,7 +637,7 @@ void FloatingHud::notifyPenDown() {
     }
     stopAutoHideTimer();
     gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
-    fadeTo(0.0, FADE_OUT_MS);
+    fadeTo(0.0, isReduceMotionEnabled() ? 0 : PEN_DOWN_FADE_OUT_MS);
 }
 
 void FloatingHud::stopFade() {
@@ -592,6 +673,18 @@ void FloatingHud::fadeTo(double targetOpacity, int durationMs) {
         this->currOpacity = 0.0;
         gtk_widget_set_opacity(this->container, 0.0);
         gtk_widget_show_all(this->container);
+    }
+    if (isReduceMotionEnabled() || durationMs <= 0) {
+        stopFade();
+        this->currOpacity = targetOpacity;
+        this->fadeTarget = targetOpacity;
+        gtk_widget_set_opacity(this->container, targetOpacity);
+        if (targetOpacity <= 0.01) {
+            gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
+            gtk_widget_hide(this->container);
+            gtk_widget_queue_draw(GTK_WIDGET(this->overlay));
+        }
+        return;
     }
     if (std::abs(this->fadeTarget - targetOpacity) < 0.01 &&
         (this->fadeTickId != 0 || std::abs(this->currOpacity - targetOpacity) < 0.01)) {
@@ -656,5 +749,8 @@ gboolean FloatingHud::onHoverLeave(GtkWidget*, GdkEventCrossing*, gpointer userD
 }
 
 void FloatingHud::onAdjustmentChanged(GtkAdjustment*, gpointer userData) {
-    static_cast<FloatingHud*>(userData)->notifyActivity();
+    auto* self = static_cast<FloatingHud*>(userData);
+    if (!self->searchNavigating) {
+        self->notifyActivity();
+    }
 }

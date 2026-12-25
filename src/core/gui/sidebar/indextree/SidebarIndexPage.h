@@ -57,6 +57,8 @@ private:
 
         bool expanded = false;
         bool hasVisibleMatch = true;
+        bool selfMatchedSearch = false;
+        bool pressedInContent = false;
         double arrowProgress = 0.0;  // 0.0 = collapsed (>), 1.0 = expanded (v)
         gint64 arrowLastUs = 0;
         guint arrowTickId = 0;
@@ -66,6 +68,7 @@ private:
         GtkWidget* rowCard = nullptr;
         GtkWidget* expanderBtn = nullptr;
         GtkWidget* expanderArea = nullptr;
+        GtkWidget* titleLabel = nullptr;
         GtkWidget* pageBadge = nullptr;
         GtkWidget* childRevealer = nullptr;
         GtkWidget* childBox = nullptr;
@@ -96,6 +99,8 @@ private:
     void expandAncestors(TocNode* node);
     void applySearchFilter();
     bool filterNodeRecursive(TocNode* node, const std::string& foldedQuery);
+    TocNode* findFirstSearchMatch(const std::vector<std::unique_ptr<TocNode>>& nodes) const;
+    bool isReduceMotionEnabled() const;
     void refreshPageBadges();
     void updatePageBadgesRecursive(GtkTreeModel* model, GtkTreeIter* parent,
                                    std::vector<std::unique_ptr<TocNode>>& nodes);
@@ -109,12 +114,16 @@ private:
     void syncImeState(bool forceSearchFocus);
 
     static void onSearchChanged(GtkSearchEntry* entry, gpointer userData);
+    static void onSearchActivate(GtkEntry* entry, gpointer userData);
+    static gboolean onSearchKeyPress(GtkWidget* widget, GdkEventKey* event, gpointer userData);
     static void onExpandToggleClicked(GtkButton* button, gpointer userData);
+    static gboolean onRowButtonPress(GtkWidget* widget, GdkEventButton* event, gpointer userData);
     static gboolean onRowButtonRelease(GtkWidget* widget, GdkEventButton* event, gpointer userData);
     static gboolean onRowHoverEnter(GtkWidget* widget, GdkEventCrossing* event, gpointer userData);
     static gboolean onRowHoverLeave(GtkWidget* widget, GdkEventCrossing* event, gpointer userData);
     static gboolean onChildBoxDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
-    static void onExpanderClicked(GtkButton* button, gpointer userData);
+    static gboolean onExpanderButtonPress(GtkWidget* widget, GdkEventButton* event, gpointer userData);
+    static gboolean onExpanderButtonRelease(GtkWidget* widget, GdkEventButton* event, gpointer userData);
     static gboolean onExpanderArrowDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
     static gboolean onExpanderArrowTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
     static gboolean onExpandAllIconDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);

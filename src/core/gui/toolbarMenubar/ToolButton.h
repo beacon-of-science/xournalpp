@@ -11,8 +11,10 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>  // for string, allocator
+#include <vector>
 
 #include <gtk/gtk.h>  // for GtkWidget
 
@@ -29,6 +31,9 @@ public:
     ToolButton(std::string id, Category cat, Action action, GVariant* target, std::string iconName,
                std::string description);
     ~ToolButton() override = default;
+
+    /// Optional callback returning active pen dash pattern (empty = solid or non-pen tool)
+    static void setActiveDashProvider(std::function<std::vector<double>()> provider);
 
 public:
     std::string getToolDisplayName() const override;

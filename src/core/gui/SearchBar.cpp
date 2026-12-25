@@ -11,7 +11,8 @@
 #include "control/NavigationHistory.h"  // for NavigationHistory
 #include "control/ScrollHandler.h"      // for ScrollHandler
 #include "control/zoom/ZoomControl.h"  // for ZoomControl
-#include "gui/MainWindow.h"            // for MainWindow
+#include "gui/FloatingHud.h"            // for FloatingHud
+#include "gui/MainWindow.h"             // for MainWindow
 #include "model/Document.h"            // for Document
 #include "util/PlaceholderString.h"    // for PlaceholderString
 #include "util/i18n.h"                 // for _, FC, _F
@@ -139,7 +140,13 @@ void SearchBar::search(Fun next) {
                 control->getNavigationHistory()->recordNavPoint();
                 searchActive = true;
             }
+            if (FloatingHud* hud = win->getFloatingHud()) {
+                hud->setSearchNavigating(true);
+            }
             control->getScrollHandler()->scrollToPage(page, matchRect);
+            if (FloatingHud* hud = win->getFloatingHud()) {
+                hud->setSearchNavigating(false);
+            }
             gtk_label_set_text(GTK_LABEL(lbSearchState),
                                (occurrences == 1 ? FC(_F("Text found once on page {1}") % (page + 1)) :
                                                    FC(_F("Text found {1} times on page {2} ({3} of {1})") %
@@ -191,11 +198,17 @@ void SearchBar::showSearchBar(bool show) {
     if (show) {
         GtkWidget* searchTextField = win->get("searchTextField");
         gtk_widget_show_all(searchBar);
+        if (FloatingHud* hud = win->getFloatingHud()) {
+            hud->setSearchBarVisible(true, gtk_widget_get_allocated_height(searchBar));
+        }
         gtk_widget_grab_focus(searchTextField);
         this->indexInPage = 0;
     } else {
         searchActive = false;
         gtk_widget_hide(searchBar);
+        if (FloatingHud* hud = win->getFloatingHud()) {
+            hud->setSearchBarVisible(false, 0);
+        }
         const size_t pageCount = control->getDocument()->getPageCount();
         for (size_t i = pageCount - 1; i < pageCount; i--) {
             control->searchTextOnPage("", i, 0, nullptr, nullptr);

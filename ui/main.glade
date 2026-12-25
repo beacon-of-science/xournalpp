@@ -36,7 +36,7 @@
                 <property name="name">floatingDockHandle</property>
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>
-                <property name="tooltip-text" translatable="yes">Drag dock (auto-snaps to canvas edge)</property>
+                <property name="tooltip-text">拖动停靠栏（自动吸附画布边缘）</property>
                 <child>
                   <object class="GtkDrawingArea" id="floatingDockGrip">
                     <property name="name">floatingDockGrip</property>
@@ -59,7 +59,7 @@
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>
                 <property name="relief">none</property>
-                <property name="tooltip-text" translatable="yes">Collapse to mini puck</property>
+                <property name="tooltip-text">收起为悬浮球</property>
               </object>
               <packing>
                 <property name="expand">False</property>
@@ -73,7 +73,7 @@
                 <property name="visible">True</property>
                 <property name="can-focus">False</property>
                 <property name="relief">none</property>
-                <property name="tooltip-text" translatable="yes">Switch back to top floating pill</property>
+                <property name="tooltip-text">切换回顶部悬浮栏</property>
               </object>
               <packing>
                 <property name="expand">False</property>
@@ -96,7 +96,7 @@
             <property name="name">floatingDockPuck</property>
             <property name="visible">False</property>
             <property name="can-focus">False</property>
-            <property name="tooltip-text" translatable="yes">Click to expand dock, drag to reposition</property>
+            <property name="tooltip-text">点击展开工具箱，拖动调整位置</property>
             <child>
               <object class="GtkDrawingArea" id="floatingDockPuckArea">
                 <property name="name">floatingDockPuckArea</property>
@@ -139,6 +139,7 @@
             <property name="name">tbFloat1</property>
             <property name="visible">True</property>
             <property name="can-focus">False</property>
+            <property name="show-arrow">True</property>
             <style>
               <class name="tbCss"/>
             </style>
@@ -154,6 +155,7 @@
             <property name="name">tbFloat2</property>
             <property name="visible">True</property>
             <property name="can-focus">False</property>
+            <property name="show-arrow">True</property>
             <style>
               <class name="tbCss"/>
             </style>
@@ -169,6 +171,7 @@
             <property name="name">tbFloat3</property>
             <property name="visible">True</property>
             <property name="can-focus">False</property>
+            <property name="show-arrow">True</property>
             <style>
               <class name="tbCss"/>
             </style>
@@ -184,6 +187,7 @@
             <property name="name">tbFloat4</property>
             <property name="visible">True</property>
             <property name="can-focus">False</property>
+            <property name="show-arrow">True</property>
             <style>
               <class name="tbCss"/>
             </style>
@@ -755,7 +759,7 @@
                                 <property name="visible">True</property>
                                 <property name="can-focus">False</property>
                                 <property name="receives-default">True</property>
-                                <property name="tooltip-text" translatable="yes">Find previous occurrence of the search string</property>
+                                <property name="tooltip-text">查找上一个匹配项</property>
                                 <property name="always-show-image">True</property>
                                 <child>
                                   <object class="GtkImage" id="image3">
@@ -777,7 +781,7 @@
                                 <property name="visible">True</property>
                                 <property name="can-focus">False</property>
                                 <property name="receives-default">True</property>
-                                <property name="tooltip-text" translatable="yes">Find next occurrence of the search string</property>
+                                <property name="tooltip-text">查找下一个匹配项</property>
                                 <property name="always-show-image">True</property>
                                 <child>
                                   <object class="GtkImage" id="image4">
