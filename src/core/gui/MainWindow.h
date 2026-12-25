@@ -158,6 +158,14 @@ private:
 
     void initXournalWidget();
     void initModernHeaderControls(GtkOverlay* overlay);
+    void initNewWindowPopover(GtkWidget* relativeBtn);
+    void refreshNewWindowPopover();
+    void refreshUndoRedoGlyphs();
+    void refreshWinMaximizeGlyph();
+    void openPathInNewOrCurrentWindow(const fs::path& path);
+    void spawnNewXournalWindow(const fs::path& path) const;
+    void installWin32BorderlessSubclass();
+    void uninstallWin32BorderlessSubclass();
     void updateTopPillVisibility();
     void scheduleTopPillScaleTierForWidth(int vpWidth);
     void applyTopPillScaleTier(PillScaleTier tier);
@@ -195,6 +203,13 @@ private:
     static void dragDataRecived(GtkWidget* widget, GdkDragContext* dragContext, gint x, gint y, GtkSelectionData* data,
                                 guint info, guint time, MainWindow* win);
 
+    static gboolean onCaptionButtonPress(GtkWidget* widget, GdkEventButton* event, gpointer userData);
+    static gboolean onCaptionMotion(GtkWidget* widget, GdkEventMotion* event, gpointer userData);
+    static gboolean onCaptionButtonRelease(GtkWidget* widget, GdkEventButton* event, gpointer userData);
+    static gboolean onDocTabDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onPlusBtnDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onWinCtrlDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static gboolean onHeaderLeftGlyphDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
     static gboolean onSidebarAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
     static gboolean onThemeRevealDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
     static gboolean onThemeRevealTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
@@ -230,8 +245,34 @@ private:
     std::vector<std::unique_ptr<ModernToolbarAnimator>> toolbarAnimators;
 
     GtkWidget* headerBarRevealer = nullptr;
+    GtkWidget* appMenubarRevealer = nullptr;
     GtkWidget* headerBarOverlay = nullptr;
+    GtkWidget* headerLeftCluster = nullptr;
+    GtkWidget* docTabStripBox = nullptr;
+    GtkWidget* docTabCard = nullptr;
+    GtkWidget* docTabIconArea = nullptr;
+    GtkWidget* captionDragBox = nullptr;
+    GtkWidget* btnNewWindowPlus = nullptr;
+    GtkWidget* newWindowPopover = nullptr;
+    GtkWidget* newWindowRecentBox = nullptr;
+    GtkWidget* brandIconArea = nullptr;
+    GtkWidget* sidebarToggleIconArea = nullptr;
+    GtkWidget* saveStatusIconArea = nullptr;
+    GtkWidget* undoIconArea = nullptr;
+    GtkWidget* redoIconArea = nullptr;
+    GtkWidget* searchIconArea = nullptr;
+    GtkWidget* winMinBtn = nullptr;
+    GtkWidget* winMaxBtn = nullptr;
+    GtkWidget* winCloseBtn = nullptr;
+    GtkWidget* winMaxIconArea = nullptr;
     GtkWidget* lbHeaderDocTitle = nullptr;
+    bool docModified = false;
+    bool canUndoCached = false;
+    bool canRedoCached = false;
+    bool captionDragPending = false;
+    double captionDragStartX = 0.0;
+    double captionDragStartY = 0.0;
+    std::string currentDocTooltip;
     GtkWidget* lbSidebarPageCount = nullptr;
     GtkWidget* topPillShelf = nullptr;
     GtkWidget* topPillRevealer = nullptr;

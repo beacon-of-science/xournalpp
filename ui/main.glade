@@ -246,15 +246,18 @@
                     <property name="visible">True</property>
                     <property name="can-focus">False</property>
                     <property name="orientation">horizontal</property>
-                    <property name="spacing">8</property>
+                    <property name="spacing">0</property>
                     <child>
-                      <object class="GtkToolbar" id="tbTop1">
-                        <property name="name">tbTop1</property>
+                      <object class="GtkBox" id="headerLeftCluster">
+                        <property name="name">headerLeftCluster</property>
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
-                        <property name="toolbar-style">icons</property>
-                        <property name="show-arrow">True</property>
-                        <property name="hexpand">False</property>
+                        <property name="orientation">horizontal</property>
+                        <property name="spacing">4</property>
+                        <property name="valign">center</property>
+                        <style>
+                          <class name="header-left-cluster"/>
+                        </style>
                       </object>
                       <packing>
                         <property name="expand">False</property>
@@ -263,54 +266,35 @@
                       </packing>
                     </child>
                     <child>
-                      <object class="GtkBox" id="headerTitleBox">
-                        <property name="name">headerTitleBox</property>
+                      <object class="GtkBox" id="docTabStripBox">
+                        <property name="name">docTabStripBox</property>
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
                         <property name="orientation">horizontal</property>
-                        <property name="halign">center</property>
-                        <property name="valign">center</property>
+                        <property name="spacing">2</property>
+                        <property name="valign">fill</property>
+                        <style>
+                          <class name="doc-tab-strip"/>
+                        </style>
+                      </object>
+                      <packing>
+                        <property name="expand">False</property>
+                        <property name="fill">False</property>
+                        <property name="position">1</property>
+                      </packing>
+                    </child>
+                    <child>
+                      <object class="GtkEventBox" id="captionDragBox">
+                        <property name="name">captionDragBox</property>
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
                         <property name="hexpand">True</property>
-                        <property name="spacing">0</property>
-                        <child>
-                          <object class="GtkLabel" id="lbHeaderDocTitle">
-                            <property name="name">lbHeaderDocTitle</property>
-                            <property name="visible">True</property>
-                            <property name="can-focus">False</property>
-                            <property name="label">未命名笔记.pdf</property>
-                            <property name="ellipsize">middle</property>
-                            <property name="max-width-chars">36</property>
-                            <style>
-                              <class name="header-doc-title"/>
-                            </style>
-                          </object>
-                          <packing>
-                            <property name="expand">False</property>
-                            <property name="fill">False</property>
-                            <property name="position">0</property>
-                          </packing>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="lbHeaderAppSuffix">
-                            <property name="name">lbHeaderAppSuffix</property>
-                            <property name="visible">True</property>
-                            <property name="can-focus">False</property>
-                            <property name="label">  ·  Xournal++</property>
-                            <style>
-                              <class name="header-app-suffix"/>
-                            </style>
-                          </object>
-                          <packing>
-                            <property name="expand">False</property>
-                            <property name="fill">False</property>
-                            <property name="position">1</property>
-                          </packing>
-                        </child>
+                        <property name="visible-window">False</property>
                       </object>
                       <packing>
                         <property name="expand">True</property>
                         <property name="fill">True</property>
-                        <property name="position">1</property>
+                        <property name="position">2</property>
                       </packing>
                     </child>
                     <child>
@@ -319,8 +303,8 @@
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
                         <property name="orientation">horizontal</property>
-                        <property name="spacing">4</property>
-                        <property name="valign">center</property>
+                        <property name="spacing">2</property>
+                        <property name="valign">fill</property>
                         <style>
                           <class name="header-right-controls"/>
                         </style>
@@ -328,7 +312,7 @@
                       <packing>
                         <property name="expand">False</property>
                         <property name="fill">False</property>
-                        <property name="position">2</property>
+                        <property name="position">3</property>
                       </packing>
                     </child>
                     <style>
@@ -341,6 +325,21 @@
                 <property name="expand">False</property>
                 <property name="fill">True</property>
                 <property name="position">1</property>
+              </packing>
+            </child>
+            <child>
+              <object class="GtkToolbar" id="tbTop1">
+                <property name="name">tbTop1</property>
+                <property name="visible">False</property>
+                <property name="can-focus">False</property>
+                <property name="toolbar-style">icons</property>
+                <property name="show-arrow">True</property>
+                <property name="hexpand">True</property>
+              </object>
+              <packing>
+                <property name="expand">False</property>
+                <property name="fill">True</property>
+                <property name="position">2</property>
               </packing>
             </child>
             <child>

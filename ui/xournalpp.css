@@ -60,127 +60,182 @@ menubar, toolbar {
 }
 
 /* =========================================================
- * Unified Modern Header Bar
+ * Zero-Offset Frameless CSD Window & Zero Fake Shadows
+ * ========================================================= */
+
+window.csd decoration,
+window.csd decoration:backdrop,
+window.solid-csd decoration,
+#csdZeroTitlebar,
+.csd-zero-titlebar {
+    margin: 0;
+    padding: 0;
+    min-height: 0;
+    min-width: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+}
+
+/* =========================================================
+ * Unified Frameless 48px Titlebar (Drawboard PDF inspired)
  * ========================================================= */
 
 .modern-header-bar {
-    background-color: @studio_surface_light;
-    border-bottom: 1px solid @studio_divider_light;
-    padding: 6px 18px;
-    min-height: 60px;
+    background-color: #DCE2EC;
+    border-bottom: none;
+    padding: 0;
+    min-height: 64px;
     box-shadow: none;
 }
 
 window.darkMode .modern-header-bar {
-    background-color: @studio_surface_dark;
-    border-bottom: 1px solid @studio_divider_dark;
+    background-color: #2B313D;
+    border-bottom: none;
     box-shadow: none;
 }
 
-.modern-header-bar toolbar {
+.header-left-cluster {
+    padding-left: 14px;
+    padding-right: 12px;
     background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    padding: 0;
 }
 
-.modern-header-bar toolbar button {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 6px;
-    margin: 2px 3px;
-    border-radius: 11px;
+.doc-tab-strip {
+    padding: 0 6px 0 8px;
+    background-color: transparent;
 }
 
-.modern-header-bar toolbar menubutton.combo-arrow-btn,
-.modern-header-bar toolbar menubutton.combo-arrow-btn button {
-    min-width: 18px;
-    min-height: 44px;
-    padding: 2px 1px;
-    margin: 2px 0;
+.doc-tab-card {
+    min-height: 64px;
+    padding: 0 28px 0 24px;
+    background-color: transparent;
 }
 
 .header-doc-title {
-    font-size: 19px;
-    font-weight: 700;
-    color: @studio_text_light;
-}
-
-.header-app-suffix {
-    font-size: 17px;
-    font-weight: 500;
-    color: #8190A5;
+    font-size: 18px;
+    font-weight: 600;
+    color: #24344A;
 }
 
 window.darkMode .header-doc-title {
-    color: @studio_text_dark;
+    color: #E6ECF4;
 }
 
-window.darkMode .header-app-suffix {
-    color: #7D899B;
+button.header-brand-btn {
+    min-width: 46px;
+    min-height: 46px;
+    padding: 0;
+    margin: 0 2px;
+    border-radius: 999px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+button.header-brand-btn:hover {
+    opacity: 0.90;
+}
+
+button.header-plus-btn {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
 }
 
 .header-right-controls {
     padding: 0;
-    margin-left: 10px;
+    margin: 0;
     background-color: transparent;
 }
 
 button.modern-header-btn {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: 46px;
+    min-height: 46px;
     padding: 6px;
-    border-radius: 11px;
-    border: 1px solid transparent;
+    margin: 0 2px;
+    border-radius: 10px;
+    border: none;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
     color: @studio_text_light;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 120ms ease;
 }
 
 button.modern-header-btn:hover {
-    background-color: @studio_accent_soft;
-    border-color: transparent;
+    background-color: rgba(36, 52, 74, 0.08);
 }
 
 window.darkMode button.modern-header-btn:hover {
-    background-color: rgba(122, 167, 255, 0.16);
-    border-color: transparent;
+    background-color: rgba(255, 255, 255, 0.09);
 }
 
-button.modern-focus-btn {
-    min-height: 42px;
+separator.header-win-sep {
+    background-color: rgba(36, 52, 74, 0.16);
+    min-width: 1px;
+    min-height: 22px;
+}
+
+window.darkMode separator.header-win-sep {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+button.header-win-ctrl-btn {
+    min-width: 64px;
+    min-height: 64px;
+    padding: 0;
+    margin: 0;
+    border-radius: 0;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+popover.new-win-popover {
+    padding: 8px;
+    min-width: 310px;
+}
+
+button.new-win-item {
+    min-height: 44px;
     padding: 6px 16px;
-    margin-left: 4px;
-    border-radius: 11px;
-    border: 1px solid @studio_divider_light;
-    background-color: #F8FAFC;
+    border-radius: 10px;
+    border: none;
+    background-color: transparent;
     background-image: none;
     box-shadow: none;
     font-size: 17.5px;
+    font-weight: 500;
+    color: #24344A;
+    transition: background-color 120ms ease;
+}
+
+button.new-win-item:hover {
+    background-color: rgba(36, 52, 74, 0.06);
+}
+
+window.darkMode button.new-win-item {
+    color: #E2E8F0;
+}
+
+window.darkMode button.new-win-item:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.new-win-section-title {
+    font-size: 14.5px;
     font-weight: 600;
-    color: @studio_text_light;
-    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-button.modern-focus-btn:hover {
-    background-color: @studio_accent_soft;
-    border-color: @studio_accent;
-    color: @studio_accent;
-}
-
-window.darkMode button.modern-focus-btn {
-    background-color: #262B36;
-    border-color: @studio_divider_dark;
-    color: @studio_text_dark;
-}
-
-window.darkMode button.modern-focus-btn:hover {
-    background-color: rgba(122, 167, 255, 0.16);
-    border-color: @studio_accent_dark;
-    color: @studio_accent_dark;
+    color: #7B8A9E;
 }
 
 /* =========================================================
@@ -704,8 +759,8 @@ window.darkMode #sidebar {
     background-image: none;
     border: none;
     border-bottom: 1px solid @studio_divider_light;
-    min-height: 56px;
-    padding: 9px 14px;
+    min-height: 58px;
+    padding: 10px 14px;
 }
 
 window.darkMode #sidebar .inline-toolbar,
@@ -716,7 +771,7 @@ window.darkMode .sidebar-header-bar {
 /* Sidebar Segmented Pill Switcher ([ 目录 | 页面 ]) — GoodNotes / Notability calm tone */
 .sidebar-segmented-control {
     background-color: #EAEFF5;
-    border-radius: 8px;
+    border-radius: 9px;
     padding: 2px;
 }
 
@@ -725,15 +780,15 @@ window.darkMode .sidebar-segmented-control {
 }
 
 #sidebar .sidebar-segmented-control button.sidebar-seg-btn {
-    min-width: 56px;
-    min-height: 32px;
-    padding: 3px 12px;
-    border-radius: 6px;
+    min-width: 68px;
+    min-height: 38px;
+    padding: 4px 14px;
+    border-radius: 7px;
     border: none;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    font-size: 15.5px;
+    font-size: 17px;
     font-weight: 600;
     color: #64748B;
     transition: color 130ms ease;
@@ -769,14 +824,14 @@ window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn:check
 }
 
 entry.modern-toc-search {
-    min-height: 35px;
-    padding: 3px 10px;
-    border-radius: 8px;
+    min-height: 42px;
+    padding: 4px 12px;
+    border-radius: 9px;
     border: 1px solid transparent;
     background-color: #EDF0F5;
     background-image: none;
     box-shadow: none;
-    font-size: 15px;
+    font-size: 17px;
     color: @studio_text_light;
     transition: background-color 140ms ease, border-color 140ms ease;
 }
@@ -800,8 +855,8 @@ window.darkMode entry.modern-toc-search:focus {
 }
 
 #sidebar button.modern-toc-action-btn {
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 40px;
+    min-height: 40px;
     padding: 5px;
     border-radius: 8px;
     border: none;
@@ -829,9 +884,9 @@ window.darkMode #sidebar button.modern-toc-action-btn:hover {
 }
 
 .modern-toc-row {
-    min-height: 36px;
-    padding: 4px 10px 4px 6px;
-    border-radius: 7px;
+    min-height: 42px;
+    padding: 6px 12px 6px 8px;
+    border-radius: 8px;
     background-color: transparent;
     transition: background-color 120ms ease;
 }
@@ -853,10 +908,10 @@ window.darkMode .modern-toc-row.active {
 }
 
 #sidebar button.modern-toc-expander {
-    min-width: 20px;
-    min-height: 20px;
+    min-width: 24px;
+    min-height: 24px;
     padding: 2px;
-    border-radius: 5px;
+    border-radius: 6px;
     background-color: transparent;
     background-image: none;
     border: none;
@@ -872,13 +927,13 @@ window.darkMode #sidebar button.modern-toc-expander:hover {
 }
 
 .toc-title-root {
-    font-size: 16px;
+    font-size: 17.5px;
     font-weight: 600;
     color: #263447;
 }
 
 .toc-title-child {
-    font-size: 15px;
+    font-size: 16.5px;
     font-weight: 400;
     color: #4D5E73;
 }
@@ -905,10 +960,10 @@ window.darkMode .modern-toc-row.active .toc-title-child {
 
 /* Pure right-aligned tabular page number (no pill box clutter) */
 .modern-toc-badge {
-    font-size: 14px;
+    font-size: 15.5px;
     font-weight: 500;
     font-style: normal;
-    min-width: 22px;
+    min-width: 26px;
     padding: 0 2px;
     border-radius: 0;
     background-color: transparent;
@@ -933,7 +988,7 @@ window.darkMode .modern-toc-row.active .modern-toc-badge {
 }
 
 .modern-toc-empty {
-    font-size: 15.5px;
+    font-size: 16.5px;
     color: @studio_muted_light;
 }
 
@@ -947,7 +1002,7 @@ window.darkMode .modern-toc-empty {
     border: 1px solid @studio_divider_light;
     border-radius: 999px;
     box-shadow: 0 8px 22px rgba(24, 38, 63, 0.12);
-    padding: 8px 18px;
+    padding: 10px 22px;
 }
 
 window.darkMode .quick-tool-toast {
@@ -957,7 +1012,7 @@ window.darkMode .quick-tool-toast {
 }
 
 .quick-tool-toast-label {
-    font-size: 16px;
+    font-size: 17.5px;
     font-weight: 600;
     color: @studio_text_light;
 }
@@ -1226,13 +1281,13 @@ image.flying-icon.TR {
 }
 
 .modal-sheet-title {
-    font-size: 18px;
+    font-size: 21px;
     font-weight: 700;
     color: #1E293B;
 }
 
 .modal-sheet-body {
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 400;
     color: #64748B;
 }
@@ -1246,12 +1301,12 @@ window.darkMode .modal-sheet-body {
 }
 
 button.modal-sheet-btn {
-    min-height: 38px;
-    border-radius: 9px;
+    min-height: 46px;
+    border-radius: 11px;
     border: none;
     background-image: none;
     box-shadow: none;
-    font-size: 15.5px;
+    font-size: 17.5px;
     font-weight: 600;
     outline: none;
     transition: background-color 120ms ease;
@@ -1260,8 +1315,8 @@ button.modal-sheet-btn {
 button.modal-sheet-btn.sheet-btn-destructive {
     background-color: transparent;
     color: #C63B33;
-    padding: 0 12px;
-    min-width: 64px;
+    padding: 0 16px;
+    min-width: 84px;
 }
 
 button.modal-sheet-btn.sheet-btn-destructive:hover {
@@ -1279,8 +1334,8 @@ window.darkMode button.modal-sheet-btn.sheet-btn-destructive:hover {
 button.modal-sheet-btn.sheet-btn-secondary {
     background-color: #EFF2F6;
     color: #334155;
-    padding: 0 16px;
-    min-width: 84px;
+    padding: 0 22px;
+    min-width: 104px;
 }
 
 button.modal-sheet-btn.sheet-btn-secondary:hover {
@@ -1299,8 +1354,8 @@ window.darkMode button.modal-sheet-btn.sheet-btn-secondary:hover {
 button.modal-sheet-btn.sheet-btn-primary {
     background-color: #295FCF;
     color: #FFFFFF;
-    padding: 0 20px;
-    min-width: 92px;
+    padding: 0 26px;
+    min-width: 114px;
 }
 
 button.modal-sheet-btn.sheet-btn-primary:hover {
@@ -1338,7 +1393,7 @@ dialog.modern-msg-dialog .dialog-vbox {
 }
 
 messagedialog.modern-msg-dialog box.vertical > label:first-child {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 700;
     color: #1E293B;
     margin-bottom: 6px;
@@ -1349,7 +1404,7 @@ messagedialog.modern-msg-dialog.darkMode box.vertical > label:first-child {
 }
 
 messagedialog.modern-msg-dialog box.vertical > label + label {
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 400;
     color: #64748B;
     margin-top: 4px;
@@ -1367,12 +1422,12 @@ messagedialog.modern-msg-dialog .dialog-action-area {
 
 dialog.modern-msg-dialog .dialog-action-area button,
 messagedialog.modern-msg-dialog .dialog-action-area button {
-    min-width: 88px;
-    min-height: 38px;
-    padding: 6px 16px;
-    margin: 0 5px;
-    border-radius: 9px;
-    font-size: 15.5px;
+    min-width: 104px;
+    min-height: 44px;
+    padding: 8px 20px;
+    margin: 0 6px;
+    border-radius: 11px;
+    font-size: 17.5px;
     font-weight: 600;
     outline: none;
     border: none;

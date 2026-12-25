@@ -17,10 +17,10 @@
 
 namespace {
 constexpr double ARROW_ANIM_STIFFNESS = 24.0;
-constexpr int DEPTH_INDENT_PX = 14;
+constexpr int DEPTH_INDENT_PX = 16;
 constexpr int ROW_MARGIN_X = 8;
-constexpr int ROW_PAD_LEFT = 6;
-constexpr int ARROW_BOX_SIZE = 16;
+constexpr int ROW_PAD_LEFT = 8;
+constexpr int ARROW_BOX_SIZE = 22;
 
 void applyTabularNums(GtkLabel* label) {
     if (!label) {
@@ -104,7 +104,7 @@ SidebarIndexPage::SidebarIndexPage(Control* control):
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnExpandToggle), "modern-toc-action-btn");
 
     this->expandToggleIcon = gtk_drawing_area_new();
-    gtk_widget_set_size_request(this->expandToggleIcon, 22, 22);
+    gtk_widget_set_size_request(this->expandToggleIcon, 26, 26);
     g_signal_connect(this->expandToggleIcon, "draw", G_CALLBACK(onExpandAllIconDraw), this);
     gtk_container_add(GTK_CONTAINER(this->btnExpandToggle), this->expandToggleIcon);
     g_signal_connect(this->btnExpandToggle, "clicked", G_CALLBACK(onExpandToggleClicked), this);
@@ -734,12 +734,12 @@ gboolean SidebarIndexPage::onExpanderArrowDraw(GtkWidget* widget, cairo_t* cr, g
         cairo_set_source_rgba(cr, 0.45, 0.51, 0.59, 0.82);
     }
 
-    cairo_set_line_width(cr, 1.6);
+    cairo_set_line_width(cr, 1.95);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_move_to(cr, -1.9, -3.5);
-    cairo_line_to(cr, 1.9, 0.0);
-    cairo_line_to(cr, -1.9, 3.5);
+    cairo_move_to(cr, -2.6, -4.6);
+    cairo_line_to(cr, 2.6, 0.0);
+    cairo_line_to(cr, -2.6, 4.6);
     cairo_stroke(cr);
     cairo_restore(cr);
     return FALSE;
@@ -779,30 +779,30 @@ gboolean SidebarIndexPage::onExpandAllIconDraw(GtkWidget* widget, cairo_t* cr, g
     } else {
         cairo_set_source_rgba(cr, 0.38, 0.45, 0.54, 0.88);
     }
-    cairo_set_line_width(cr, 1.6);
+    cairo_set_line_width(cr, 1.95);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
     if (self && self->allExpanded) {
-        // Collapse-all: horizontal divider rule with clearly separated inward arrows (never looks like 'x')
-        cairo_move_to(cr, cx - 6.0, cy);
-        cairo_line_to(cr, cx + 6.0, cy);
-        cairo_move_to(cr, cx - 3.6, cy - 6.6);
-        cairo_line_to(cr, cx, cy - 3.2);
-        cairo_line_to(cr, cx + 3.6, cy - 6.6);
-        cairo_move_to(cr, cx - 3.6, cy + 6.6);
-        cairo_line_to(cr, cx, cy + 3.2);
-        cairo_line_to(cr, cx + 3.6, cy + 6.6);
+        // Collapse-all: horizontal divider rule with clearly separated inward arrows (144 DPI scaled)
+        cairo_move_to(cr, cx - 7.8, cy);
+        cairo_line_to(cr, cx + 7.8, cy);
+        cairo_move_to(cr, cx - 4.6, cy - 8.4);
+        cairo_line_to(cr, cx, cy - 4.0);
+        cairo_line_to(cr, cx + 4.6, cy - 8.4);
+        cairo_move_to(cr, cx - 4.6, cy + 8.4);
+        cairo_line_to(cr, cx, cy + 4.0);
+        cairo_line_to(cr, cx + 4.6, cy + 8.4);
     } else {
-        // Expand-all: horizontal divider rule with clearly separated outward arrows
-        cairo_move_to(cr, cx - 6.0, cy);
-        cairo_line_to(cr, cx + 6.0, cy);
-        cairo_move_to(cr, cx - 3.6, cy - 3.2);
-        cairo_line_to(cr, cx, cy - 6.6);
-        cairo_line_to(cr, cx + 3.6, cy - 3.2);
-        cairo_move_to(cr, cx - 3.6, cy + 3.2);
-        cairo_line_to(cr, cx, cy + 6.6);
-        cairo_line_to(cr, cx + 3.6, cy + 3.2);
+        // Expand-all: horizontal divider rule with clearly separated outward arrows (144 DPI scaled)
+        cairo_move_to(cr, cx - 7.8, cy);
+        cairo_line_to(cr, cx + 7.8, cy);
+        cairo_move_to(cr, cx - 4.6, cy - 4.0);
+        cairo_line_to(cr, cx, cy - 8.4);
+        cairo_line_to(cr, cx + 4.6, cy - 4.0);
+        cairo_move_to(cr, cx - 4.6, cy + 4.0);
+        cairo_line_to(cr, cx, cy + 8.4);
+        cairo_line_to(cr, cx + 4.6, cy + 4.0);
     }
     cairo_stroke(cr);
     return FALSE;

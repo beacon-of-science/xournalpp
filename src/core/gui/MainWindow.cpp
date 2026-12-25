@@ -13,6 +13,7 @@
 #include "control/AudioController.h"                    // for AudioController
 #include "control/Control.h"                            // for Control
 #include "control/DeviceListHelper.h"                   // for getSourceMapping
+#include "control/RecentManager.h"                      // for RecentManager
 #include "control/ScrollHandler.h"                      // for ScrollHandler
 #include "control/actions/ActionDatabase.h"             // for ActionDatabase
 #include "control/jobs/XournalScheduler.h"              // for XournalScheduler
@@ -28,6 +29,7 @@
 #include "gui/PdfFloatingToolbox.h"                     // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                              // for SearchBar
 #include "gui/StatusBar.h"                              // for StatusBar
+#include "gui/dialog/XojOpenDlg.h"                      // for XojOpenDlg
 #include "gui/inputdevices/InputEvents.h"               // for INPUT_DEVICE_TOUC...
 #include "gui/menus/menubar/Menubar.h"                  // for Menubar
 #include "gui/menus/menubar/ToolbarSelectionSubmenu.h"  // for ToolbarSelectionSubmenu
@@ -38,6 +40,8 @@
 #include "gui/toolbarMenubar/model/ToolbarModel.h"      // for ToolbarModel
 #include "gui/widgets/SpinPageAdapter.h"                // for SpinPageAdapter
 #include "gui/widgets/XournalWidget.h"                  // for gtk_xournal_get_l...
+#include "model/Document.h"                             // for Document
+#include "undo/UndoRedoHandler.h"                       // for UndoRedoHandler
 #include "util/GListView.h"                             // for GListView, GListV...
 #include "util/GtkUtil.h"                               // for getWidgetDPI
 #include "util/PathUtil.h"                              // for getConfigFile
@@ -71,6 +75,8 @@
 #endif
 #include <gdk/gdkwin32.h>
 #include <imm.h>
+#include <unordered_map>
+#include <windowsx.h>
 #ifdef DELETE
 #undef DELETE
 #endif
@@ -84,6 +90,82 @@ using std::string;
 
 namespace {
 #ifdef _WIN32
+struct Win32SubclassEntry {
+    WNDPROC origProc = nullptr;
+    MainWindow* win = nullptr;
+};
+
+static std::unordered_map<HWND, Win32SubclassEntry> g_win32Subclasses;
+
+void applyWin11RoundedCorners(HWND hwnd) {
+    if (!hwnd) {
+        return;
+    }
+    HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwmapi) {
+        dwmapi = LoadLibraryW(L"dwmapi.dll");
+    }
+    if (!dwmapi) {
+        return;
+    }
+    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    auto setAttr = reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwmapi, "DwmSetWindowAttribute"));
+    if (!setAttr) {
+        return;
+    }
+    // 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = DWMWCP_ROUND
+    DWORD roundPref = 2;
+    setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
+}
+
+LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto it = g_win32Subclasses.find(hwnd);
+    if (it == g_win32Subclasses.end()) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    WNDPROC orig = it->second.origProc;
+    LRESULT res = CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+
+    // Enable native 8-direction resize grips when unmaximized without touching WM_NCCALCSIZE
+    if (msg == WM_NCHITTEST && res == HTCLIENT && !IsZoomed(hwnd)) {
+        RECT rc{};
+        GetWindowRect(hwnd, &rc);
+        const int x = GET_X_LPARAM(lParam);
+        const int y = GET_Y_LPARAM(lParam);
+        const int border = 6;
+        const bool left = (x >= rc.left && x < rc.left + border);
+        const bool right = (x <= rc.right && x > rc.right - border);
+        const bool top = (y >= rc.top && y < rc.top + border);
+        const bool bottom = (y <= rc.bottom && y > rc.bottom - border);
+
+        if (top && left) {
+            return HTTOPLEFT;
+        }
+        if (top && right) {
+            return HTTOPRIGHT;
+        }
+        if (bottom && left) {
+            return HTBOTTOMLEFT;
+        }
+        if (bottom && right) {
+            return HTBOTTOMRIGHT;
+        }
+        if (left) {
+            return HTLEFT;
+        }
+        if (right) {
+            return HTRIGHT;
+        }
+        if (top) {
+            return HTTOP;
+        }
+        if (bottom) {
+            return HTBOTTOM;
+        }
+    }
+    return res;
+}
+
 void syncWin32ImmersiveDarkTitleBar(GtkWidget* toplevel, bool dark) {
     if (!toplevel || !gtk_widget_get_realized(toplevel)) {
         return;
@@ -113,13 +195,19 @@ void syncWin32ImmersiveDarkTitleBar(GtkWidget* toplevel, bool dark) {
     if (FAILED(setAttr(hwnd, 20, &useDark, sizeof(useDark)))) {
         setAttr(hwnd, 19, &useDark, sizeof(useDark));
     }
+    DWORD roundPref = 2;
+    setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 }
 #else
 inline void syncWin32ImmersiveDarkTitleBar(GtkWidget*, bool) {}
 #endif
 
-enum class HeaderGlyph { ModeSwitch, ThemeToggle, MenuToggle, FocusMode };
+enum class HeaderGlyph { ModeSwitch, ThemeToggle, MenuToggle, FocusMode, Search };
+
+enum class LeftGlyph { BrandLogo, SidebarToggle, SaveStatus, Undo, Redo, DocTabIcon };
+
+enum class WinCtrlGlyph { Minimize, Maximize, Close };
 
 struct HeaderGlyphData {
     MainWindow* win;
@@ -128,7 +216,7 @@ struct HeaderGlyphData {
 
 GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, 24, 24);
+    gtk_widget_set_size_request(area, 32, 32);
     auto* data = new HeaderGlyphData{win, glyph};
     g_signal_connect_data(
             area, "draw",
@@ -146,20 +234,20 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
                     // Prototype primary icon color: #24344A
                     cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.92);
                 }
-                cairo_set_line_width(cr, 1.95);
+                cairo_set_line_width(cr, 2.15);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
                 switch (d->glyph) {
                     case HeaderGlyph::ModeSwitch: {
-                        // Clean layout frame (15x12) showing active mode (top pill vs left floating dock)
-                        cairo_rectangle(cr, cx - 7.5, cy - 6.0, 15.0, 12.0);
+                        // Clean layout frame (20.5x16.5) showing active mode (top pill vs left floating dock)
+                        cairo_rectangle(cr, cx - 10.2, cy - 8.2, 20.4, 16.4);
                         cairo_stroke(cr);
                         if (d->win && d->win->isStudioDockMode()) {
-                            cairo_rectangle(cr, cx - 5.4, cy - 3.8, 3.3, 7.6);
+                            cairo_rectangle(cr, cx - 7.3, cy - 5.2, 4.4, 10.4);
                             cairo_fill(cr);
                         } else {
-                            cairo_rectangle(cr, cx - 5.2, cy - 4.0, 10.4, 2.7);
+                            cairo_rectangle(cr, cx - 7.0, cy - 5.4, 14.0, 3.6);
                             cairo_fill(cr);
                         }
                         break;
@@ -173,12 +261,12 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
 
                         if (p >= 0.45) {
                             const double sp = std::clamp((p - 0.45) / 0.55, 0.0, 1.0);
-                            const double discR = 2.6 + 1.15 * sp;
+                            const double discR = 3.6 + 1.5 * sp;
                             cairo_arc(cr, 0.0, 0.0, discR, 0.0, 2.0 * M_PI);
                             cairo_stroke(cr);
 
-                            const double innerR = 5.4 + 0.6 * sp;
-                            const double outerR = innerR + 2.35 * sp;
+                            const double innerR = 7.4 + 0.8 * sp;
+                            const double outerR = innerR + 3.0 * sp;
                             for (int i = 0; i < 8; i++) {
                                 const double a = i * (M_PI * 0.25);
                                 cairo_move_to(cr, std::cos(a) * innerR, std::sin(a) * innerR);
@@ -187,9 +275,9 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
                             cairo_stroke(cr);
                         } else {
                             const double mp = std::clamp(1.0 - p / 0.45, 0.0, 1.0);
-                            const double arcShift = 0.2 + 0.3 * mp;
-                            cairo_arc(cr, arcShift, 0.0, 5.2 + 1.0 * mp, 0.45 * M_PI, 1.65 * M_PI);
-                            cairo_arc_negative(cr, arcShift + 2.9 * mp, -1.8 * mp, 4.4 + 0.9 * mp, 1.45 * M_PI, 0.65 * M_PI);
+                            const double arcShift = 0.2 + 0.4 * mp;
+                            cairo_arc(cr, arcShift, 0.0, 7.2 + 1.3 * mp, 0.45 * M_PI, 1.65 * M_PI);
+                            cairo_arc_negative(cr, arcShift + 4.0 * mp, -2.5 * mp, 6.0 + 1.2 * mp, 1.45 * M_PI, 0.65 * M_PI);
                             cairo_close_path(cr);
                             cairo_fill(cr);
                         }
@@ -197,31 +285,36 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
                         break;
                     }
                     case HeaderGlyph::MenuToggle: {
-                        cairo_move_to(cr, cx - 7.0, cy - 5.0);
-                        cairo_line_to(cr, cx + 7.0, cy - 5.0);
-                        cairo_move_to(cr, cx - 7.0, cy);
-                        cairo_line_to(cr, cx + 7.0, cy);
-                        cairo_move_to(cr, cx - 7.0, cy + 5.0);
-                        cairo_line_to(cr, cx + 7.0, cy + 5.0);
+                        cairo_move_to(cr, cx - 9.0, cy - 6.5);
+                        cairo_line_to(cr, cx + 9.0, cy - 6.5);
+                        cairo_move_to(cr, cx - 9.0, cy);
+                        cairo_line_to(cr, cx + 9.0, cy);
+                        cairo_move_to(cr, cx - 9.0, cy + 6.5);
+                        cairo_line_to(cr, cx + 9.0, cy + 6.5);
                         cairo_stroke(cr);
                         break;
                     }
                     case HeaderGlyph::FocusMode: {
-                        // Four crisp corner brackets (outer radius 7.2)
-                        const double o = 7.2;
-                        const double l = 3.5;
-                        cairo_move_to(cr, cx - o, cy - o + l);
-                        cairo_line_to(cr, cx - o, cy - o);
-                        cairo_line_to(cr, cx - o + l, cy - o);
-                        cairo_move_to(cr, cx + o - l, cy - o);
-                        cairo_line_to(cr, cx + o, cy - o);
-                        cairo_line_to(cr, cx + o, cy - o + l);
-                        cairo_move_to(cr, cx + o, cy + o - l);
-                        cairo_line_to(cr, cx + o, cy + o);
-                        cairo_line_to(cr, cx + o - l, cy + o);
-                        cairo_move_to(cr, cx - o + l, cy + o);
-                        cairo_line_to(cr, cx - o, cy + o);
-                        cairo_line_to(cr, cx - o, cy + o - l);
+                        // Diagonal opposing expand arrows matching Drawboard PDF reference (144 DPI scaled)
+                        cairo_move_to(cr, cx - 8.0, cy + 8.0);
+                        cairo_line_to(cr, cx - 2.4, cy + 2.4);
+                        cairo_move_to(cr, cx - 8.0, cy + 3.0);
+                        cairo_line_to(cr, cx - 8.0, cy + 8.0);
+                        cairo_line_to(cr, cx - 3.0, cy + 8.0);
+
+                        cairo_move_to(cr, cx + 8.0, cy - 8.0);
+                        cairo_line_to(cr, cx + 2.4, cy - 2.4);
+                        cairo_move_to(cr, cx + 3.0, cy - 8.0);
+                        cairo_line_to(cr, cx + 8.0, cy - 8.0);
+                        cairo_line_to(cr, cx + 8.0, cy - 3.0);
+                        cairo_stroke(cr);
+                        break;
+                    }
+                    case HeaderGlyph::Search: {
+                        cairo_arc(cr, cx - 1.6, cy - 1.6, 7.0, 0.0, 2.0 * M_PI);
+                        cairo_stroke(cr);
+                        cairo_move_to(cr, cx + 3.6, cy + 3.6);
+                        cairo_line_to(cr, cx + 8.8, cy + 8.8);
                         cairo_stroke(cr);
                         break;
                     }
@@ -265,6 +358,14 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         }
     }
 
+    // Activate zero-height CSD titlebar so gdk-win32 removes the legacy native caption with 0px pointer offset
+    GtkWidget* csdZero = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_name(csdZero, "csdZeroTitlebar");
+    gtk_style_context_add_class(gtk_widget_get_style_context(csdZero), "csd-zero-titlebar");
+    gtk_widget_set_size_request(csdZero, 0, 0);
+    gtk_widget_show(csdZero);
+    gtk_window_set_titlebar(GTK_WINDOW(this->window), csdZero);
+
     panedContainerWidget.reset(get("panelMainContents"), xoj::util::ref);
     boxContainerWidget.reset(get("mainContentContainer"), xoj::util::ref);
     mainContentWidget.reset(get("boxContents"), xoj::util::ref);
@@ -284,7 +385,9 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
 
     this->headerBarRevealer = get("headerBarRevealer");
     this->headerBarOverlay = get("modernHeaderBar");
-    this->lbHeaderDocTitle = get("lbHeaderDocTitle");
+    this->headerLeftCluster = get("headerLeftCluster");
+    this->docTabStripBox = get("docTabStripBox");
+    this->captionDragBox = get("captionDragBox");
     this->lbSidebarPageCount = get("lbSidebarPageCount");
     this->topPillShelf = get("topPillShelf");
     this->topPillRevealer = get("topPillRevealer");
@@ -419,6 +522,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                                auto* win = static_cast<MainWindow*>(self);
                                win->syncImeForFocus();
                                syncWin32ImmersiveDarkTitleBar(win->window, win->darkMode);
+                               win->installWin32BorderlessSubclass();
                            }),
                            this);
     g_signal_connect(this->window, "focus-in-event",
@@ -472,6 +576,22 @@ void MainWindow::populate(GladeSearchpath* gladeSearchPath) {
     toolbar->populate(gladeSearchPath);
     menubar->populate(gladeSearchPath, this);
 
+    // Mount the optional classic menubar inside mainBox *below* the frameless 48px header bar
+    // so it never pushes the custom titlebar / window controls down.
+    if (GtkWidget* mainBox = get("mainBox"); mainBox && GTK_IS_BOX(mainBox) && !this->appMenubarRevealer) {
+        gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(this->window), FALSE);
+        GtkWidget* bar = gtk_menu_bar_new_from_model(menubar->getModel());
+        gtk_style_context_add_class(gtk_widget_get_style_context(bar), "classic-embedded-menubar");
+        this->appMenubarRevealer = gtk_revealer_new();
+        gtk_revealer_set_transition_type(GTK_REVEALER(this->appMenubarRevealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+        gtk_revealer_set_transition_duration(GTK_REVEALER(this->appMenubarRevealer), 150);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->appMenubarRevealer), FALSE);
+        gtk_container_add(GTK_CONTAINER(this->appMenubarRevealer), bar);
+        gtk_box_pack_start(GTK_BOX(mainBox), this->appMenubarRevealer, FALSE, FALSE, 0);
+        gtk_box_reorder_child(GTK_BOX(mainBox), this->appMenubarRevealer, 1);
+        gtk_widget_show_all(this->appMenubarRevealer);
+    }
+
     // need to create tool buttons registered in plugins, so they can be added to toolbars
     control->registerPluginToolButtons(this->toolbar.get());
 
@@ -484,6 +604,11 @@ GMenuModel* MainWindow::getMenuModel() const { return menubar->getModel(); }
 
 MainWindow::~MainWindow() {
     this->isDestroying = true;
+    uninstallWin32BorderlessSubclass();
+    if (this->newWindowPopover) {
+        gtk_widget_destroy(this->newWindowPopover);
+        this->newWindowPopover = nullptr;
+    }
     if (g_activeMainWindow == this) {
         XojMsgBox::setCustomSheetHandler(nullptr);
         g_activeMainWindow = nullptr;
@@ -660,6 +785,42 @@ void MainWindow::updateColorscheme() {
     }
     if (this->focusToggleIconArea) {
         gtk_widget_queue_draw(this->focusToggleIconArea);
+    }
+    if (this->searchIconArea) {
+        gtk_widget_queue_draw(this->searchIconArea);
+    }
+    if (this->brandIconArea) {
+        gtk_widget_queue_draw(this->brandIconArea);
+    }
+    if (this->sidebarToggleIconArea) {
+        gtk_widget_queue_draw(this->sidebarToggleIconArea);
+    }
+    if (this->saveStatusIconArea) {
+        gtk_widget_queue_draw(this->saveStatusIconArea);
+    }
+    if (this->undoIconArea) {
+        gtk_widget_queue_draw(this->undoIconArea);
+    }
+    if (this->redoIconArea) {
+        gtk_widget_queue_draw(this->redoIconArea);
+    }
+    if (this->docTabCard) {
+        gtk_widget_queue_draw(this->docTabCard);
+    }
+    if (this->docTabIconArea) {
+        gtk_widget_queue_draw(this->docTabIconArea);
+    }
+    if (this->btnNewWindowPlus) {
+        gtk_widget_queue_draw(this->btnNewWindowPlus);
+    }
+    if (this->winMinBtn) {
+        gtk_widget_queue_draw(this->winMinBtn);
+    }
+    if (this->winMaxBtn) {
+        gtk_widget_queue_draw(this->winMaxBtn);
+    }
+    if (this->winCloseBtn) {
+        gtk_widget_queue_draw(this->winCloseBtn);
     }
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
@@ -944,7 +1105,7 @@ void MainWindow::setSidebarVisible(bool visible) {
 
     const int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
     const bool sidebarRight = control->getSettings()->isSidebarOnRight();
-    const int savedW = std::max(240, control->getSettings()->getSidebarWidth());
+    const int savedW = std::max(290, control->getSettings()->getSidebarWidth());
 
     int currentW = 0;
     if (this->sidebarVisible && gtk_widget_get_visible(sidebarWidget.get())) {
@@ -1037,8 +1198,13 @@ void MainWindow::setToolbarVisible(bool visible) {
     Settings* settings = control->getSettings();
 
     settings->setToolbarVisible(visible);
+    const bool isStudio = this->selectedToolbar && this->selectedToolbar->getId() == "Modern Studio";
     for (size_t i = 0; i < TOOLBAR_DEFINITIONS_LEN; i++) {
         auto& w = this->toolbarWidgets[i];
+        if (i == 0 && isStudio) {
+            gtk_widget_set_visible(w.get(), false);
+            continue;
+        }
         if (!visible || (gtk_toolbar_get_n_items(GTK_TOOLBAR(w.get())) != 0)) {
             gtk_widget_set_visible(w.get(), visible);
         }
@@ -1049,7 +1215,838 @@ void MainWindow::setToolbarVisible(bool visible) {
     }
 }
 
+namespace {
+struct LeftGlyphCtx {
+    MainWindow* win;
+    LeftGlyph glyph;
+};
+
+struct WinCtrlCtx {
+    MainWindow* win;
+    WinCtrlGlyph glyph;
+    bool hovered;
+};
+
+void drawDocTabPath(cairo_t* cr, double w, double h) {
+    const double fillet = 12.0;
+    const double topR = 14.0;
+    const double left = fillet;
+    const double right = w - fillet;
+    const double top = 10.0;
+    if (right - left < 32.0 || h <= top + fillet) {
+        return;
+    }
+    cairo_new_sub_path(cr);
+    // Start bottom-left outer fillet lip
+    cairo_move_to(cr, 0.0, h);
+    cairo_arc_negative(cr, 0.0, h - fillet, fillet, M_PI * 0.5, 0.0);
+    // Rise along left edge to top-left corner
+    cairo_line_to(cr, left, top + topR);
+    cairo_arc(cr, left + topR, top + topR, topR, M_PI, M_PI * 1.5);
+    // Top edge to top-right corner
+    cairo_line_to(cr, right - topR, top);
+    cairo_arc(cr, right - topR, top + topR, topR, M_PI * 1.5, 0.0);
+    // Descend right edge to bottom-right outer fillet lip
+    cairo_line_to(cr, right, h - fillet);
+    cairo_arc_negative(cr, w, h - fillet, fillet, M_PI, M_PI * 0.5);
+    cairo_close_path(cr);
+}
+
+void drawRoundedBoxPath(cairo_t* cr, double x, double y, double w, double h, double r) {
+    r = std::min({r, w * 0.5, h * 0.5});
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+GtkWidget* makeLeftGlyphArea(MainWindow* win, LeftGlyph glyph, int size = 24) {
+    GtkWidget* area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(area, size, size);
+    auto* ctx = new LeftGlyphCtx{win, glyph};
+    g_object_set_data_full(G_OBJECT(area), "left-glyph-ctx", ctx, [](gpointer p) { delete static_cast<LeftGlyphCtx*>(p); });
+    return area;
+}
+}  // namespace
+
+void MainWindow::installWin32BorderlessSubclass() {
+#ifdef _WIN32
+    if (!this->window || !gtk_widget_get_realized(this->window)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    applyWin11RoundedCorners(hwnd);
+    if (g_win32Subclasses.find(hwnd) == g_win32Subclasses.end()) {
+        auto orig = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(mainWindowBorderlessSubclassProc)));
+        if (orig) {
+            g_win32Subclasses[hwnd] = Win32SubclassEntry{orig, this};
+        }
+    }
+#endif
+}
+
+void MainWindow::uninstallWin32BorderlessSubclass() {
+#ifdef _WIN32
+    for (auto it = g_win32Subclasses.begin(); it != g_win32Subclasses.end();) {
+        if (it->second.win == this) {
+            SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second.origProc));
+            it = g_win32Subclasses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+#endif
+}
+
+gboolean MainWindow::onHeaderLeftGlyphDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* d = static_cast<LeftGlyphCtx*>(userData);
+    if (!d || !d->win) {
+        return FALSE;
+    }
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    const double cx = w * 0.5;
+    const double cy = h * 0.5;
+    const bool dark = d->win->isDarkTheme();
+
+    cairo_save(cr);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    switch (d->glyph) {
+        case LeftGlyph::BrandLogo: {
+            // Circular brand disc mirroring reference screenshot's leftmost badge (144 DPI scaled)
+            cairo_arc(cr, cx, cy, 19.5, 0.0, 2.0 * M_PI);
+            if (dark) {
+                cairo_set_source_rgb(cr, 0.855, 0.878, 0.918);  // #DAE0EA
+            } else {
+                cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);  // #295FCF
+            }
+            cairo_fill(cr);
+
+            // Stylized folded pen-nib / paper plane silhouette inside the disc
+            if (dark) {
+                cairo_set_source_rgb(cr, 0.114, 0.176, 0.306);  // #1D2D4E
+            } else {
+                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            }
+            cairo_move_to(cr, cx - 7.0, cy - 9.2);
+            cairo_line_to(cr, cx + 9.0, cy);
+            cairo_line_to(cr, cx - 7.0, cy + 9.2);
+            cairo_line_to(cr, cx - 3.5, cy);
+            cairo_close_path(cr);
+            cairo_fill(cr);
+            break;
+        }
+        case LeftGlyph::SidebarToggle: {
+            if (dark) {
+                cairo_set_source_rgba(cr, 0.84, 0.88, 0.94, d->win->sidebarVisible ? 0.96 : 0.72);
+            } else {
+                cairo_set_source_rgba(cr, 0.18, 0.25, 0.35, d->win->sidebarVisible ? 0.96 : 0.70);
+            }
+            cairo_set_line_width(cr, 2.15);
+            drawRoundedBoxPath(cr, cx - 10.5, cy - 8.8, 21.0, 17.6, 3.2);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx - 3.6, cy - 8.6);
+            cairo_line_to(cr, cx - 3.6, cy + 8.6);
+            cairo_stroke(cr);
+            if (d->win->sidebarVisible) {
+                drawRoundedBoxPath(cr, cx - 8.4, cy - 6.2, 3.3, 12.4, 1.2);
+                cairo_fill(cr);
+            }
+            break;
+        }
+        case LeftGlyph::SaveStatus: {
+            // Document outline with live green check (saved) or amber dot (unsaved) corner badge (144 DPI)
+            if (dark) {
+                cairo_set_source_rgba(cr, 0.86, 0.90, 0.95, 0.90);
+            } else {
+                cairo_set_source_rgba(cr, 0.18, 0.25, 0.35, 0.90);
+            }
+            cairo_set_line_width(cr, 2.1);
+            cairo_move_to(cr, cx - 9.0, cy - 10.2);
+            cairo_line_to(cr, cx + 1.5, cy - 10.2);
+            cairo_line_to(cr, cx + 6.8, cy - 5.0);
+            cairo_line_to(cr, cx + 6.8, cy + 10.0);
+            cairo_line_to(cr, cx - 9.0, cy + 10.0);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+
+            cairo_move_to(cr, cx + 1.5, cy - 10.2);
+            cairo_line_to(cr, cx + 1.5, cy - 5.0);
+            cairo_line_to(cr, cx + 6.8, cy - 5.0);
+            cairo_stroke(cr);
+
+            // Corner status badge cutout ring
+            const double bx = cx + 6.4;
+            const double by = cy + 6.6;
+            cairo_arc(cr, bx, by, 8.0, 0.0, 2.0 * M_PI);
+            if (dark) {
+                cairo_set_source_rgb(cr, 0.169, 0.192, 0.239);  // #2B313D header track cutout
+            } else {
+                cairo_set_source_rgb(cr, 0.863, 0.886, 0.925);  // #DCE2EC header track cutout
+            }
+            cairo_fill(cr);
+
+            cairo_arc(cr, bx, by, 6.5, 0.0, 2.0 * M_PI);
+            if (d->win->docModified) {
+                cairo_set_source_rgb(cr, 0.961, 0.620, 0.043);  // #F59E0B amber unsaved
+                cairo_fill(cr);
+                cairo_arc(cr, bx, by, 2.1, 0.0, 2.0 * M_PI);
+                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                cairo_fill(cr);
+            } else {
+                cairo_set_source_rgb(cr, 0.133, 0.773, 0.369);  // #22C55E emerald saved
+                cairo_fill(cr);
+                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                cairo_set_line_width(cr, 1.9);
+                cairo_move_to(cr, bx - 2.9, by + 0.2);
+                cairo_line_to(cr, bx - 0.7, by + 2.5);
+                cairo_line_to(cr, bx + 3.2, by - 2.2);
+                cairo_stroke(cr);
+            }
+            break;
+        }
+        case LeftGlyph::Undo:
+        case LeftGlyph::Redo: {
+            const bool enabled = (d->glyph == LeftGlyph::Undo) ? d->win->canUndoCached : d->win->canRedoCached;
+            const double alpha = enabled ? 0.90 : 0.30;
+            if (dark) {
+                cairo_set_source_rgba(cr, 0.84, 0.88, 0.94, alpha);
+            } else {
+                cairo_set_source_rgba(cr, 0.18, 0.25, 0.35, alpha);
+            }
+            cairo_set_line_width(cr, 2.15);
+            const double dir = (d->glyph == LeftGlyph::Undo) ? 1.0 : -1.0;
+            cairo_save(cr);
+            cairo_translate(cr, cx, cy);
+            cairo_scale(cr, dir, 1.0);
+            cairo_move_to(cr, -4.8, -6.6);
+            cairo_line_to(cr, -9.4, -2.2);
+            cairo_line_to(cr, -4.8, 2.2);
+            cairo_stroke(cr);
+            cairo_move_to(cr, -8.8, -2.2);
+            cairo_line_to(cr, 2.1, -2.2);
+            cairo_arc(cr, 2.1, 2.8, 5.0, -M_PI * 0.5, M_PI * 0.5);
+            cairo_line_to(cr, -3.5, 7.8);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+            break;
+        }
+        case LeftGlyph::DocTabIcon: {
+            if (dark) {
+                cairo_set_source_rgba(cr, 0.62, 0.68, 0.77, 0.88);
+            } else {
+                cairo_set_source_rgba(cr, 0.36, 0.43, 0.54, 0.88);
+            }
+            cairo_set_line_width(cr, 1.8);
+            cairo_move_to(cr, cx - 6.7, cy - 8.4);
+            cairo_line_to(cr, cx + 1.7, cy - 8.4);
+            cairo_line_to(cr, cx + 6.7, cy - 3.4);
+            cairo_line_to(cr, cx + 6.7, cy + 8.4);
+            cairo_line_to(cr, cx - 6.7, cy + 8.4);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx + 1.7, cy - 8.4);
+            cairo_line_to(cr, cx + 1.7, cy - 3.4);
+            cairo_line_to(cr, cx + 6.7, cy - 3.4);
+            cairo_stroke(cr);
+            break;
+        }
+    }
+    cairo_restore(cr);
+    return FALSE;
+}
+
+gboolean MainWindow::onDocTabDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    const bool dark = self && self->isDarkTheme();
+
+    cairo_save(cr);
+    drawDocTabPath(cr, w, h);
+    if (dark) {
+        cairo_set_source_rgb(cr, 0.122, 0.137, 0.173);  // #1F232C merges seamlessly with sidebar
+    } else {
+        cairo_set_source_rgb(cr, 0.973, 0.976, 0.984);  // #F8F9FB merges seamlessly with sidebar
+    }
+    cairo_fill(cr);
+    cairo_restore(cr);
+    return FALSE;
+}
+
+gboolean MainWindow::onPlusBtnDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    const double cx = w * 0.5;
+    const double cy = h * 0.5;
+    const bool dark = self && self->isDarkTheme();
+    const bool hovered = (gtk_widget_get_state_flags(widget) & GTK_STATE_FLAG_PRELIGHT) != 0;
+
+    cairo_save(cr);
+    cairo_arc(cr, cx, cy, 18.5, 0.0, 2.0 * M_PI);
+    if (dark) {
+        if (hovered) {
+            cairo_set_source_rgb(cr, 0.04, 0.05, 0.07);
+        } else {
+            cairo_set_source_rgb(cr, 0.071, 0.082, 0.106);  // #12151B reference dark circle
+        }
+    } else {
+        if (hovered) {
+            cairo_set_source_rgb(cr, 0.72, 0.76, 0.83);
+        } else {
+            cairo_set_source_rgb(cr, 0.776, 0.816, 0.875);  // #C6D0DF soft cool circle
+        }
+    }
+    cairo_fill(cr);
+
+    if (dark) {
+        cairo_set_source_rgb(cr, 0.96, 0.97, 0.99);
+    } else {
+        cairo_set_source_rgb(cr, 0.141, 0.204, 0.290);
+    }
+    cairo_set_line_width(cr, 2.35);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_move_to(cr, cx - 7.2, cy);
+    cairo_line_to(cr, cx + 7.2, cy);
+    cairo_move_to(cr, cx, cy - 7.2);
+    cairo_line_to(cr, cx, cy + 7.2);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+    return TRUE;
+}
+
+gboolean MainWindow::onWinCtrlDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
+    auto* ctx = static_cast<WinCtrlCtx*>(userData);
+    if (!ctx || !ctx->win) {
+        return FALSE;
+    }
+    const int w = gtk_widget_get_allocated_width(widget);
+    const int h = gtk_widget_get_allocated_height(widget);
+    const double cx = w * 0.5;
+    const double cy = h * 0.5;
+    const bool dark = ctx->win->isDarkTheme();
+    const bool hovered = (gtk_widget_get_state_flags(widget) & GTK_STATE_FLAG_PRELIGHT) != 0;
+
+    cairo_save(cr);
+    if (hovered) {
+        if (ctx->glyph == WinCtrlGlyph::Close) {
+            cairo_set_source_rgb(cr, 0.910, 0.067, 0.137);  // #E81123 Windows close red
+        } else if (dark) {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+        } else {
+            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.06);
+        }
+        cairo_rectangle(cr, 0.0, 0.0, w, h);
+        cairo_fill(cr);
+    }
+
+    if (ctx->glyph == WinCtrlGlyph::Close && hovered) {
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    } else if (dark) {
+        cairo_set_source_rgba(cr, 0.80, 0.84, 0.90, 0.86);
+    } else {
+        cairo_set_source_rgba(cr, 0.16, 0.22, 0.30, 0.86);
+    }
+    cairo_set_line_width(cr, 1.65);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    switch (ctx->glyph) {
+        case WinCtrlGlyph::Minimize: {
+            cairo_move_to(cr, cx - 7.2, std::floor(cy) + 0.5);
+            cairo_line_to(cr, cx + 7.2, std::floor(cy) + 0.5);
+            cairo_stroke(cr);
+            break;
+        }
+        case WinCtrlGlyph::Maximize: {
+            if (ctx->win->isMaximized()) {
+                // Overlapping restore rounded squares matching reference screenshot (144 DPI)
+                drawRoundedBoxPath(cr, cx - 3.6, cy - 7.2, 10.8, 10.8, 2.0);
+                cairo_stroke(cr);
+                cairo_save(cr);
+                cairo_set_source_rgb(cr, dark ? (hovered ? 0.23 : 0.169) : (hovered ? 0.81 : 0.863),
+                                     dark ? (hovered ? 0.25 : 0.192) : (hovered ? 0.84 : 0.886),
+                                     dark ? (hovered ? 0.30 : 0.239) : (hovered ? 0.89 : 0.925));
+                drawRoundedBoxPath(cr, cx - 7.2, cy - 3.6, 10.8, 10.8, 2.0);
+                cairo_fill(cr);
+                cairo_restore(cr);
+                drawRoundedBoxPath(cr, cx - 7.2, cy - 3.6, 10.8, 10.8, 2.0);
+                cairo_stroke(cr);
+            } else {
+                drawRoundedBoxPath(cr, cx - 6.8, cy - 6.8, 13.6, 13.6, 2.0);
+                cairo_stroke(cr);
+            }
+            break;
+        }
+        case WinCtrlGlyph::Close: {
+            cairo_move_to(cr, cx - 6.6, cy - 6.6);
+            cairo_line_to(cr, cx + 6.6, cy + 6.6);
+            cairo_move_to(cr, cx + 6.6, cy - 6.6);
+            cairo_line_to(cr, cx - 6.6, cy + 6.6);
+            cairo_stroke(cr);
+            break;
+        }
+    }
+    cairo_restore(cr);
+    return TRUE;
+}
+
+gboolean MainWindow::onCaptionButtonPress(GtkWidget*, GdkEventButton* event, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    if (!self || !event) {
+        return FALSE;
+    }
+    if (event->type == GDK_2BUTTON_PRESS && event->button == 1) {
+        self->captionDragPending = false;
+        if (self->isMaximized()) {
+            gtk_window_unmaximize(GTK_WINDOW(self->window));
+        } else {
+            gtk_window_maximize(GTK_WINDOW(self->window));
+        }
+        return TRUE;
+    }
+    if (event->type == GDK_BUTTON_PRESS && event->button == 1) {
+        self->captionDragPending = true;
+        self->captionDragStartX = event->x_root;
+        self->captionDragStartY = event->y_root;
+        return TRUE;
+    }
+#ifdef _WIN32
+    if (event->type == GDK_BUTTON_PRESS && event->button == 3 && gtk_widget_get_realized(self->window)) {
+        GdkWindow* gdkWin = gtk_widget_get_window(self->window);
+        if (gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
+            HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+            if (HMENU sysMenu = GetSystemMenu(hwnd, FALSE)) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                const UINT cmd =
+                        TrackPopupMenu(sysMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+                if (cmd != 0) {
+                    PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
+                }
+            }
+        }
+        return TRUE;
+    }
+#endif
+    return FALSE;
+}
+
+gboolean MainWindow::onCaptionMotion(GtkWidget*, GdkEventMotion* event, gpointer userData) {
+    auto* self = static_cast<MainWindow*>(userData);
+    if (!self || !self->captionDragPending || !event) {
+        return FALSE;
+    }
+    if ((event->state & GDK_BUTTON1_MASK) == 0) {
+        self->captionDragPending = false;
+        return FALSE;
+    }
+    const double dx = std::abs(event->x_root - self->captionDragStartX);
+    const double dy = std::abs(event->y_root - self->captionDragStartY);
+    if (dx > 3.0 || dy > 3.0) {
+        self->captionDragPending = false;
+#ifdef _WIN32
+        GdkWindow* gdkWin = gtk_widget_get_window(self->window);
+        if (gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
+            HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            return TRUE;
+        }
+#endif
+        gtk_window_begin_move_drag(GTK_WINDOW(self->window), 1, static_cast<gint>(event->x_root),
+                                   static_cast<gint>(event->y_root), event->time);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+gboolean MainWindow::onCaptionButtonRelease(GtkWidget*, GdkEventButton*, gpointer userData) {
+    static_cast<MainWindow*>(userData)->captionDragPending = false;
+    return FALSE;
+}
+
+void MainWindow::spawnNewXournalWindow(const fs::path& path) const {
+#ifdef _WIN32
+    wchar_t exePath[MAX_PATH] = {0};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) {
+        return;
+    }
+    std::wstring cmdLine = L"\"";
+    cmdLine += exePath;
+    cmdLine += L"\"";
+    if (!path.empty()) {
+        cmdLine += L" \"";
+        cmdLine += path.wstring();
+        cmdLine += L"\"";
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(exePath, cmdLine.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    if (path.empty()) {
+        const char* argv[] = {"xournalpp", nullptr};
+        g_spawn_async(nullptr, const_cast<gchar**>(argv), nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr,
+                      nullptr);
+    } else {
+        std::string pStr(char_cast(path.u8string()));
+        const char* argv[] = {"xournalpp", pStr.c_str(), nullptr};
+        g_spawn_async(nullptr, const_cast<gchar**>(argv), nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr,
+                      nullptr);
+    }
+#endif
+}
+
+void MainWindow::openPathInNewOrCurrentWindow(const fs::path& path) {
+    if (path.empty()) {
+        spawnNewXournalWindow({});
+        return;
+    }
+    bool currentIsPristineEmpty = false;
+    if (this->control && this->control->getDocument()) {
+        Document* doc = this->control->getDocument();
+        doc->lock_shared();
+        const bool noPath = doc->getFilepath().empty() && doc->getPdfFilepath().empty();
+        doc->unlock_shared();
+        const bool unchanged = !this->control->getUndoRedoHandler() || !this->control->getUndoRedoHandler()->isChanged();
+        currentIsPristineEmpty = noPath && unchanged;
+    }
+    if (currentIsPristineEmpty) {
+        this->control->openFileWithoutSavingTheCurrentDocument(path, false, -1, [](bool) {});
+    } else {
+        spawnNewXournalWindow(path);
+    }
+}
+
+void MainWindow::initNewWindowPopover(GtkWidget* relativeBtn) {
+    this->newWindowPopover = gtk_popover_new(relativeBtn);
+    gtk_popover_set_position(GTK_POPOVER(this->newWindowPopover), GTK_POS_BOTTOM);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->newWindowPopover), "new-win-popover");
+
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_start(root, 6);
+    gtk_widget_set_margin_end(root, 6);
+    gtk_widget_set_margin_top(root, 6);
+    gtk_widget_set_margin_bottom(root, 6);
+
+    auto makeItemBtn = [](const char* label) {
+        GtkWidget* btn = gtk_button_new_with_label(label);
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "new-win-item");
+        if (GtkWidget* lbl = gtk_bin_get_child(GTK_BIN(btn)); GTK_IS_LABEL(lbl)) {
+            gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+            gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_MIDDLE);
+            gtk_label_set_max_width_chars(GTK_LABEL(lbl), 30);
+        }
+        return btn;
+    };
+
+    GtkWidget* btnOpenPdf = makeItemBtn("在新窗口打开 PDF…");
+    g_signal_connect(btnOpenPdf, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<MainWindow*>(selfPtr);
+                         gtk_popover_popdown(GTK_POPOVER(self->newWindowPopover));
+                         xoj::OpenDlg::showOpenFileDialog(
+                                 GTK_WINDOW(self->window), self->control->getSettings(),
+                                 [self](fs::path path) { self->openPathInNewOrCurrentWindow(path); });
+                     }),
+                     this);
+
+    GtkWidget* btnNewBlank = makeItemBtn("新建空白笔记窗口");
+    g_signal_connect(btnNewBlank, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<MainWindow*>(selfPtr);
+                         gtk_popover_popdown(GTK_POPOVER(self->newWindowPopover));
+                         self->spawnNewXournalWindow({});
+                     }),
+                     this);
+
+    gtk_box_pack_start(GTK_BOX(root), btnOpenPdf, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(root), btnNewBlank, FALSE, FALSE, 0);
+
+    this->newWindowRecentBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_box_pack_start(GTK_BOX(root), this->newWindowRecentBox, FALSE, FALSE, 0);
+
+    gtk_container_add(GTK_CONTAINER(this->newWindowPopover), root);
+    gtk_widget_show_all(root);
+}
+
+void MainWindow::refreshNewWindowPopover() {
+    if (!this->newWindowRecentBox) {
+        return;
+    }
+    GList* old = gtk_container_get_children(GTK_CONTAINER(this->newWindowRecentBox));
+    for (GList* it = old; it != nullptr; it = it->next) {
+        gtk_widget_destroy(GTK_WIDGET(it->data));
+    }
+    g_list_free(old);
+
+    auto recent = RecentManager::getRecentFiles();
+    std::vector<fs::path> items;
+    auto collect = [&](const auto& list) {
+        for (const auto& info: list) {
+            if (items.size() >= 5 || !info) {
+                break;
+            }
+            const char* uri = gtk_recent_info_get_uri(info.get());
+            if (!uri) {
+                continue;
+            }
+            gchar* fname = g_filename_from_uri(uri, nullptr, nullptr);
+            if (!fname) {
+                continue;
+            }
+            fs::path p(reinterpret_cast<const char8_t*>(fname));
+            g_free(fname);
+            std::error_code ec;
+            if (!fs::exists(p, ec) || fs::is_directory(p, ec)) {
+                continue;
+            }
+            bool dup = std::any_of(items.begin(), items.end(), [&](const fs::path& ex) { return ex == p; });
+            if (!dup) {
+                items.push_back(std::move(p));
+            }
+        }
+    };
+    collect(recent.recentPdfFiles);
+    collect(recent.recentXoppFiles);
+
+    if (items.empty()) {
+        return;
+    }
+
+    GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_widget_set_margin_top(sep, 4);
+    gtk_widget_set_margin_bottom(sep, 4);
+    gtk_box_pack_start(GTK_BOX(this->newWindowRecentBox), sep, FALSE, FALSE, 0);
+
+    GtkWidget* hdr = gtk_label_new("最近打开");
+    gtk_label_set_xalign(GTK_LABEL(hdr), 0.0f);
+    gtk_widget_set_margin_start(hdr, 10);
+    gtk_widget_set_margin_bottom(hdr, 2);
+    gtk_style_context_add_class(gtk_widget_get_style_context(hdr), "new-win-section-title");
+    gtk_box_pack_start(GTK_BOX(this->newWindowRecentBox), hdr, FALSE, FALSE, 0);
+
+    struct RecentClickCtx {
+        MainWindow* self;
+        fs::path path;
+    };
+    for (const auto& p: items) {
+        std::u8string fnU8 = p.filename().u8string();
+        std::string label(char_cast(fnU8));
+        GtkWidget* btn = gtk_button_new_with_label(label.c_str());
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "new-win-item");
+        if (GtkWidget* lbl = gtk_bin_get_child(GTK_BIN(btn)); GTK_IS_LABEL(lbl)) {
+            gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+            gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_MIDDLE);
+            gtk_label_set_max_width_chars(GTK_LABEL(lbl), 30);
+        }
+        auto* ctx = new RecentClickCtx{this, p};
+        g_signal_connect_data(
+                btn, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer ptr) {
+                    auto* c = static_cast<RecentClickCtx*>(ptr);
+                    gtk_popover_popdown(GTK_POPOVER(c->self->newWindowPopover));
+                    c->self->openPathInNewOrCurrentWindow(c->path);
+                }),
+                ctx, [](gpointer ptr, GClosure*) { delete static_cast<RecentClickCtx*>(ptr); }, GConnectFlags(0));
+        gtk_box_pack_start(GTK_BOX(this->newWindowRecentBox), btn, FALSE, FALSE, 0);
+    }
+    gtk_widget_show_all(this->newWindowRecentBox);
+}
+
+void MainWindow::refreshUndoRedoGlyphs() {
+    if (this->control && this->control->getUndoRedoHandler()) {
+        this->canUndoCached = this->control->getUndoRedoHandler()->canUndo();
+        this->canRedoCached = this->control->getUndoRedoHandler()->canRedo();
+    }
+    if (this->undoIconArea) {
+        gtk_widget_queue_draw(this->undoIconArea);
+    }
+    if (this->redoIconArea) {
+        gtk_widget_queue_draw(this->redoIconArea);
+    }
+}
+
+void MainWindow::refreshWinMaximizeGlyph() {
+    if (this->winMaxBtn) {
+        gtk_widget_queue_draw(this->winMaxBtn);
+    }
+}
+
 void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
+    // 1. Left cluster: Brand disc (menu) + Sidebar toggle + Save w/ live badge + Undo/Redo (144 DPI)
+    if (this->headerLeftCluster) {
+        gtk_box_set_spacing(GTK_BOX(this->headerLeftCluster), 6);
+        auto makeLeftBtn = [this](const char* name, const char* tooltip, LeftGlyph glyph, int boxSize, int iconSize,
+                                  const char* cssClass, GtkWidget** outArea) {
+            GtkWidget* btn = gtk_button_new();
+            gtk_widget_set_name(btn, name);
+            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(btn, FALSE);
+            gtk_widget_set_tooltip_text(btn, tooltip);
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), cssClass);
+            gtk_widget_set_size_request(btn, boxSize, boxSize);
+            GtkWidget* area = makeLeftGlyphArea(this, glyph, iconSize);
+            auto* ctx = static_cast<LeftGlyphCtx*>(g_object_get_data(G_OBJECT(area), "left-glyph-ctx"));
+            g_signal_connect(area, "draw", G_CALLBACK(onHeaderLeftGlyphDraw), ctx);
+            if (outArea) {
+                *outArea = area;
+            }
+            gtk_container_add(GTK_CONTAINER(btn), area);
+            return btn;
+        };
+
+        GtkWidget* btnBrand = makeLeftBtn("btnBrandMenu", "主菜单栏", LeftGlyph::BrandLogo, 46, 42,
+                                          "header-brand-btn", &this->brandIconArea);
+        g_signal_connect(btnBrand, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->toggleMenubarVisibility();
+                         }),
+                         this);
+
+        GtkWidget* btnSidebar = makeLeftBtn("btnHeaderSidebar", "显示 / 隐藏目录与页面侧栏", LeftGlyph::SidebarToggle,
+                                            46, 32, "modern-header-btn", &this->sidebarToggleIconArea);
+        g_signal_connect(btnSidebar, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             self->control->setShowSidebar(!self->sidebarVisible);
+                             if (self->sidebarToggleIconArea) {
+                                 gtk_widget_queue_draw(self->sidebarToggleIconArea);
+                             }
+                         }),
+                         this);
+
+        GtkWidget* btnSave = makeLeftBtn("btnHeaderSave", "保存文档 (Ctrl+S)", LeftGlyph::SaveStatus, 46, 32,
+                                         "modern-header-btn", &this->saveStatusIconArea);
+        g_signal_connect(btnSave, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->control->save();
+                         }),
+                         this);
+
+        GtkWidget* btnUndo = makeLeftBtn("btnHeaderUndo", "撤销 (Ctrl+Z)", LeftGlyph::Undo, 44, 30,
+                                         "modern-header-btn", &this->undoIconArea);
+        g_signal_connect(btnUndo, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->control && self->control->getUndoRedoHandler()) {
+                                 self->control->getUndoRedoHandler()->undo();
+                                 self->refreshUndoRedoGlyphs();
+                             }
+                         }),
+                         this);
+
+        GtkWidget* btnRedo = makeLeftBtn("btnHeaderRedo", "重做 (Ctrl+Y)", LeftGlyph::Redo, 44, 30,
+                                         "modern-header-btn", &this->redoIconArea);
+        g_signal_connect(btnRedo, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->control && self->control->getUndoRedoHandler()) {
+                                 self->control->getUndoRedoHandler()->redo();
+                                 self->refreshUndoRedoGlyphs();
+                             }
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(this->headerLeftCluster), btnBrand, FALSE, FALSE, 2);
+        gtk_box_pack_start(GTK_BOX(this->headerLeftCluster), btnSidebar, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(this->headerLeftCluster), btnSave, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(this->headerLeftCluster), btnUndo, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(this->headerLeftCluster), btnRedo, FALSE, FALSE, 0);
+        gtk_widget_show_all(this->headerLeftCluster);
+    }
+
+    // 2. Single merged document title tab card + circular "+" new-window button (one PDF per window)
+    if (this->docTabStripBox) {
+        GtkWidget* tabEvt = gtk_event_box_new();
+        gtk_event_box_set_visible_window(GTK_EVENT_BOX(tabEvt), FALSE);
+        gtk_widget_add_events(tabEvt, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+        g_signal_connect(tabEvt, "button-press-event", G_CALLBACK(onCaptionButtonPress), this);
+        g_signal_connect(tabEvt, "motion-notify-event", G_CALLBACK(onCaptionMotion), this);
+        g_signal_connect(tabEvt, "button-release-event", G_CALLBACK(onCaptionButtonRelease), this);
+
+        this->docTabCard = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        gtk_widget_set_name(this->docTabCard, "docTabCard");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->docTabCard), "doc-tab-card");
+        gtk_widget_set_valign(this->docTabCard, GTK_ALIGN_FILL);
+        g_signal_connect(this->docTabCard, "draw", G_CALLBACK(onDocTabDraw), this);
+
+        this->docTabIconArea = makeLeftGlyphArea(this, LeftGlyph::DocTabIcon, 22);
+        auto* tabIconCtx = static_cast<LeftGlyphCtx*>(g_object_get_data(G_OBJECT(this->docTabIconArea), "left-glyph-ctx"));
+        g_signal_connect(this->docTabIconArea, "draw", G_CALLBACK(onHeaderLeftGlyphDraw), tabIconCtx);
+        gtk_widget_set_valign(this->docTabIconArea, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_top(this->docTabIconArea, 10);
+
+        this->lbHeaderDocTitle = gtk_label_new("未命名笔记.pdf");
+        gtk_widget_set_name(this->lbHeaderDocTitle, "lbHeaderDocTitle");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->lbHeaderDocTitle), "header-doc-title");
+        gtk_label_set_ellipsize(GTK_LABEL(this->lbHeaderDocTitle), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_label_set_max_width_chars(GTK_LABEL(this->lbHeaderDocTitle), 28);
+        gtk_widget_set_valign(this->lbHeaderDocTitle, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_top(this->lbHeaderDocTitle, 10);
+
+        gtk_box_pack_start(GTK_BOX(this->docTabCard), this->docTabIconArea, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(this->docTabCard), this->lbHeaderDocTitle, FALSE, FALSE, 0);
+        gtk_container_add(GTK_CONTAINER(tabEvt), this->docTabCard);
+
+        // Circular "+" button opening new independent PDF/note windows (144 DPI scaled)
+        this->btnNewWindowPlus = gtk_button_new();
+        gtk_widget_set_name(this->btnNewWindowPlus, "btnNewWindowPlus");
+        gtk_button_set_relief(GTK_BUTTON(this->btnNewWindowPlus), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(this->btnNewWindowPlus, FALSE);
+        gtk_widget_set_size_request(this->btnNewWindowPlus, 40, 40);
+        gtk_widget_set_valign(this->btnNewWindowPlus, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_top(this->btnNewWindowPlus, 8);
+        gtk_widget_set_margin_start(this->btnNewWindowPlus, 6);
+        gtk_widget_set_tooltip_text(this->btnNewWindowPlus, "在新窗口打开或新建笔记");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnNewWindowPlus), "header-plus-btn");
+        g_signal_connect(this->btnNewWindowPlus, "draw", G_CALLBACK(onPlusBtnDraw), this);
+
+        initNewWindowPopover(this->btnNewWindowPlus);
+        g_signal_connect(this->btnNewWindowPlus, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             self->refreshNewWindowPopover();
+                             gtk_popover_popup(GTK_POPOVER(self->newWindowPopover));
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(this->docTabStripBox), tabEvt, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(this->docTabStripBox), this->btnNewWindowPlus, FALSE, FALSE, 0);
+        gtk_widget_show_all(this->docTabStripBox);
+    }
+
+    // 3. Center blank drag strip (native Aero Snap / double-click maximize / right-click system menu)
+    if (this->captionDragBox) {
+        gtk_widget_add_events(this->captionDragBox,
+                              GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+        g_signal_connect(this->captionDragBox, "button-press-event", G_CALLBACK(onCaptionButtonPress), this);
+        g_signal_connect(this->captionDragBox, "motion-notify-event", G_CALLBACK(onCaptionMotion), this);
+        g_signal_connect(this->captionDragBox, "button-release-event", G_CALLBACK(onCaptionButtonRelease), this);
+    }
+
+    // 4. Right cluster: Search + Layout + Theme (circular reveal origin) + Focus diagonal arrows + Window controls
     GtkWidget* controls = get("headerRightControls");
     if (controls) {
         auto makeHeaderBtn = [](const char* name, const char* tooltip, GtkWidget* iconArea) {
@@ -1057,11 +2054,23 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
             gtk_widget_set_name(btn, name);
             gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btn, FALSE);
+            gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
             gtk_widget_set_tooltip_text(btn, tooltip);
             gtk_style_context_add_class(gtk_widget_get_style_context(btn), "modern-header-btn");
             gtk_container_add(GTK_CONTAINER(btn), iconArea);
             return btn;
         };
+
+        this->searchIconArea = makeHeaderGlyphArea(this, HeaderGlyph::Search);
+        GtkWidget* btnSearch = makeHeaderBtn("btnHeaderSearch", "查找文本 (Ctrl+F)", this->searchIconArea);
+        g_signal_connect(btnSearch, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->control && self->control->getSearchBar()) {
+                                 self->control->getSearchBar()->showSearchBar(true);
+                             }
+                         }),
+                         this);
 
         this->modeToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::ModeSwitch);
         GtkWidget* btnMode = makeHeaderBtn("btnToggleStudioMode", "切换工具栏布局（顶部悬浮栏 / 侧边停靠栏）",
@@ -1081,37 +2090,71 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          }),
                          this);
 
-        this->menuToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::MenuToggle);
-        GtkWidget* btnMenu = makeHeaderBtn("btnToggleMenubar", "展开 / 折叠传统菜单栏", this->menuToggleIconArea);
-        g_signal_connect(btnMenu, "clicked",
-                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                             static_cast<MainWindow*>(selfPtr)->toggleMenubarVisibility();
-                         }),
-                         this);
-
-        // Focus mode button with crisp corner-bracket icon + label matching prototype
-        GtkWidget* btnFocus = gtk_button_new();
-        gtk_widget_set_name(btnFocus, "btnFocusMode");
-        gtk_button_set_relief(GTK_BUTTON(btnFocus), GTK_RELIEF_NONE);
-        gtk_widget_set_can_focus(btnFocus, FALSE);
-        gtk_widget_set_tooltip_text(btnFocus, "沉浸式专注书写 (Ctrl+Shift+F)");
-        gtk_style_context_add_class(gtk_widget_get_style_context(btnFocus), "modern-focus-btn");
-        GtkWidget* focusRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
         this->focusToggleIconArea = makeHeaderGlyphArea(this, HeaderGlyph::FocusMode);
-        GtkWidget* focusLbl = gtk_label_new("专注");
-        gtk_box_pack_start(GTK_BOX(focusRow), this->focusToggleIconArea, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(focusRow), focusLbl, FALSE, FALSE, 0);
-        gtk_container_add(GTK_CONTAINER(btnFocus), focusRow);
+        GtkWidget* btnFocus =
+                makeHeaderBtn("btnFocusMode", "沉浸式专注书写 (Ctrl+Shift+F)", this->focusToggleIconArea);
         g_signal_connect(btnFocus, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              static_cast<MainWindow*>(selfPtr)->toggleFocusMode();
                          }),
                          this);
 
+        GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+        gtk_style_context_add_class(gtk_widget_get_style_context(sep), "header-win-sep");
+        gtk_widget_set_valign(sep, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_start(sep, 8);
+        gtk_widget_set_margin_end(sep, 6);
+
+        auto makeWinCtrlBtn = [this](const char* name, const char* tooltip, WinCtrlGlyph glyph) {
+            GtkWidget* btn = gtk_button_new();
+            gtk_widget_set_name(btn, name);
+            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(btn, FALSE);
+            gtk_widget_set_size_request(btn, 64, 64);
+            gtk_widget_set_valign(btn, GTK_ALIGN_FILL);
+            gtk_widget_set_tooltip_text(btn, tooltip);
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "header-win-ctrl-btn");
+            auto* ctx = new WinCtrlCtx{this, glyph, false};
+            g_signal_connect_data(
+                    btn, "draw", G_CALLBACK(onWinCtrlDraw), ctx,
+                    [](gpointer ptr, GClosure*) { delete static_cast<WinCtrlCtx*>(ptr); }, GConnectFlags(0));
+            return btn;
+        };
+
+        this->winMinBtn = makeWinCtrlBtn("btnWinMin", "最小化", WinCtrlGlyph::Minimize);
+        g_signal_connect(this->winMinBtn, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             gtk_window_iconify(GTK_WINDOW(static_cast<MainWindow*>(selfPtr)->window));
+                         }),
+                         this);
+
+        this->winMaxBtn = makeWinCtrlBtn("btnWinMax", "最大化 / 还原", WinCtrlGlyph::Maximize);
+        g_signal_connect(this->winMaxBtn, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->isMaximized()) {
+                                 gtk_window_unmaximize(GTK_WINDOW(self->window));
+                             } else {
+                                 gtk_window_maximize(GTK_WINDOW(self->window));
+                             }
+                         }),
+                         this);
+
+        this->winCloseBtn = makeWinCtrlBtn("btnWinClose", "关闭", WinCtrlGlyph::Close);
+        g_signal_connect(this->winCloseBtn, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             static_cast<MainWindow*>(selfPtr)->control->quit();
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(controls), btnSearch, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnMode, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnTheme, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(controls), btnMenu, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(controls), btnFocus, FALSE, FALSE, 2);
+        gtk_box_pack_start(GTK_BOX(controls), btnFocus, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), sep, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->winMinBtn, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->winMaxBtn, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->winCloseBtn, FALSE, FALSE, 0);
         gtk_widget_show_all(controls);
     }
 
@@ -1127,7 +2170,7 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     gtk_widget_set_can_focus(this->toolToastWidget, FALSE);
 
     this->toolToastDot = gtk_drawing_area_new();
-    gtk_widget_set_size_request(this->toolToastDot, 16, 16);
+    gtk_widget_set_size_request(this->toolToastDot, 20, 20);
     g_signal_connect(this->toolToastDot, "draw", G_CALLBACK(onToolToastDotDraw), this);
 
     this->toolToastLabel = gtk_label_new("");
@@ -1158,11 +2201,23 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
 }
 
 void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified) {
-    if (!this->lbHeaderDocTitle) {
-        return;
+    this->docModified = modified;
+    if (this->lbHeaderDocTitle) {
+        gtk_label_set_text(GTK_LABEL(this->lbHeaderDocTitle), docTitle.c_str());
     }
-    const std::string shown = (modified ? "• " : "") + docTitle;
-    gtk_label_set_text(GTK_LABEL(this->lbHeaderDocTitle), shown.c_str());
+    if (this->docTabCard && this->control && this->control->getDocument()) {
+        Document* doc = this->control->getDocument();
+        doc->lock_shared();
+        const fs::path& refPath = doc->getFilepath().empty() ? doc->getPdfFilepath() : doc->getFilepath();
+        std::u8string tipU8 = refPath.empty() ? std::u8string{} : refPath.u8string();
+        doc->unlock_shared();
+        this->currentDocTooltip = tipU8.empty() ? docTitle : std::string(char_cast(tipU8));
+        gtk_widget_set_tooltip_text(this->docTabCard, this->currentDocTooltip.c_str());
+    }
+    if (this->saveStatusIconArea) {
+        gtk_widget_queue_draw(this->saveStatusIconArea);
+    }
+    refreshUndoRedoGlyphs();
 }
 
 void MainWindow::setFocusMode(bool enabled) {
@@ -1387,14 +2442,14 @@ gboolean MainWindow::onToolToastDotDraw(GtkWidget* widget, cairo_t* cr, gpointer
         return FALSE;
     }
     if (self->toolToastIsEraser) {
-        cairo_arc(cr, cx, cy, 5.8, 0.0, 2.0 * M_PI);
+        cairo_arc(cr, cx, cy, 7.2, 0.0, 2.0 * M_PI);
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.25);
         cairo_fill_preserve(cr);
         cairo_set_source_rgb(cr, self->darkMode ? 0.88 : 0.20, self->darkMode ? 0.91 : 0.25, self->darkMode ? 0.95 : 0.34);
-        cairo_set_line_width(cr, 1.8);
+        cairo_set_line_width(cr, 2.1);
         cairo_stroke(cr);
     } else {
-        cairo_arc(cr, cx, cy, 5.8, 0.0, 2.0 * M_PI);
+        cairo_arc(cr, cx, cy, 7.2, 0.0, 2.0 * M_PI);
         cairo_set_source_rgb(cr, self->toolToastColor.red / 255.0, self->toolToastColor.green / 255.0,
                              self->toolToastColor.blue / 255.0);
         cairo_fill(cr);
@@ -1439,7 +2494,7 @@ void MainWindow::showQuickToolToast(const std::string& label, Color accentColor,
     if (this->toolToastDot) {
         gtk_widget_queue_draw(this->toolToastDot);
     }
-    const int topOffset = this->focusMode ? 108 : 178;
+    const int topOffset = this->focusMode ? 112 : 176;
     gtk_widget_set_margin_top(this->toolToastWidget, topOffset);
     gtk_widget_set_opacity(this->toolToastWidget, 0.0);
     gtk_widget_show_all(this->toolToastWidget);
@@ -1501,13 +2556,13 @@ void MainWindow::initModalSheetOverlay(GtkOverlay* overlay) {
     gtk_widget_set_valign(this->modalCardBox, GTK_ALIGN_CENTER);
     g_signal_connect(this->modalCardBox, "draw", G_CALLBACK(onModalCardDraw), this);
 
-    // Outer padding inside modalCardBox leaves room for soft multi-layer Cairo drop shadow
+    // Outer padding inside modalCardBox leaves room for smooth 10-step Cairo drop shadow (144 DPI scaled)
     GtkWidget* inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_size_request(inner, 364, -1);
-    gtk_widget_set_margin_start(inner, 56);
-    gtk_widget_set_margin_end(inner, 56);
-    gtk_widget_set_margin_top(inner, 54);
-    gtk_widget_set_margin_bottom(inner, 50);
+    gtk_widget_set_size_request(inner, 460, -1);
+    gtk_widget_set_margin_start(inner, 62);
+    gtk_widget_set_margin_end(inner, 62);
+    gtk_widget_set_margin_top(inner, 60);
+    gtk_widget_set_margin_bottom(inner, 56);
 
     this->modalTitleLabel = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(this->modalTitleLabel), 0.0f);
@@ -1521,11 +2576,11 @@ void MainWindow::initModalSheetOverlay(GtkOverlay* overlay) {
     gtk_label_set_line_wrap(GTK_LABEL(this->modalBodyLabel), TRUE);
     gtk_label_set_line_wrap_mode(GTK_LABEL(this->modalBodyLabel), PANGO_WRAP_WORD_CHAR);
     gtk_label_set_max_width_chars(GTK_LABEL(this->modalBodyLabel), 36);
-    gtk_widget_set_margin_top(this->modalBodyLabel, 8);
+    gtk_widget_set_margin_top(this->modalBodyLabel, 10);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->modalBodyLabel), "modal-sheet-body");
 
-    this->modalButtonRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    gtk_widget_set_margin_top(this->modalButtonRow, 24);
+    this->modalButtonRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_margin_top(this->modalButtonRow, 28);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->modalButtonRow), "modal-sheet-actions");
 
     gtk_box_pack_start(GTK_BOX(inner), this->modalTitleLabel, FALSE, FALSE, 0);
@@ -1752,7 +2807,7 @@ gboolean MainWindow::onModalCardDraw(GtkWidget* widget, cairo_t* cr, gpointer us
     const double pad = 28.0;
     const double cw = std::max(0.0, w - pad * 2.0);
     const double ch = std::max(0.0, h - pad * 2.0);
-    const double r = 16.0;
+    const double r = 18.0;
     const bool dark = self && self->darkMode;
 
     cairo_save(cr);
@@ -2007,7 +3062,10 @@ void MainWindow::notifyToolColorChanged() {
 }
 
 void MainWindow::setMenubarVisible(bool visible) {
-    gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(this->getWindow()), visible);
+    gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(this->getWindow()), FALSE);
+    if (this->appMenubarRevealer) {
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->appMenubarRevealer), visible);
+    }
 }
 
 void MainWindow::setMaximized(bool maximized) { this->maximized = maximized; }
@@ -2028,6 +3086,7 @@ auto MainWindow::getXournal() const -> XournalView* { return xournal.get(); }
 
 auto MainWindow::windowMaximizedCallback(GObject* window, GParamSpec*, MainWindow* win) -> void {
     win->setMaximized(gtk_window_is_maximized(GTK_WINDOW(window)));
+    win->refreshWinMaximizeGlyph();
 }
 
 void MainWindow::toolbarSelected(const std::string& id) {
@@ -2069,6 +3128,10 @@ void MainWindow::loadToolbar(ToolbarData* d) {
 
     this->floatingToolbox->flagRecalculateSizeRequired();
     updateTopPillVisibility();
+    if (this->toolbarWidgets[0] && d) {
+        gtk_widget_set_visible(this->toolbarWidgets[0].get(),
+                               d->getId() != "Modern Studio" && control->getSettings()->isToolbarVisible());
+    }
     applyTopPillScaleTier(this->pillScaleTier);
 }
 
@@ -2125,9 +3188,15 @@ auto MainWindow::getMenubar() const -> Menubar* { return menubar.get(); }
 
 void MainWindow::show(GtkWindow* parent) { gtk_window_present(GTK_WINDOW(this->window)); }
 
-void MainWindow::setUndoDescription(const string& description) { menubar->setUndoDescription(description); }
+void MainWindow::setUndoDescription(const string& description) {
+    menubar->setUndoDescription(description);
+    refreshUndoRedoGlyphs();
+}
 
-void MainWindow::setRedoDescription(const string& description) { menubar->setRedoDescription(description); }
+void MainWindow::setRedoDescription(const string& description) {
+    menubar->setRedoDescription(description);
+    refreshUndoRedoGlyphs();
+}
 
 auto MainWindow::getToolbarModel() const -> ToolbarModel* { return this->toolbar->getModel(); }
 
