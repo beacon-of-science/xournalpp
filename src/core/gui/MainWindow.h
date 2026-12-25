@@ -142,6 +142,7 @@ public:
     bool isStudioDockMode() const { return studioDockMode; }
     bool isTopPillVisible() const;
     int getTopPillClearance() const;
+    int getBottomHudClearance() const;
     void notifyToolColorChanged();
     void syncToolbarForToolState(bool animate = true);
     void showQuickToolToast(const std::string& label, Color accentColor, bool isEraser);
@@ -363,6 +364,8 @@ private:
     bool docModified = false;
     bool docHasDiskPath = false;
     std::string docFileExt = ".pdf";
+    std::string currentRawDocTitle = "未命名笔记.pdf";
+    void refreshHeaderDocTitleLabel();
     int headerCompactTier = -1;
     bool canUndoCached = false;
     bool canRedoCached = false;
@@ -497,6 +500,7 @@ private:
     GtkWidget* favPenCluster = nullptr;
     GtkWidget* favPenBtns[4]{};
     GtkWidget* favPenAreas[4]{};
+    int activeFavoritePenSlot = -1;
     void initFavoritePenCluster();
     void applyFavoritePenSlot(size_t idx);
     void saveCurrentToFavoritePenSlot(size_t idx);

@@ -202,14 +202,48 @@ public:
 
         GtkWidget* capRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         gtk_box_set_homogeneous(GTK_BOX(capRow), TRUE);
-        GtkWidget* btnFlat = gtk_button_new_with_label("平头（论文整行）");
-        GtkWidget* btnRound = gtk_button_new_with_label("圆头（自由圈画）");
-        gtk_button_set_relief(GTK_BUTTON(btnFlat), GTK_RELIEF_NONE);
-        gtk_button_set_relief(GTK_BUTTON(btnRound), GTK_RELIEF_NONE);
-        gtk_widget_set_can_focus(btnFlat, FALSE);
-        gtk_widget_set_can_focus(btnRound, FALSE);
-        gtk_style_context_add_class(gtk_widget_get_style_context(btnFlat), "hl-opacity-chip");
-        gtk_style_context_add_class(gtk_widget_get_style_context(btnRound), "hl-opacity-chip");
+        auto makeCapSampleBtn = [this](const char* label, bool flatCap) {
+            GtkWidget* btn = gtk_button_new();
+            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(btn, FALSE);
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "hl-opacity-chip");
+            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+            gtk_widget_set_halign(hb, GTK_ALIGN_CENTER);
+            GtkWidget* glyph = gtk_drawing_area_new();
+            gtk_widget_set_size_request(glyph, 22, 12);
+            gtk_widget_set_valign(glyph, GTK_ALIGN_CENTER);
+            struct CapGlyphCtx {
+                Control* ctrl;
+                bool flat;
+            };
+            g_signal_connect_data(
+                    glyph, "draw",
+                    G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                        auto* cg = static_cast<CapGlyphCtx*>(p);
+                        const double ww = gtk_widget_get_allocated_width(w);
+                        const double hh = gtk_widget_get_allocated_height(w);
+                        Color hlCol = ToolHandler::HIGHLIGHTER_SWATCHES[0].color;
+                        if (cg->ctrl && cg->ctrl->getToolHandler()) {
+                            hlCol = cg->ctrl->getToolHandler()->getTool(TOOL_HIGHLIGHTER).getColor();
+                        }
+                        cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, 0.85);
+                        cairo_set_line_width(cr, 7.0);
+                        cairo_set_line_cap(cr, cg->flat ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
+                        cairo_move_to(cr, cg->flat ? 2.0 : 5.0, hh * 0.5);
+                        cairo_line_to(cr, cg->flat ? ww - 2.0 : ww - 5.0, hh * 0.5);
+                        cairo_stroke(cr);
+                        return FALSE;
+                    }),
+                    new CapGlyphCtx{this->control, flatCap},
+                    [](gpointer p, GClosure*) { delete static_cast<CapGlyphCtx*>(p); }, GConnectFlags(0));
+            GtkWidget* lbl = gtk_label_new(label);
+            gtk_box_pack_start(GTK_BOX(hb), glyph, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(hb), lbl, FALSE, FALSE, 0);
+            gtk_container_add(GTK_CONTAINER(btn), hb);
+            return btn;
+        };
+        GtkWidget* btnFlat = makeCapSampleBtn("平头（论文整行）", true);
+        GtkWidget* btnRound = makeCapSampleBtn("圆头（自由圈画）", false);
         gtk_box_pack_start(GTK_BOX(capRow), btnFlat, TRUE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(capRow), btnRound, TRUE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(root), capRow, FALSE, FALSE, 0);
@@ -262,9 +296,9 @@ public:
         }
         gtk_box_pack_start(GTK_BOX(root), presets, FALSE, FALSE, 0);
 
-        // Live Multiply white-paper & crisp-black-text preview box
+        // Live Multiply white-paper & crisp-black-text two-line preview box (formula + Chinese)
         GtkWidget* preview = gtk_drawing_area_new();
-        gtk_widget_set_size_request(preview, 228, 40);
+        gtk_widget_set_size_request(preview, 228, 56);
         gtk_box_pack_start(GTK_BOX(root), preview, FALSE, FALSE, 0);
 
         struct PopoverCtx {
@@ -283,13 +317,15 @@ public:
             const bool flat = c->ctrl && c->ctrl->getSettings() && c->ctrl->getSettings()->isHighlighterFlatCap();
             if (c->btnFlat) {
                 GtkStyleContext* sc = gtk_widget_get_style_context(c->btnFlat);
-                if (flat) gtk_style_context_add_class(sc, "active");
-                else gtk_style_context_remove_class(sc, "active");
+                if (flat) gtk_style_context_add_class(sc, "hl-chip-active");
+                else gtk_style_context_remove_class(sc, "hl-chip-active");
+                gtk_widget_queue_draw(c->btnFlat);
             }
             if (c->btnRound) {
                 GtkStyleContext* sc = gtk_widget_get_style_context(c->btnRound);
-                if (!flat) gtk_style_context_add_class(sc, "active");
-                else gtk_style_context_remove_class(sc, "active");
+                if (!flat) gtk_style_context_add_class(sc, "hl-chip-active");
+                else gtk_style_context_remove_class(sc, "hl-chip-active");
+                gtk_widget_queue_draw(c->btnRound);
             }
         };
         syncCapButtons(ctx);
@@ -298,8 +334,8 @@ public:
                              auto* c = static_cast<PopoverCtx*>(p);
                              if (c && c->ctrl && c->ctrl->getSettings()) {
                                  c->ctrl->getSettings()->setHighlighterFlatCap(true);
-                                 gtk_style_context_add_class(gtk_widget_get_style_context(c->btnFlat), "active");
-                                 gtk_style_context_remove_class(gtk_widget_get_style_context(c->btnRound), "active");
+                                 gtk_style_context_add_class(gtk_widget_get_style_context(c->btnFlat), "hl-chip-active");
+                                 gtk_style_context_remove_class(gtk_widget_get_style_context(c->btnRound), "hl-chip-active");
                                  gtk_widget_queue_draw(c->preview);
                              }
                          }),
@@ -309,8 +345,8 @@ public:
                              auto* c = static_cast<PopoverCtx*>(p);
                              if (c && c->ctrl && c->ctrl->getSettings()) {
                                  c->ctrl->getSettings()->setHighlighterFlatCap(false);
-                                 gtk_style_context_remove_class(gtk_widget_get_style_context(c->btnFlat), "active");
-                                 gtk_style_context_add_class(gtk_widget_get_style_context(c->btnRound), "active");
+                                 gtk_style_context_remove_class(gtk_widget_get_style_context(c->btnFlat), "hl-chip-active");
+                                 gtk_style_context_add_class(gtk_widget_get_style_context(c->btnRound), "hl-chip-active");
                                  gtk_widget_queue_draw(c->preview);
                              }
                          }),
@@ -341,43 +377,48 @@ public:
                     cairo_set_line_width(cr, 1.0);
                     cairo_stroke(cr);
 
-                    // Crisp black text
-                    PangoLayout* layout = pango_cairo_create_layout(cr);
-                    PangoFontDescription* fd = pango_font_description_from_string("Microsoft YaHei UI 10.5");
-                    pango_layout_set_font_description(layout, fd);
-                    pango_font_description_free(fd);
-                    pango_layout_set_text(layout, "重点公式  f(x) = x² + 1", -1);
-                    int tw = 0;
-                    int th = 0;
-                    pango_layout_get_pixel_size(layout, &tw, &th);
-                    const double tx = (pw - tw) * 0.5;
-                    const double ty = (ph - th) * 0.5;
-                    cairo_set_source_rgb(cr, 0.08, 0.10, 0.13);
-                    cairo_move_to(cr, tx, ty);
-                    pango_cairo_show_layout(cr, layout);
-                    g_object_unref(layout);
+                    // Draw two sample lines: formula + Chinese text
+                    auto drawSampleLine = [&](const char* txt, double cy, double fontPt, double bandW) {
+                        PangoLayout* layout = pango_cairo_create_layout(cr);
+                        PangoFontDescription* fd = pango_font_description_from_string("Microsoft YaHei UI");
+                        pango_font_description_set_absolute_size(fd, fontPt * PANGO_SCALE);
+                        pango_layout_set_font_description(layout, fd);
+                        pango_font_description_free(fd);
+                        pango_layout_set_text(layout, txt, -1);
+                        int tw = 0;
+                        int th = 0;
+                        pango_layout_get_pixel_size(layout, &tw, &th);
+                        const double tx = (pw - tw) * 0.5;
+                        const double ty = cy - th * 0.5;
+                        cairo_set_source_rgb(cr, 0.08, 0.10, 0.13);
+                        cairo_move_to(cr, tx, ty);
+                        pango_cairo_show_layout(cr, layout);
+                        g_object_unref(layout);
 
-                    // Real Multiply highlighter band showing black text stays razor sharp
-                    Color hlCol = ToolHandler::HIGHLIGHTER_SWATCHES[0].color;
-                    double alpha = 0.40;
-                    if (c && c->ctrl && c->ctrl->getToolHandler()) {
-                        ToolHandler* thdl = c->ctrl->getToolHandler();
-                        hlCol = thdl->getTool(TOOL_HIGHLIGHTER).getColor();
-                        alpha = thdl->getHighlighterOpacityAlpha() / 255.0;
-                    }
-                    cairo_save(cr);
-                    cairo_set_operator(cr, CAIRO_OPERATOR_MULTIPLY);
-                    const bool isFlat = !c || !c->ctrl || !c->ctrl->getSettings() ||
-                                        c->ctrl->getSettings()->isHighlighterFlatCap();
-                    const double bx0 = std::max(18.0, tx - 4.0);
-                    const double bx1 = std::min(static_cast<double>(pw - 18), tx + tw + 4.0);
-                    cairo_set_line_width(cr, 18.0);
-                    cairo_set_line_cap(cr, isFlat ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
-                    cairo_move_to(cr, bx0, ph * 0.5);
-                    cairo_line_to(cr, bx1, ph * 0.5);
-                    cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, alpha);
-                    cairo_stroke(cr);
-                    cairo_restore(cr);
+                        Color hlCol = ToolHandler::HIGHLIGHTER_SWATCHES[0].color;
+                        double alpha = 0.40;
+                        if (c && c->ctrl && c->ctrl->getToolHandler()) {
+                            ToolHandler* thdl = c->ctrl->getToolHandler();
+                            hlCol = thdl->getTool(TOOL_HIGHLIGHTER).getColor();
+                            alpha = thdl->getHighlighterOpacityAlpha() / 255.0;
+                        }
+                        cairo_save(cr);
+                        cairo_set_operator(cr, CAIRO_OPERATOR_MULTIPLY);
+                        const bool isFlat = !c || !c->ctrl || !c->ctrl->getSettings() ||
+                                            c->ctrl->getSettings()->isHighlighterFlatCap();
+                        const double bx0 = std::max(16.0, tx - 4.0);
+                        const double bx1 = std::min(static_cast<double>(pw - 16), tx + tw + 4.0);
+                        cairo_set_line_width(cr, bandW);
+                        cairo_set_line_cap(cr, isFlat ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
+                        cairo_move_to(cr, bx0, cy);
+                        cairo_line_to(cr, bx1, cy);
+                        cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, alpha);
+                        cairo_stroke(cr);
+                        cairo_restore(cr);
+                    };
+
+                    drawSampleLine("重点公式  f(x) = x² + 1", ph * 0.33, 13.0, 15.0);
+                    drawSampleLine("脑电信号在 500 Hz 下采样", ph * 0.71, 11.5, 13.5);
 
                     return FALSE;
                 }),
@@ -444,6 +485,17 @@ public:
                              c->syncing = true;
                              gtk_range_set_value(GTK_RANGE(c->scale), pct);
                              c->syncing = false;
+                             const bool flat = c->ctrl->getSettings() && c->ctrl->getSettings()->isHighlighterFlatCap();
+                             if (c->btnFlat) {
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(c->btnFlat);
+                                 if (flat) gtk_style_context_add_class(sc, "hl-chip-active");
+                                 else gtk_style_context_remove_class(sc, "hl-chip-active");
+                             }
+                             if (c->btnRound) {
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(c->btnRound);
+                                 if (!flat) gtk_style_context_add_class(sc, "hl-chip-active");
+                                 else gtk_style_context_remove_class(sc, "hl-chip-active");
+                             }
                              std::string txt = std::to_string(pct) + "%";
                              gtk_label_set_text(GTK_LABEL(c->valLabel), txt.c_str());
                              for (GtkWidget* pb: c->presetBtns) {

@@ -313,8 +313,8 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_widget_hide(this->jumpBackBtn);
     gtk_widget_hide(this->jumpBackSep);
 
-    // Prominent Drawboard-style quick zoom buttons: "自适应" & "100% 原大"
-    this->fitWidthBtn = gtk_toggle_button_new_with_label("自适应");
+    // Compact Drawboard-style quick zoom buttons: "适宽" (with "100% 原大" shown on wide viewports)
+    this->fitWidthBtn = gtk_toggle_button_new_with_label("适宽");
     gtk_button_set_relief(GTK_BUTTON(this->fitWidthBtn), GTK_RELIEF_NORMAL);
     gtk_widget_set_can_focus(this->fitWidthBtn, FALSE);
     gtk_widget_set_tooltip_text(this->fitWidthBtn, "自适应页面宽度缩放（随窗口/侧栏自动适配最佳阅读宽度）");
@@ -742,15 +742,39 @@ void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
         }
     }
     if (viewportWidth > 80) {
-        const bool show100 = (viewportWidth >= StudioDpi::dp(540.0, refWin));
-        const bool showFitAndStep = (viewportWidth >= StudioDpi::dp(420.0, refWin));
-        if (this->zoom100Btn) gtk_widget_set_visible(this->zoom100Btn, show100);
-        if (this->fitWidthBtn) gtk_widget_set_visible(this->fitWidthBtn, showFitAndStep);
-        if (this->sepZoomFit) gtk_widget_set_visible(this->sepZoomFit, showFitAndStep);
-        if (this->btnZoomOut) gtk_widget_set_visible(this->btnZoomOut, showFitAndStep);
-        if (this->btnZoomIn) gtk_widget_set_visible(this->btnZoomIn, showFitAndStep);
+        const bool showWideControls = (viewportWidth >= StudioDpi::dp(920.0, refWin));
+        const bool showFit = (viewportWidth >= StudioDpi::dp(340.0, refWin));
+        if (this->zoom100Btn) gtk_widget_set_visible(this->zoom100Btn, showWideControls);
+        if (this->btnZoomOut) gtk_widget_set_visible(this->btnZoomOut, showWideControls);
+        if (this->btnZoomIn) gtk_widget_set_visible(this->btnZoomIn, showWideControls);
+        if (this->fitWidthBtn) gtk_widget_set_visible(this->fitWidthBtn, showFit);
+        if (this->sepZoomFit) gtk_widget_set_visible(this->sepZoomFit, showFit);
     }
     updateBottomMargin();
+}
+
+int FloatingHud::getBottomClearancePx() const {
+    if (this->suppressed || !this->container) {
+        return StudioDpi::dp(20.0, this->mainWindow ? this->mainWindow->getWindow() : nullptr);
+    }
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    int bottomMargin = StudioDpi::dp(HUD_BASE_MARGIN_BOTTOM, refWin);
+    if (this->searchBarVisible) {
+        const int barH = this->searchBarHeight > 20 ? this->searchBarHeight : StudioDpi::dp(58.0, refWin);
+        bottomMargin = StudioDpi::dp(HUD_BASE_MARGIN_BOTTOM, refWin) + barH + StudioDpi::dp(HUD_SEARCH_GAP, refWin);
+    }
+    const int hudH = std::max(gtk_widget_get_allocated_height(this->container), StudioDpi::dp(54.0, refWin));
+    return hudH + bottomMargin + StudioDpi::dp(14.0, refWin);
+}
+
+void FloatingHud::collapseTemporarilyForTarget() {
+    if (!this->container || this->popoverOpen || this->suppressed) {
+        return;
+    }
+    this->hiddenForPenOrSearch = true;
+    stopAutoHideTimer();
+    gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
+    fadeTo(0.0, isReduceMotionEnabled() ? 0 : 110);
 }
 
 void FloatingHud::setSearchBarVisible(bool visible, int barHeight) {
@@ -912,8 +936,9 @@ void FloatingHud::notifyActivity() {
     if (!this->container || this->suppressed) {
         return;
     }
+    this->hiddenForPenOrSearch = false;
     gtk_overlay_set_overlay_pass_through(this->overlay, this->container, FALSE);
-    fadeTo(0.98, FADE_IN_MS);
+    fadeTo(1.0, FADE_IN_MS);
     scheduleAutoHide();
 }
 
@@ -921,13 +946,24 @@ void FloatingHud::notifyPenDown() {
     if (!this->container || this->popoverOpen || this->suppressed) {
         return;
     }
+    this->hiddenForPenOrSearch = true;
     stopAutoHideTimer();
     if (this->jumpBackTimerId != 0) {
         g_source_remove(this->jumpBackTimerId);
         this->jumpBackTimerId = 0;
     }
+    gtk_overlay_set_overlay_pass_through(this->overlay, this->container, TRUE);
+    fadeTo(0.0, isReduceMotionEnabled() ? 0 : 110);
+}
+
+void FloatingHud::notifyPenUp() {
+    if (!this->container || this->suppressed || !this->hiddenForPenOrSearch) {
+        return;
+    }
+    this->hiddenForPenOrSearch = false;
     gtk_overlay_set_overlay_pass_through(this->overlay, this->container, FALSE);
-    fadeTo(0.38, isReduceMotionEnabled() ? 0 : PEN_DOWN_FADE_OUT_MS);
+    fadeTo(1.0, isReduceMotionEnabled() ? 0 : FADE_IN_MS);
+    scheduleAutoHide();
 }
 
 void FloatingHud::stopFade() {
@@ -966,7 +1002,8 @@ void FloatingHud::fadeTo(double targetOpacity, int durationMs) {
     if (targetOpacity > 0.01 && !gtk_widget_get_visible(this->container)) {
         this->currOpacity = 0.0;
         gtk_widget_set_opacity(this->container, 0.0);
-        gtk_widget_show_all(this->container);
+        gtk_widget_show(this->container);
+        refreshForDpiAndWidth();
     }
     if (isReduceMotionEnabled() || durationMs <= 0) {
         stopFade();

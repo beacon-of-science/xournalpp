@@ -71,7 +71,8 @@ public:
     /// Builds deterministic SHA-256 cache key.
     static std::string makeCacheKey(const std::string& cleanedText, const std::string& targetLang,
                                     const std::string& providerId, const std::string& domainId,
-                                    bool includeContext, const std::string& sessionGlossarySig);
+                                    bool includeContext, const std::string& sessionGlossarySig,
+                                    const std::string& extraContextSig = {});
 
 private:
     LocalAcademicStore() = default;

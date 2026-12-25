@@ -848,11 +848,11 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
             if (madeTextSelection) {
                 const auto& tcfg = control->getSettings()->getTranslateConfig();
                 if (tcfg.autoTranslateOnSelect && control->getWindow()->isReaderMode()) {
-                    showPdfToolbox(pos);
+                    pdfToolbox->hide();
                     auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
                     auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
                     pdfToolbox->setPosition(q.x, q.y);
-                    pdfToolbox->triggerTranslate(/*hideToolbox=*/false);
+                    pdfToolbox->triggerTranslate(/*hideToolbox=*/true);
                 } else {
                     showPdfToolbox(pos);
                 }

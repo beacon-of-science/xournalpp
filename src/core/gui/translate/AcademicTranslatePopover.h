@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 
 #include <gtk/gtk.h>
@@ -70,6 +71,12 @@ private:
     GtkWidget* card = nullptr;
     GtkWidget* headerRow = nullptr;
     GtkWidget* headerTitleLabel = nullptr;
+    GtkWidget* sourceMetaLabel = nullptr;
+    GtkWidget* selectionActionBox = nullptr;
+    GtkWidget* btnSelHighlight = nullptr;
+    GtkWidget* selHlDot = nullptr;
+    GtkWidget* btnSelUnderline = nullptr;
+    GtkWidget* btnSelCopy = nullptr;
     GtkWidget* btnModeChip = nullptr;
     GtkWidget* btnPin = nullptr;
 
@@ -91,6 +98,10 @@ private:
     GtkWidget* btnSaveNote = nullptr;
 
     guint lookupDebounceId = 0;
+
+    void setSourceMeta(const std::string& text);
+    void schedulePostLayoutRelocate();
+    std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
 
     bool visible = false;
     bool pinnedRight = false;

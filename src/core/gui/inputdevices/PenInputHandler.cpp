@@ -442,6 +442,11 @@ auto PenInputHandler::actionEnd(InputEvent const& event) -> bool {
     }
 
     if (cancelAction) {
+        if (auto* win = xournal->view->getControl()->getWindow()) {
+            if (auto* hud = win->getFloatingHud()) {
+                hud->notifyPenUp();
+            }
+        }
         // Cancel the sequence and trigger the necessary action
         XojPageView* pageUnderTap = this->sequenceStartPage ? this->sequenceStartPage : getPageAtCurrentPosition(event);
         if (pageUnderTap) {
@@ -504,6 +509,12 @@ auto PenInputHandler::actionEnd(InputEvent const& event) -> bool {
     }
 
     this->inputRunning = false;
+
+    if (auto* win = xournal->view->getControl()->getWindow()) {
+        if (auto* hud = win->getFloatingHud()) {
+            hud->notifyPenUp();
+        }
+    }
 
     return false;
 }

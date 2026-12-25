@@ -152,12 +152,42 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
     const double m = std::clamp(d->hlMorph, 0.0, 1.0);
 
-    // Draw pen solid/dashed round-capped ink segment
+    // Draw pen solid/dashed round-capped ink segment on an adaptive sample-paper backing pill
     if (m < 0.99) {
         const double penVis = 1.0 - m;
-        const double segHalfW = 11.8;
-        const double baseAlpha = active ? 1.0 : 0.56;
+        const double segHalfW = std::min(11.8, std::max(7.5, width * 0.34));
+        const double baseAlpha = active ? 1.0 : 0.85;
         const double effAlpha = baseAlpha * penVis;
+
+        // Adaptive sample-paper capsule whenever ink nearly matches toolbar background
+        const bool needLightPaper = dark && lum < 0.30;
+        const bool needDarkPaper = !dark && lum > 0.72;
+        if (needLightPaper || needDarkPaper) {
+            const double pw = std::min(static_cast<double>(width) - 2.0, segHalfW * 2.0 + 9.0);
+            const double ph = std::min(static_cast<double>(height) - 4.0, std::max(14.0, d->penHeight + 10.0));
+            const double px = cx - pw * 0.5;
+            const double py = cy - ph * 0.5;
+            const double rad = std::min(6.0, ph * 0.45);
+            cairo_save(cr);
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, px + pw - rad, py + rad, rad, -M_PI * 0.5, 0.0);
+            cairo_arc(cr, px + pw - rad, py + ph - rad, rad, 0.0, M_PI * 0.5);
+            cairo_arc(cr, px + rad, py + ph - rad, rad, M_PI * 0.5, M_PI);
+            cairo_arc(cr, px + rad, py + rad, rad, M_PI, M_PI * 1.5);
+            cairo_close_path(cr);
+            if (needLightPaper) {
+                cairo_set_source_rgba(cr, 0.945, 0.961, 0.976, 0.94 * penVis);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0.06, 0.09, 0.16, 0.16 * penVis);
+            } else {
+                cairo_set_source_rgba(cr, 0.157, 0.192, 0.251, 0.94 * penVis);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18 * penVis);
+            }
+            cairo_set_line_width(cr, 0.85);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
 
         cairo_save(cr);
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -173,21 +203,6 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                 }
             }
             cairo_set_dash(cr, scaled.data(), static_cast<int>(scaled.size()), 0.0);
-        }
-
-        // Subtle outer halo when ink nearly matches toolbar background
-        if (dark && lum < 0.14) {
-            cairo_set_source_rgba(cr, 0.886, 0.910, 0.941, 0.44 * effAlpha);
-            cairo_set_line_width(cr, d->penHeight + 2.0);
-            cairo_move_to(cr, cx - segHalfW, cy);
-            cairo_line_to(cr, cx + segHalfW, cy);
-            cairo_stroke(cr);
-        } else if (!dark && lum > 0.85) {
-            cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.40 * effAlpha);
-            cairo_set_line_width(cr, d->penHeight + 1.8);
-            cairo_move_to(cr, cx - segHalfW, cy);
-            cairo_line_to(cr, cx + segHalfW, cy);
-            cairo_stroke(cr);
         }
 
         cairo_set_source_rgba(cr, r, g, b, effAlpha);

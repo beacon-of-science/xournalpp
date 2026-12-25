@@ -69,7 +69,7 @@ std::string formatLocalNow() {
 GtkWidget* makeColorAccentStrip(uint32_t rgb, int widthPx) {
     GtkWidget* da = gtk_drawing_area_new();
     gtk_widget_set_size_request(da, widthPx, -1);
-    gtk_widget_set_vexpand(da, TRUE);
+    gtk_widget_set_vexpand(da, FALSE);
     gtk_widget_set_valign(da, GTK_ALIGN_FILL);
     gtk_widget_set_margin_end(da, widthPx);
     g_object_set_data(G_OBJECT(da), "strip-rgb", GUINT_TO_POINTER(rgb & 0x00FFFFFFU));
@@ -119,6 +119,64 @@ GtkWidget* makeColorDot(uint32_t rgb, int px) {
                          return FALSE;
                      }),
                      nullptr);
+    return da;
+}
+
+enum class AnnotGlyph { Edit, Delete };
+
+GtkWidget* makeAnnotActionIcon(AnnotGlyph glyph, int szPx) {
+    GtkWidget* da = gtk_drawing_area_new();
+    gtk_widget_set_size_request(da, szPx, szPx);
+    gtk_widget_set_halign(da, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(da, GTK_ALIGN_CENTER);
+    g_object_set_data(G_OBJECT(da), "annot-glyph", GINT_TO_POINTER(static_cast<int>(glyph)));
+    g_signal_connect(
+            da, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                const auto g = static_cast<AnnotGlyph>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "annot-glyph")));
+                const double ww = gtk_widget_get_allocated_width(w);
+                const double hh = gtk_widget_get_allocated_height(w);
+                GtkStyleContext* sc = gtk_widget_get_style_context(w);
+                GdkRGBA col{};
+                gtk_style_context_get_color(sc, gtk_widget_get_state_flags(w), &col);
+                cairo_set_source_rgba(cr, col.red, col.green, col.blue, col.alpha);
+                const double s = std::min(ww, hh) / 16.0;
+                cairo_translate(cr, (ww - 16.0 * s) * 0.5, (hh - 16.0 * s) * 0.5);
+                cairo_scale(cr, s, s);
+                cairo_set_line_width(cr, 1.45);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                if (g == AnnotGlyph::Edit) {
+                    cairo_move_to(cr, 3.0, 11.2);
+                    cairo_line_to(cr, 10.6, 3.6);
+                    cairo_line_to(cr, 12.6, 5.6);
+                    cairo_line_to(cr, 5.0, 13.2);
+                    cairo_line_to(cr, 2.6, 13.6);
+                    cairo_close_path(cr);
+                    cairo_stroke(cr);
+                    cairo_move_to(cr, 9.2, 5.0);
+                    cairo_line_to(cr, 11.2, 7.0);
+                    cairo_stroke(cr);
+                } else {
+                    cairo_move_to(cr, 3.2, 4.6);
+                    cairo_line_to(cr, 12.8, 4.6);
+                    cairo_move_to(cr, 6.2, 4.6);
+                    cairo_line_to(cr, 6.6, 2.9);
+                    cairo_line_to(cr, 9.4, 2.9);
+                    cairo_line_to(cr, 9.8, 4.6);
+                    cairo_move_to(cr, 4.4, 4.6);
+                    cairo_line_to(cr, 5.0, 13.2);
+                    cairo_line_to(cr, 11.0, 13.2);
+                    cairo_line_to(cr, 11.6, 4.6);
+                    cairo_move_to(cr, 6.8, 7.2);
+                    cairo_line_to(cr, 6.8, 10.8);
+                    cairo_move_to(cr, 9.2, 7.2);
+                    cairo_line_to(cr, 9.2, 10.8);
+                    cairo_stroke(cr);
+                }
+                return FALSE;
+            }),
+            nullptr);
     return da;
 }
 
@@ -183,11 +241,11 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_box_pack_start(GTK_BOX(topRow), this->moreBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->rootBox), topRow, FALSE, FALSE, 0);
 
-    // Row 2: Drawboard-style 3x2 uniform rounded pill grid (no orphan 5+1 wrap)
+    // Row 2: Drawboard-style 3x2 uniform rounded pill grid (compact & calm)
     this->typeRow = gtk_grid_new();
     gtk_grid_set_column_homogeneous(GTK_GRID(this->typeRow), TRUE);
-    gtk_grid_set_row_spacing(GTK_GRID(this->typeRow), StudioDpi::dp(6.0, refWin));
-    gtk_grid_set_column_spacing(GTK_GRID(this->typeRow), StudioDpi::dp(6.0, refWin));
+    gtk_grid_set_row_spacing(GTK_GRID(this->typeRow), StudioDpi::dp(4.0, refWin));
+    gtk_grid_set_column_spacing(GTK_GRID(this->typeRow), StudioDpi::dp(4.0, refWin));
     gtk_style_context_add_class(gtk_widget_get_style_context(this->typeRow), "sidebar-annot-filter-bar");
 
     static const char* kTypeLabels[6] = {"全部", "高亮", "下划线", "便签", "译注", "手写"};
@@ -268,6 +326,8 @@ SidebarAnnotationsPage::SidebarAnnotationsPage(Control* control): AbstractSideba
     gtk_widget_set_vexpand(this->scrollWin, TRUE);
 
     this->listBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(8.0, refWin));
+    gtk_widget_set_vexpand(this->listBox, FALSE);
+    gtk_widget_set_valign(this->listBox, GTK_ALIGN_START);
     gtk_container_add(GTK_CONTAINER(this->scrollWin), this->listBox);
     gtk_box_pack_start(GTK_BOX(this->rootBox), this->scrollWin, TRUE, TRUE, 0);
     gtk_widget_show_all(this->rootBox);
@@ -909,15 +969,18 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_container_add(GTK_CONTAINER(jumpBtn), cardBody);
             connectJump(jumpBtn, new JumpCtx{this, u.pageIdx, ax, ay, pr, false, false});
 
-            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-            GtkWidget* btnEdit = gtk_button_new_with_label("✎");
+            const int icoSz = StudioDpi::dp(14.0, this->rootBox);
+            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            GtkWidget* btnEdit = gtk_button_new();
+            gtk_container_add(GTK_CONTAINER(btnEdit), makeAnnotActionIcon(AnnotGlyph::Edit, icoSz));
             gtk_button_set_relief(GTK_BUTTON(btnEdit), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btnEdit, FALSE);
             gtk_widget_set_tooltip_text(btnEdit, "定位并编辑标记");
-            gtk_style_context_add_class(gtk_widget_get_style_context(btnEdit), "sidebar-annot-del");
+            gtk_style_context_add_class(gtk_widget_get_style_context(btnEdit), "sidebar-annot-act");
             connectJump(btnEdit, new JumpCtx{this, u.pageIdx, ax, ay, pr, true, false});
 
-            GtkWidget* btnDel = gtk_button_new_with_label("×");
+            GtkWidget* btnDel = gtk_button_new();
+            gtk_container_add(GTK_CONTAINER(btnDel), makeAnnotActionIcon(AnnotGlyph::Delete, icoSz));
             gtk_button_set_relief(GTK_BUTTON(btnDel), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btnDel, FALSE);
             gtk_widget_set_tooltip_text(btnDel, "删除标记");
@@ -992,15 +1055,18 @@ void SidebarAnnotationsPage::rebuildList() {
             gtk_container_add(GTK_CONTAINER(jumpBtn), cardBody);
             connectJump(jumpBtn, new JumpCtx{this, u.pageIdx, note.x + 8.0, note.y + 8.0, pr, false, false});
 
-            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-            GtkWidget* btnEdit = gtk_button_new_with_label("✎");
+            const int icoSz = StudioDpi::dp(14.0, this->rootBox);
+            GtkWidget* actCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            GtkWidget* btnEdit = gtk_button_new();
+            gtk_container_add(GTK_CONTAINER(btnEdit), makeAnnotActionIcon(AnnotGlyph::Edit, icoSz));
             gtk_button_set_relief(GTK_BUTTON(btnEdit), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btnEdit, FALSE);
             gtk_widget_set_tooltip_text(btnEdit, "定位并编辑便签");
-            gtk_style_context_add_class(gtk_widget_get_style_context(btnEdit), "sidebar-annot-del");
+            gtk_style_context_add_class(gtk_widget_get_style_context(btnEdit), "sidebar-annot-act");
             connectJump(btnEdit, new JumpCtx{this, u.pageIdx, note.x + 8.0, note.y + 8.0, pr, false, true});
 
-            GtkWidget* btnDel = gtk_button_new_with_label("×");
+            GtkWidget* btnDel = gtk_button_new();
+            gtk_container_add(GTK_CONTAINER(btnDel), makeAnnotActionIcon(AnnotGlyph::Delete, icoSz));
             gtk_button_set_relief(GTK_BUTTON(btnDel), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btnDel, FALSE);
             gtk_widget_set_tooltip_text(btnDel, "删除便签");

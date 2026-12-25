@@ -152,48 +152,7 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
                 return FALSE;
             }
             auto* self = static_cast<PdfFloatingToolbox*>(p);
-            Settings* s = (self && self->theMainWindow && self->theMainWindow->getControl())
-                                  ? self->theMainWindow->getControl()->getSettings()
-                                  : nullptr;
-            if (!s) {
-                return FALSE;
-            }
-            GtkWidget* menu = gtk_menu_new();
-            struct SwCtx {
-                PdfFloatingToolbox* self;
-                uint32_t col;
-            };
-            for (const auto& sw: ToolHandler::HIGHLIGHTER_SWATCHES) {
-                GtkWidget* mi = gtk_menu_item_new_with_label(sw.name);
-                auto onSw = +[](GtkMenuItem*, gpointer cp) {
-                    auto* c = static_cast<SwCtx*>(cp);
-                    c->self->theMainWindow->getControl()->getSettings()->setPdfTextMarkupColor(
-                            static_cast<uint32_t>(c->col) | 0xFF000000U);
-                    c->self->refreshHighlightColorDot();
-                };
-                g_signal_connect_data(
-                        mi, "activate", G_CALLBACK(onSw),
-                        new SwCtx{self, static_cast<uint32_t>(sw.color)},
-                        [](gpointer cp, GClosure*) { delete static_cast<SwCtx*>(cp); }, GConnectFlags(0));
-                gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi);
-            }
-            gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-            const bool hlFirst = s->isPdfToolboxHighlightFirst();
-            GtkWidget* miOrder = gtk_menu_item_new_with_label(hlFirst ? "将「翻译」排在首位" : "将「高亮」排在首位");
-            g_signal_connect(miOrder, "activate",
-                             G_CALLBACK(+[](GtkMenuItem*, gpointer cp) {
-                                 auto* selfPtr = static_cast<PdfFloatingToolbox*>(cp);
-                                 Settings* st = selfPtr->theMainWindow->getControl()->getSettings();
-                                 st->setPdfToolboxHighlightFirst(!st->isPdfToolboxHighlightFirst());
-                                 selfPtr->applyPillOrder();
-                             }),
-                             self);
-            gtk_menu_shell_append(GTK_MENU_SHELL(menu), miOrder);
-
-            gtk_widget_show_all(menu);
-            g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
-            gtk_menu_popup_at_widget(GTK_MENU(menu), w, GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
-                                     reinterpret_cast<const GdkEvent*>(ev));
+            self->openHighlightColorMenu(w, reinterpret_cast<const GdkEvent*>(ev));
             return TRUE;
         };
         g_signal_connect(this->btnHl, "button-press-event", G_CALLBACK(onHlRightClick), this);
@@ -389,6 +348,68 @@ bool PdfFloatingToolbox::triggerTranslate(bool hideToolbox) {
     }
     pop->showForSelection(pageIdx, pdfPageNr, text, anchor, wx, wy);
     return true;
+}
+
+bool PdfFloatingToolbox::applySelectionMarkup(PdfMarkupKind kind) {
+    if (!this->pdfElemSelection) {
+        return false;
+    }
+    createTextMarkup(kind);
+    userCancelSelection();
+    return true;
+}
+
+bool PdfFloatingToolbox::copySelectionAndClear() {
+    if (!this->pdfElemSelection) {
+        return false;
+    }
+    copyTextToClipboard();
+    userCancelSelection();
+    return true;
+}
+
+void PdfFloatingToolbox::openHighlightColorMenu(GtkWidget* anchorWidget, const GdkEvent* ev) {
+    Settings* s = (this->theMainWindow && this->theMainWindow->getControl())
+                          ? this->theMainWindow->getControl()->getSettings()
+                          : nullptr;
+    if (!s || !anchorWidget) {
+        return;
+    }
+    GtkWidget* menu = gtk_menu_new();
+    struct SwCtx {
+        PdfFloatingToolbox* self;
+        uint32_t col;
+    };
+    for (const auto& sw: ToolHandler::HIGHLIGHTER_SWATCHES) {
+        GtkWidget* mi = gtk_menu_item_new_with_label(sw.name);
+        auto onSw = +[](GtkMenuItem*, gpointer cp) {
+            auto* c = static_cast<SwCtx*>(cp);
+            c->self->theMainWindow->getControl()->getSettings()->setPdfTextMarkupColor(
+                    static_cast<uint32_t>(c->col) | 0xFF000000U);
+            c->self->refreshHighlightColorDot();
+        };
+        g_signal_connect_data(
+                mi, "activate", G_CALLBACK(onSw),
+                new SwCtx{this, static_cast<uint32_t>(sw.color)},
+                [](gpointer cp, GClosure*) { delete static_cast<SwCtx*>(cp); }, GConnectFlags(0));
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi);
+    }
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    const bool hlFirst = s->isPdfToolboxHighlightFirst();
+    GtkWidget* miOrder = gtk_menu_item_new_with_label(hlFirst ? "将「翻译」排在首位" : "将「高亮」排在首位");
+    g_signal_connect(miOrder, "activate",
+                     G_CALLBACK(+[](GtkMenuItem*, gpointer cp) {
+                         auto* selfPtr = static_cast<PdfFloatingToolbox*>(cp);
+                         Settings* st = selfPtr->theMainWindow->getControl()->getSettings();
+                         st->setPdfToolboxHighlightFirst(!st->isPdfToolboxHighlightFirst());
+                         selfPtr->applyPillOrder();
+                     }),
+                     this);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), miOrder);
+
+    gtk_widget_show_all(menu);
+    g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
+    gtk_menu_popup_at_widget(GTK_MENU(menu), anchorWidget, GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, ev);
 }
 
 void PdfFloatingToolbox::translateCb(GtkButton*, PdfFloatingToolbox* pft) {

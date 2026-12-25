@@ -432,6 +432,7 @@ public:
 
     struct TranslateConfig {
         std::string provider = "smart_free";  // smart_free|edge_free|offline_local|deepseek|qwen|siliconflow|baidu|youdao|ollama|custom_openai
+        std::string lastOnlineProvider = "smart_free";
         std::string targetLang = "简体中文";
         std::string domainGlossary = "eeg_bci";  // eeg_bci|cs_ai|math_phys|general|off
         bool enableLocalCache = true;

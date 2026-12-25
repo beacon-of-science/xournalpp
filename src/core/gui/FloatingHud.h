@@ -31,6 +31,9 @@ public:
     void updatePageInfo(size_t currentPage, size_t pageCount);
     void notifyActivity();
     void notifyPenDown();
+    void notifyPenUp();
+    void collapseTemporarilyForTarget();
+    int getBottomClearancePx() const;
     void setSuppressed(bool suppressed);
     void transitionForWorkspaceMode(bool toReading);
     void showJumpBack(size_t fromPageIdx);
@@ -112,6 +115,7 @@ private:
     bool modeIsDock = false;
     bool searchBarVisible = false;
     bool searchNavigating = false;
+    bool hiddenForPenOrSearch = false;
     int searchBarHeight = 0;
     GtkWidget* searchBarWidget = nullptr;
     gulong searchAllocHandlerId = 0;

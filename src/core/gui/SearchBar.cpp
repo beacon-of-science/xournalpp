@@ -63,7 +63,11 @@ bool hasNonWhitespace(const std::string& s) {
     return false;
 }
 
-std::string makeMarkupSnippet(const std::string& rawPageText, size_t matchBytePos, size_t matchByteLen) {
+std::string makeMarkupSnippet(const std::string& rawPageText, size_t matchBytePos, size_t matchByteLen,
+                              bool darkTheme) {
+    const char* spanOpen = darkTheme
+                                   ? "<span weight='bold' foreground='#D6E4FF' background='#2B3F66'>"
+                                   : "<span weight='bold' foreground='#1956C3' background='#E7EFFF'>";
     const char* begin = rawPageText.c_str();
     const char* end = begin + rawPageText.size();
     const char* mStart = begin + std::min(matchBytePos, rawPageText.size());
@@ -71,8 +75,7 @@ std::string makeMarkupSnippet(const std::string& rawPageText, size_t matchBytePo
 
     if (!g_utf8_validate(begin, static_cast<gssize>(rawPageText.size()), nullptr)) {
         gchar* esc = g_markup_escape_text(collapseWhitespace(rawPageText.substr(matchBytePos, matchByteLen)).c_str(), -1);
-        std::string res = std::string("<span weight='bold' foreground='#295FCF' background='#E7EFFF'>") +
-                          (esc ? esc : "") + "</span>";
+        std::string res = std::string(spanOpen) + (esc ? esc : "") + "</span>";
         g_free(esc);
         return res;
     }
@@ -97,7 +100,7 @@ std::string makeMarkupSnippet(const std::string& rawPageText, size_t matchBytePo
     std::string markup;
     if (ctxStart > begin) markup += "…";
     if (ePre) markup += ePre;
-    markup += "<span weight='bold' foreground='#295FCF' background='#E7EFFF'>";
+    markup += spanOpen;
     if (eMid) markup += eMid;
     markup += "</span>";
     if (ePost) markup += ePost;
@@ -109,13 +112,19 @@ std::string makeMarkupSnippet(const std::string& rawPageText, size_t matchBytePo
     return markup;
 }
 
-std::string makeFallbackMarkup(const std::string& query, size_t occInPage) {
+std::string makeFallbackMarkup(const std::string& query, size_t occInPage, bool darkTheme) {
+    const char* spanOpen = darkTheme
+                                   ? "<span weight='bold' foreground='#D6E4FF' background='#2B3F66'>"
+                                   : "<span weight='bold' foreground='#1956C3' background='#E7EFFF'>";
+    const char* mutedOpen = darkTheme ? "<span foreground='#94A3B8'>" : "<span foreground='#64748B'>";
     gchar* esc = g_markup_escape_text(query.c_str(), -1);
-    std::string out = "<span weight='bold' foreground='#295FCF' background='#E7EFFF'>";
+    std::string out = spanOpen;
     if (esc) {
         out += esc;
     }
-    out += "</span>  <span foreground='#64748B'>（页内第 " + std::to_string(occInPage) + " 处）</span>";
+    out += "</span>  ";
+    out += mutedOpen;
+    out += "（页内第 " + std::to_string(occInPage) + " 处）</span>";
     g_free(esc);
     return out;
 }
@@ -497,12 +506,13 @@ void SearchBar::scanPageRange(size_t startPage, size_t endPage, uint64_t gen) {
                 combined += layerText;
             }
             const auto textPositions = collectMatchPositions(combined, this->activeQuery, this->caseSensitive);
+            const bool darkTheme = this->control->getWindow() && this->control->getWindow()->isDarkTheme();
             for (size_t k = 0; k < pageRects.size(); ++k) {
                 std::string snippet;
                 if (k < textPositions.size()) {
-                    snippet = makeMarkupSnippet(combined, textPositions[k], this->activeQuery.size());
+                    snippet = makeMarkupSnippet(combined, textPositions[k], this->activeQuery.size(), darkTheme);
                 } else {
-                    snippet = makeFallbackMarkup(this->activeQuery, k + 1);
+                    snippet = makeFallbackMarkup(this->activeQuery, k + 1, darkTheme);
                 }
                 this->allHits.push_back({i, k + 1, std::move(snippet), pageRects[k]});
             }

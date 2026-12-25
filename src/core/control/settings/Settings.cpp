@@ -531,6 +531,14 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->mousePanStylusWrite = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateProvider")) == 0) {
         this->translateConfig.provider = reinterpret_cast<const char*>(value);
+        if (!this->translateConfig.provider.empty() && this->translateConfig.provider != "offline_local") {
+            this->translateConfig.lastOnlineProvider = this->translateConfig.provider;
+        }
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateLastOnlineProvider")) == 0) {
+        std::string lastP = reinterpret_cast<const char*>(value);
+        if (!lastP.empty() && lastP != "offline_local") {
+            this->translateConfig.lastOnlineProvider = std::move(lastP);
+        }
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateDomainGlossary")) == 0) {
         this->translateConfig.domainGlossary = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateEnableLocalCache")) == 0) {
@@ -1310,7 +1318,11 @@ void Settings::save() {
     SAVE_BOOL_PROP(reduceMotion);
     SAVE_BOOL_PROP(mousePanStylusWrite);
 
+    if (!this->translateConfig.provider.empty() && this->translateConfig.provider != "offline_local") {
+        this->translateConfig.lastOnlineProvider = this->translateConfig.provider;
+    }
     saveProperty("translateProvider", this->translateConfig.provider.c_str(), root);
+    saveProperty("translateLastOnlineProvider", this->translateConfig.lastOnlineProvider.c_str(), root);
     saveProperty("translateDomainGlossary", this->translateConfig.domainGlossary.c_str(), root);
     saveProperty("translateEnableLocalCache", this->translateConfig.enableLocalCache ? "true" : "false", root);
     saveProperty("translateTargetLang", this->translateConfig.targetLang.c_str(), root);
@@ -2285,7 +2297,15 @@ void Settings::setMousePanStylusWrite(bool enable) {
 const Settings::TranslateConfig& Settings::getTranslateConfig() const { return this->translateConfig; }
 
 void Settings::setTranslateConfig(const TranslateConfig& cfg) {
+    const std::string prevLastOnline = this->translateConfig.lastOnlineProvider;
     this->translateConfig = cfg;
+    if (!this->translateConfig.provider.empty() && this->translateConfig.provider != "offline_local") {
+        this->translateConfig.lastOnlineProvider = this->translateConfig.provider;
+    } else if (this->translateConfig.lastOnlineProvider.empty() ||
+               this->translateConfig.lastOnlineProvider == "offline_local") {
+        this->translateConfig.lastOnlineProvider =
+                (!prevLastOnline.empty() && prevLastOnline != "offline_local") ? prevLastOnline : "smart_free";
+    }
     save();
 }
 

@@ -789,21 +789,52 @@ void indexZhTermsFromMeaning(std::unordered_map<std::string, std::string>& idx,
     }
 }
 
+const char* lookupEnAcademicPhraseGloss(const std::string& lowerPhrase) {
+    static const std::unordered_map<std::string, const char*> kPhrases = {
+            {"no significant differences were found", "未发现显著差异"},
+            {"no significant difference was found", "未发现显著差异"},
+            {"between the two groups", "在两组之间"},
+            {"was sampled at", "采样于"},
+            {"were sampled at", "采样于"},
+            {"was found", "被发现"},
+            {"were found", "被发现"},
+            {"did not", "未"},
+            {"do not", "不"},
+            {"does not", "不"},
+            {"decreased by", "降低了"},
+            {"increased by", "增加了"},
+            {"reduced by", "降低了"},
+            {"improved by", "提升了"},
+    };
+    if (auto it = kPhrases.find(lowerPhrase); it != kPhrases.end()) {
+        return it->second;
+    }
+    return nullptr;
+}
+
 const char* lookupEnFunctionGloss(const std::string& lowerWord) {
     static const std::unordered_map<std::string, const char*> kFunc = {
             {"a", ""},          {"an", ""},         {"the", ""},        {"in", "在"},       {"on", "在"},
             {"of", "的"},       {"for", "用于"},    {"to", "至"},       {"by", "通过"},     {"with", "与"},
             {"without", "不带"}, {"from", "从"},    {"across", "跨"},   {"under", "在…下"}, {"between", "之间"},
             {"into", "进入"},   {"through", "通过"}, {"via", "经由"},   {"as", "作为"},     {"at", "在"},
-            {"is", "是"},       {"are", "是"},      {"was", "是"},      {"were", "是"},     {"be", "为"},
-            {"been", "已"},     {"can", "能够"},    {"may", "可能"},    {"must", "必须"},   {"will", "将"},
+            {"is", "是"},       {"are", "是"},      {"was", "为"},      {"were", "为"},     {"be", "为"},
+            {"been", "已"},     {"did", "已"},      {"do", ""},         {"does", ""},       {"done", "完成"},
+            {"can", "能够"},    {"may", "可能"},    {"must", "必须"},   {"will", "将"},
             {"not", "不"},      {"no", "无"},       {"never", "从不"},  {"non", "非"},      {"and", "和"},
             {"or", "或"},       {"but", "但"},      {"while", "而"},    {"whereas", "然而"}, {"which", "其"},
             {"that", "该"},     {"this", "这"},     {"these", "这些"},  {"those", "那些"},  {"enable", "使能"},
             {"enables", "使得"}, {"enabled", "使能"}, {"exhibit", "表现"}, {"exhibits", "表现出"},
             {"limit", "限制"},  {"limits", "限制"}, {"show", "表明"},   {"shows", "表明"},  {"provide", "提供"},
             {"provides", "提供"}, {"require", "需要"}, {"requires", "需要"}, {"reduce", "降低"}, {"reduces", "降低"},
+            {"reduced", "降低了"}, {"increase", "增加"}, {"increases", "增加"}, {"increased", "增加了"},
+            {"decrease", "降低"}, {"decreases", "降低"}, {"decreased", "降低了"},
             {"allow", "允许"},  {"allows", "允许"}, {"have", "具有"},   {"has", "具有"},    {"had", "具有"},
+            {"current", "电流"}, {"accuracy", "准确率"}, {"significant", "显著的"},
+            {"difference", "差异"}, {"differences", "差异"}, {"found", "发现"},
+            {"proposed", "所提出的"}, {"outperform", "优于"}, {"outperforms", "优于"}, {"outperformed", "优于"},
+            {"dose", "剂量"},   {"voltage", "电压"}, {"frequency", "频率"}, {"time", "时间"},
+            {"group", "组"},    {"groups", "组"},    {"two", "两"},      {"amplitude", "幅值"},
             {"robust", "稳健的"}, {"fault-tolerant", "容错"}, {"superconducting", "超导"},
             {"qubit", "量子比特"}, {"qubits", "量子比特"}, {"coherence", "相干性"},
             {"decoherence", "退相干"}, {"computation", "计算"}, {"topological", "拓扑"},
@@ -819,12 +850,17 @@ const char* lookupEnFunctionGloss(const std::string& lowerWord) {
 
 const char* lookupZhConnectorEn(const std::string& zhSlice) {
     static const std::unordered_map<std::string, const char*> kConn = {
-            {"中的", "in"},      {"的", "of"},        {"与", "and"},      {"和", "and"},
+            {"中的", "in"},      {"的", "of"},        {"为", "is"},       {"与", "and"},      {"和", "and"},
             {"及", "and"},       {"或", "or"},        {"限制了", "limits"}, {"限制", "limit"},
             {"实现了", "enables"}, {"能够", "can"},   {"用于", "for"},    {"基于", "based on"},
             {"通过", "via"},     {"没有", "without"}, {"不", "not"},      {"非", "non"},
             {"导致", "causes"},  {"影响", "affects"}, {"提高", "improves"}, {"降低", "reduces"},
-            {"是", "is"},        {"在", "in"},        {"量子逻辑门", "quantum logic gate"},
+            {"是", "is"},        {"在", "in"},
+            {"脑电信号", "EEG signal"}, {"脑电图", "EEG"}, {"脑电", "EEG"}, {"信号", "signal"},
+            {"采样频率", "sampling frequency"}, {"采样率", "sampling rate"},
+            {"幅值", "amplitude"}, {"功率", "power"}, {"伪迹", "artifact"},
+            {"被试", "subject"}, {"试次", "trial"}, {"数据段", "epoch"},
+            {"量子逻辑门", "quantum logic gate"},
             {"逻辑门", "logic gate"}, {"量子比特", "qubit"}, {"超导量子比特", "superconducting qubit"},
             {"超导", "superconducting"}, {"退相干效应", "decoherence effect"},
             {"退相干", "decoherence"}, {"相干性", "coherence"}, {"保真度", "fidelity"},
@@ -836,6 +872,220 @@ const char* lookupZhConnectorEn(const std::string& zhSlice) {
         return it->second;
     }
     return nullptr;
+}
+
+bool isScientificUnitBase(std::string_view u) {
+    static const std::unordered_set<std::string_view> kUnits = {
+            "Hz",  "kHz", "MHz", "GHz", "THz", "V",   "mV",  "uV",  "μV",  "µV",  "kV",
+            "A",   "mA",  "uA",  "μA",  "µA",  "W",   "mW",  "kW",  "J",   "kJ",
+            "eV",  "keV", "MeV", "GeV", "Ω",   "kΩ",  "MΩ",
+            "s",   "ms",  "us",  "μs",  "µs",  "ns",  "ps",  "min", "h",
+            "g",   "mg",  "kg",  "ug",  "μg",  "µg",  "ng",
+            "m",   "cm",  "mm",  "um",  "μm",  "µm",  "nm",  "km",
+            "L",   "mL",  "uL",  "μL",  "µL",
+            "mol", "mmol", "umol", "μmol", "µmol",
+            "M",   "mM",  "uM",  "μM",  "µM",  "nM",
+            "Pa",  "kPa", "MPa", "GPa", "bar", "mbar", "atm", "mmHg",
+            "dB",  "dBm", "bpm", "rpm", "fps", "bps", "kbps", "Mbps", "Gbps",
+            "B",   "KB",  "MB",  "GB",  "TB",  "K",   "°C",  "℃",   "°F",
+            "N",   "kN",  "T",   "mT",  "uT",  "μT",  "µT",
+            "Gy",  "mGy", "Sv",  "mSv", "Bq",  "cd",  "lm",  "lx",  "rad", "sr",
+    };
+    return kUnits.find(u) != kUnits.end();
+}
+
+bool isScientificUnitToken(std::string_view u) {
+    if (isScientificUnitBase(u)) {
+        return true;
+    }
+    const size_t slash = u.find('/');
+    if (slash != std::string_view::npos && slash > 0 && slash + 1 < u.size()) {
+        return isScientificUnitBase(u.substr(0, slash)) && isScientificUnitBase(u.substr(slash + 1));
+    }
+    return false;
+}
+
+bool isStandaloneProtectedUnit(std::string_view u) {
+    if (u.find('/') != std::string_view::npos) {
+        return isScientificUnitToken(u);
+    }
+    return u.size() >= 2 && isScientificUnitBase(u);
+}
+
+size_t utf8CharLen(const std::string& s, size_t pos) {
+    if (pos >= s.size()) return 0;
+    const char* next = g_utf8_next_char(s.c_str() + pos);
+    if (!next || next <= s.c_str() + pos) return 1;
+    return static_cast<size_t>(next - (s.c_str() + pos));
+}
+
+bool isUnitByteChar(const std::string& s, size_t pos, size_t& outLen) {
+    unsigned char c = static_cast<unsigned char>(s[pos]);
+    if (std::isalpha(c)) {
+        outLen = 1;
+        return true;
+    }
+    // UTF-8 μ (CE BC), µ (C2 B5), Ω (CE A9), ° (C2 B0)
+    if (pos + 2 <= s.size() &&
+        ((s[pos] == '\xCE' && (s[pos + 1] == '\xBC' || s[pos + 1] == '\xA9')) ||
+         (s[pos] == '\xC2' && (s[pos + 1] == '\xB5' || s[pos + 1] == '\xB0')))) {
+        outLen = 2;
+        return true;
+    }
+    // UTF-8 ℃ (E2 84 83)
+    if (pos + 3 <= s.size() && s[pos] == '\xE2' && s[pos + 1] == '\x84' && s[pos + 2] == '\x83') {
+        outLen = 3;
+        return true;
+    }
+    outLen = 0;
+    return false;
+}
+
+/// Scans a numeric literal (optional leading +/-, decimals, thousands commas, sci notation, %/‰).
+size_t scanNumericLiteral(const std::string& s, size_t pos, bool allowSign) {
+    size_t i = pos;
+    if (i >= s.size()) return pos;
+    if (allowSign && (s[i] == '+' || s[i] == '-') && i + 1 < s.size() &&
+        std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+        ++i;
+    }
+    if (i >= s.size() || !std::isdigit(static_cast<unsigned char>(s[i]))) {
+        return pos;
+    }
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    // Thousands comma or decimal dot followed by digits
+    while (i + 1 < s.size() && s[i] == ',' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+        ++i;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    }
+    if (i + 1 < s.size() && s[i] == '.' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+        ++i;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    }
+    // Scientific notation e.g. 1e-3, 2.5E+4
+    if (i + 1 < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        size_t ePos = i + 1;
+        if (s[ePos] == '+' || s[ePos] == '-') ++ePos;
+        if (ePos < s.size() && std::isdigit(static_cast<unsigned char>(s[ePos]))) {
+            i = ePos;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+        }
+    }
+    if (i < s.size() && s[i] == '%') {
+        ++i;
+    } else if (i + 3 <= s.size() && s.compare(i, 3, "\xE2\x80\xB0") == 0) {  // ‰
+        i += 3;
+    }
+    return i;
+}
+
+/// Scans a case-sensitive SI unit or compound unit (<unit>/<unit>) starting at `pos`.
+size_t scanUnitSpan(const std::string& s, size_t pos) {
+    size_t i = pos;
+    size_t chLen = 0;
+    while (i < s.size() && isUnitByteChar(s, i, chLen)) {
+        i += chLen;
+    }
+    if (i == pos) return pos;
+    // Allow compound unit like mg/kg, m/s, mmol/L
+    if (i < s.size() && s[i] == '/') {
+        size_t j = i + 1;
+        size_t rLen = 0;
+        while (j < s.size() && isUnitByteChar(s, j, rLen)) {
+            j += rLen;
+        }
+        if (j > i + 1) {
+            const std::string_view full(s.data() + pos, j - pos);
+            if (isScientificUnitToken(full)) {
+                return j;
+            }
+        }
+    }
+    const std::string_view single(s.data() + pos, i - pos);
+    // Ensure we didn't match a unit prefix inside a longer ASCII word (e.g. "min" in "minimum")
+    if (i < s.size() && std::isalpha(static_cast<unsigned char>(s[i]))) {
+        return pos;
+    }
+    if (isScientificUnitToken(single)) {
+        return i;
+    }
+    return pos;
+}
+
+/// Scans a number optionally followed by a unit (with or without space), returning end byte offset or `pos`.
+size_t scanQuantitySpan(const std::string& s, size_t pos, bool allowSign, std::string* outNormalized = nullptr) {
+    const size_t numEnd = scanNumericLiteral(s, pos, allowSign);
+    if (numEnd == pos) return pos;
+    std::string numPart = s.substr(pos, numEnd - pos);
+
+    // Check immediate unit (e.g. "500Hz") or single-space-separated unit (e.g. "500 Hz", "2.5 mg/kg")
+    size_t afterSpace = numEnd;
+    bool hadSpace = false;
+    while (afterSpace < s.size() && (s[afterSpace] == ' ' || s[afterSpace] == '\t')) {
+        hadSpace = true;
+        ++afterSpace;
+    }
+    const size_t unitEnd = scanUnitSpan(s, afterSpace);
+    if (unitEnd > afterSpace) {
+        if (outNormalized) {
+            *outNormalized = numPart + (hadSpace ? " " : "") + s.substr(afterSpace, unitEnd - afterSpace);
+        }
+        return unitEnd;
+    }
+    if (outNormalized) {
+        *outNormalized = std::move(numPart);
+    }
+    return numEnd;
+}
+
+/// Scans statistical/math expressions like `p < 0.01`, `n = 20`, `Δt = 2 ms`.
+size_t scanStatExprSpan(const std::string& s, size_t pos) {
+    size_t i = pos;
+    // Left variable: p, P, n, N, t, F, r, R, z, k, α, Δt
+    size_t varEnd = pos;
+    if (i < s.size() && (s[i] == 'p' || s[i] == 'P' || s[i] == 'n' || s[i] == 'N' || s[i] == 't' || s[i] == 'F' ||
+                         s[i] == 'r' || s[i] == 'R' || s[i] == 'z' || s[i] == 'k')) {
+        varEnd = i + 1;
+    } else if (i + 2 <= s.size() && s.compare(i, 2, "\xCE\xB1") == 0) {  // α
+        varEnd = i + 2;
+    } else if (i + 3 <= s.size() && s.compare(i, 3, "\xCE\x94t") == 0) {  // Δt
+        varEnd = i + 3;
+    } else {
+        return pos;
+    }
+    // Must not be part of a preceding word
+    if (pos > 0 && std::isalpha(static_cast<unsigned char>(s[pos - 1]))) {
+        return pos;
+    }
+    if (varEnd < s.size() && std::isalpha(static_cast<unsigned char>(s[varEnd]))) {
+        return pos;
+    }
+    size_t j = varEnd;
+    while (j < s.size() && (s[j] == ' ' || s[j] == '\t')) ++j;
+    // Comparator operator
+    size_t opLen = 0;
+    if (j + 2 <= s.size() && (s.compare(j, 2, "<=") == 0 || s.compare(j, 2, ">=") == 0 || s.compare(j, 2, "!=") == 0)) {
+        opLen = 2;
+    } else if (j < s.size() && (s[j] == '<' || s[j] == '>' || s[j] == '=')) {
+        opLen = 1;
+    } else if (j + 3 <= s.size() &&
+               (s.compare(j, 3, "\xE2\x89\xA4") == 0 ||  // ≤
+                s.compare(j, 3, "\xE2\x89\xA5") == 0 ||  // ≥
+                s.compare(j, 3, "\xE2\x89\xA0") == 0 ||  // ≠
+                s.compare(j, 3, "\xE2\x89\x88") == 0)) { // ≈
+        opLen = 3;
+    } else if (j + 2 <= s.size() && s.compare(j, 2, "\xC2\xB1") == 0) {  // ±
+        opLen = 2;
+    } else {
+        return pos;
+    }
+    j += opLen;
+    while (j < s.size() && (s[j] == ' ' || s[j] == '\t')) ++j;
+    const size_t rhsEnd = scanQuantitySpan(s, j, true);
+    if (rhsEnd == j) {
+        return pos;
+    }
+    return rhsEnd;
 }
 
 }  // namespace
@@ -1035,11 +1285,16 @@ uint64_t LocalAcademicStore::getGlossaryRevision() {
 
 std::string LocalAcademicStore::makeCacheKey(const std::string& cleanedText, const std::string& targetLang,
                                              const std::string& providerId, const std::string& domainId,
-                                             bool includeContext, const std::string& sessionGlossarySig) {
+                                             bool includeContext, const std::string& sessionGlossarySig,
+                                             const std::string& extraContextSig) {
     const uint64_t rev = LocalAcademicStore::instance().getGlossaryRevision();
     std::ostringstream oss;
     oss << "v2|grev=" << rev << "|" << providerId << "|" << targetLang << "|" << domainId << "|"
-        << (includeContext ? "1" : "0") << "|" << sessionGlossarySig << "|" << cleanedText;
+        << (includeContext ? "1" : "0") << "|" << sessionGlossarySig;
+    if (!extraContextSig.empty()) {
+        oss << "|" << extraContextSig;
+    }
+    oss << "|" << cleanedText;
     return TranslateCrypto::sha256Hex(oss.str());
 }
 
@@ -1273,6 +1528,13 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupDictionaryEntry(const s
         }
     }
 
+    // Curated academic polysemy overrides before generic ECDICT first-sense glosses
+    for (const auto& cand: cands) {
+        if (auto hit = findInTable(kGeneralAcademicDict, cand, false)) {
+            return hit;
+        }
+    }
+
     // O(1) lookup inside 70k multi-disciplinary external science/medical/academic dictionary
     {
         std::lock_guard<std::mutex> lk(this->mu);
@@ -1281,12 +1543,6 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupDictionaryEntry(const s
             if (auto it = this->externalDictIndex.find(cand); it != this->externalDictIndex.end()) {
                 return this->externalDictEntries[it->second];
             }
-        }
-    }
-
-    for (const auto& cand: cands) {
-        if (auto hit = findInTable(kGeneralAcademicDict, cand, false)) {
-            return hit;
         }
     }
 
@@ -1435,6 +1691,27 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
                 ++idx;
                 continue;
             }
+            // Protect contiguous ASCII numeric/unit spans (e.g. "500 Hz", "0.05 mV", "2.5 mg/kg")
+            if (ch.size() == 1 && (std::isdigit(static_cast<unsigned char>(ch[0])) ||
+                                   ((ch[0] == '+' || ch[0] == '-') && idx + 1 < chars.size() &&
+                                    chars[idx + 1].size() == 1 &&
+                                    std::isdigit(static_cast<unsigned char>(chars[idx + 1][0]))))) {
+                std::string rawRest;
+                for (size_t k = idx; k < chars.size() && k < idx + 28; ++k) {
+                    rawRest += chars[k];
+                }
+                std::string normQty;
+                const size_t qEnd = scanQuantitySpan(rawRest, 0, true, &normQty);
+                if (qEnd > 0) {
+                    emitPiece(normQty, true);
+                    size_t consumedBytes = 0;
+                    while (idx < chars.size() && consumedBytes < qEnd) {
+                        consumedBytes += chars[idx].size();
+                        ++idx;
+                    }
+                    continue;
+                }
+            }
             bool matched = false;
             const size_t maxL = std::min<size_t>(8, chars.size() - idx);
             for (size_t L = maxL; L >= 2; --L) {
@@ -1502,6 +1779,7 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
         std::string raw;
         std::string low;
         bool isWord;
+        bool isProtected;
     };
     std::vector<Tok> toks;
     size_t i = 0;
@@ -1510,6 +1788,30 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             ++i;
             continue;
         }
+        // 1. Protect statistical/math expressions like (p < 0.01), p > 0.05, n = 20, Δt = 2 ms
+        if (const size_t statEnd = scanStatExprSpan(text, i); statEnd > i) {
+            toks.push_back({text.substr(i, statEnd - i), "", false, true});
+            i = statEnd;
+            continue;
+        }
+        // 2. Protect numbers + SI/scientific/compound units (e.g. 0.05 mV, 2.5 mA, 20 ms, 2.5 mg/kg, 95.5%, 50 μV)
+        const bool allowSign = toks.empty() || (!toks.back().isWord && !toks.back().isProtected);
+        std::string normQty;
+        if (const size_t qEnd = scanQuantitySpan(text, i, allowSign, &normQty); qEnd > i) {
+            toks.push_back({normQty, "", false, true});
+            i = qEnd;
+            continue;
+        }
+        // 3. Protect standalone case-sensitive scientific units (e.g. Hz, mV, mA, ms, mg/kg, μV)
+        if (const size_t uEnd = scanUnitSpan(text, i); uEnd > i) {
+            const std::string_view unitSv(text.data() + i, uEnd - i);
+            if (isStandaloneProtectedUnit(unitSv)) {
+                toks.push_back({std::string(unitSv), "", false, true});
+                i = uEnd;
+                continue;
+            }
+        }
+        // 4. Normal ASCII word
         if (std::isalpha(static_cast<unsigned char>(text[i])) || text[i] == '-') {
             size_t s = i;
             while (i < text.size() && (std::isalpha(static_cast<unsigned char>(text[i])) ||
@@ -1517,10 +1819,12 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
                 ++i;
             }
             std::string raw = text.substr(s, i - s);
-            toks.push_back({raw, toLowerTrim(raw), true});
+            toks.push_back({raw, toLowerTrim(raw), true, false});
         } else {
-            toks.push_back({text.substr(i, 1), text.substr(i, 1), false});
-            ++i;
+            // Preserve full UTF-8 codepoints (μ, ≤, ≥, ±, ℃, etc.)
+            const size_t clen = utf8CharLen(text, i);
+            toks.push_back({text.substr(i, clen), text.substr(i, clen), false, false});
+            i += clen;
         }
     }
 
@@ -1529,6 +1833,11 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
     std::unordered_set<std::string> seenGloss;
     size_t tIdx = 0;
     while (tIdx < toks.size()) {
+        if (toks[tIdx].isProtected) {
+            draftLine += toks[tIdx].raw;
+            ++tIdx;
+            continue;
+        }
         if (!toks[tIdx].isWord) {
             const std::string& p = toks[tIdx].raw;
             if (p == ".") draftLine += "。";
@@ -1540,13 +1849,13 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             continue;
         }
         bool hit = false;
-        const size_t maxN = std::min<size_t>(4, toks.size() - tIdx);
+        const size_t maxN = std::min<size_t>(5, toks.size() - tIdx);
         for (size_t N = maxN; N >= 1; --N) {
             bool allWords = true;
             std::string phraseLow;
             std::string phraseRaw;
             for (size_t k = 0; k < N; ++k) {
-                if (!toks[tIdx + k].isWord) {
+                if (!toks[tIdx + k].isWord || toks[tIdx + k].isProtected) {
                     allWords = false;
                     break;
                 }
@@ -1559,6 +1868,14 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             }
             if (!allWords || phraseLow.empty()) continue;
 
+            if (N >= 2) {
+                if (const char* acadPhrase = lookupEnAcademicPhraseGloss(phraseLow)) {
+                    draftLine += acadPhrase;
+                    tIdx += N;
+                    hit = true;
+                    break;
+                }
+            }
             if (auto it = domainExact.find(phraseLow); it != domainExact.end()) {
                 draftLine += it->second;
                 tIdx += N;
@@ -1582,7 +1899,7 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
                 }
                 continue;
             }
-            // Single word: curated function/negation table first (preserves not/no/without!)
+            // Single word: curated function/negation & academic polysemy overrides first
             if (const char* fn = lookupEnFunctionGloss(phraseLow)) {
                 draftLine += fn;
                 tIdx += 1;

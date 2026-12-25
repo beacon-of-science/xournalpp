@@ -119,6 +119,22 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
     }
 
     cairo_save(cr);
+    if (!this->drawBottomBar) {
+        // Subtle compact bottom dot/bar for stroke thickness (avoids 4 simultaneous blue selection boxes)
+        const double barW = std::min(14.0, std::max(10.0, this->currW * 0.36));
+        const double barH = 2.6;
+        const double barX = this->currX + (this->currW - barW) * 0.5;
+        const double barY = this->currY + this->currH - barH - 2.5;
+        drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
+        if (dark) {
+            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.92 * this->currAlpha);
+        } else {
+            cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.92 * this->currAlpha);
+        }
+        cairo_fill(cr);
+        cairo_restore(cr);
+        return;
+    }
     drawRoundedRect(cr, this->currX, this->currY, this->currW, this->currH, this->cornerRadius);
     if (dark) {
         const double baseAlpha = this->drawBottomBar ? 0.24 : 0.26;

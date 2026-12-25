@@ -1195,8 +1195,19 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 req.config.domainGlossary.empty() ? "all_science" : req.config.domainGlossary;
         const std::string sessSig = buildSessionGlossarySig(req.context.glossary);
         const std::string effectiveTarget = detectAutoTargetLang(req.text);
+        const std::string modelSig = isVisionReq
+                                             ? (!req.config.visionModel.empty() ? req.config.visionModel
+                                                                                : preset.defaultVisionModel)
+                                             : (!req.config.textModel.empty() ? req.config.textModel
+                                                                              : preset.defaultTextModel);
+        std::string extraCtxRaw = "m=" + modelSig;
+        if (req.config.includePaperContext) {
+            extraCtxRaw += "|po=" + req.context.paperOverview + "|sp=" + req.context.surroundingParagraph;
+        }
+        const std::string extraContextSig = TranslateCrypto::sha256Hex(extraCtxRaw).substr(0, 12);
         const std::string cacheKey = LocalAcademicStore::makeCacheKey(
-                req.text, effectiveTarget, provider, domainId, req.config.includePaperContext, sessSig);
+                req.text, effectiveTarget, provider, domainId, req.config.includePaperContext, sessSig,
+                extraContextSig);
 
         // 0. SQLite local cache lookup (instantaneous, zero network / zero compute)
         if (!isVisionReq && req.config.enableLocalCache && !req.bypassCache) {
@@ -1266,10 +1277,9 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
 
             if (provider == "offline_local") {
-                const bool hasModel = OfflineWorkerManager::instance().isWorkerAvailable();
                 const std::string fb = LocalAcademicStore::instance().buildOfflineFallbackText(
                         req.text, domainId, req.context.glossary);
-                emitDone(st, gen, fb, false, hasModel ? "本地离线小模型" : "离线翻译仅供参考");
+                emitDone(st, gen, fb, false, "离线词块释义");
                 return;
             }
 
@@ -1323,7 +1333,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             // Network unreachable -> concise offline fallback (NEVER cache offline fallback into SQLite)
             const std::string fb =
                     LocalAcademicStore::instance().buildOfflineFallbackText(req.text, domainId, req.context.glossary);
-            emitDone(st, gen, fb, false, "离线翻译仅供参考");
+            emitDone(st, gen, fb, false, "离线词块释义");
             return;
         }
 

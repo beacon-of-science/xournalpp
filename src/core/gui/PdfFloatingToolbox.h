@@ -75,6 +75,15 @@ public:
     /// Triggers AcademicTranslatePopover for the current active PDF text selection (returns true if handled).
     bool triggerTranslate(bool hideToolbox = true);
 
+    /// Applies highlight/underline/strikeout to the active selection and clears it.
+    bool applySelectionMarkup(PdfMarkupKind kind);
+
+    /// Copies the active PDF text selection to clipboard and clears it.
+    bool copySelectionAndClear();
+
+    /// Opens the highlighter color swatch menu anchored at `anchorWidget`.
+    void openHighlightColorMenu(GtkWidget* anchorWidget, const GdkEvent* ev = nullptr);
+
     /// Refreshes button icon & spacing metrics after a DPI/monitor change.
     void refreshDpiMetrics();
 

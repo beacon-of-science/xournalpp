@@ -21,6 +21,7 @@
 #include "control/tools/CursorSelectionType.h"   // for CURSOR_SELECTION_NONE
 #include "control/tools/EditSelection.h"         // for EditSelection
 #include "control/zoom/ZoomControl.h"            // for ZoomControl
+#include "gui/FloatingHud.h"                     // for FloatingHud
 #include "gui/MainWindow.h"                      // for MainWindow
 #include "gui/PdfFloatingToolbox.h"              // for PdfFloatingToolbox
 #include "gui/inputdevices/GeometryToolInputHandler.h"  // for GeometryToolInputHandler
@@ -480,8 +481,11 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
         double targetY = vis.y;
         const int pad = 12;
         int topPad = pad;
-        if (auto* win = control->getWindow()) {
+        int bottomPad = pad;
+        MainWindow* win = control->getWindow();
+        if (win) {
             topPad = win->getTopPillClearance();
+            bottomPad = std::max(pad, win->getBottomHudClearance());
         }
         if (fullPage && (x < vis.x || x + width > vis.x + vis.width)) {
             targetX = (x + width * 0.5) - vis.width * 0.5;
@@ -490,10 +494,31 @@ void XournalView::scrollTo(size_t pageNo, XojPdfRectangle rect) {
         } else if (x + width > vis.x + vis.width) {
             targetX = width < vis.width ? (x + width - vis.width + pad) : (x - pad);
         }
-        if (y < vis.y + topPad) {
-            targetY = y - topPad;
-        } else if (y + height > vis.y + vis.height) {
-            targetY = height < vis.height ? (y + height - vis.height + pad) : (y - topPad);
+        if (fullPage) {
+            if (y < vis.y + topPad) {
+                targetY = y - topPad;
+            } else if (y + height > vis.y + vis.height) {
+                targetY = height < vis.height ? (y + height - vis.height + pad) : (y - topPad);
+            }
+        } else {
+            const int ctxPad = std::clamp(height, 18, 36);
+            const double safeTop = vis.y + topPad;
+            const double safeBottom = std::max(safeTop + 40.0, vis.y + vis.height - bottomPad);
+            if (y - ctxPad < safeTop || y + height + ctxPad > safeBottom) {
+                const double safeH = std::max(60.0, vis.height - topPad - bottomPad);
+                targetY = (y + height * 0.5) - (topPad + safeH * 0.40);
+            }
+            // Clamp targetY to scrollable range before deciding if bottom HUD must yield
+            double maxScrollY = 0.0;
+            if (ScrollHandling* sh = this->getScrollHandling()) {
+                if (GtkAdjustment* vadj = sh->getVertical()) {
+                    maxScrollY = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+                }
+            }
+            targetY = std::clamp(targetY, 0.0, maxScrollY > 0.0 ? maxScrollY : std::max(0.0, targetY));
+            if (win && win->getFloatingHud() && (y + height + ctxPad - targetY) > (vis.height - bottomPad)) {
+                win->getFloatingHud()->collapseTemporarilyForTarget();
+            }
         }
         targetY = std::max(0.0, targetY);
         layout->smoothScrollAbs(targetX, targetY, 220);
