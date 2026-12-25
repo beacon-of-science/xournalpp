@@ -420,10 +420,14 @@ public:
     int getPdfOpenZoomPercent() const;
     void setPdfOpenZoomPercent(int percent);
 
-    /// Reduce UI transitions/ripples (also honors GTK's gtk-enable-animations == FALSE)
+    /// Reduce UI transitions/ripples
     bool getReduceMotion() const;
     void setReduceMotion(bool reduce);
     bool isReduceMotionEnabled() const;
+
+    /// Smart mouse/stylus separation: mouse wheel & left-drag pan page, stylus pen writes
+    bool getMousePanStylusWrite() const;
+    void setMousePanStylusWrite(bool enable);
 
     unsigned int getPreloadPagesBefore() const;
     void setPreloadPagesBefore(unsigned int n);
@@ -1016,6 +1020,7 @@ private:
     int pdfOpenZoomMode = 0;
     int pdfOpenZoomPercent = 115;
     bool reduceMotion = false;
+    bool mousePanStylusWrite = true;
 
     /**
      *  Percentage by which the page's zoom must change

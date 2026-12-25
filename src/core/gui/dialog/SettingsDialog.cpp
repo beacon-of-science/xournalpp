@@ -366,6 +366,7 @@ void SettingsDialog::load() {
     loadCheckbox("cbStockIcons", settings->areStockIconsUsed());
     loadCheckbox("cbShowPageShadow", settings->isShowPageShadow());
     loadCheckbox("cbReduceMotion", settings->getReduceMotion());
+    loadCheckbox("cbMousePanStylusWrite", settings->getMousePanStylusWrite());
     loadCheckbox("cbHideHorizontalScrollbar", settings->getScrollbarHideType() & SCROLLBAR_HIDE_HORIZONTAL);
     loadCheckbox("cbHideVerticalScrollbar", settings->getScrollbarHideType() & SCROLLBAR_HIDE_VERTICAL);
     loadCheckbox("cbDisableScrollbarFadeout", settings->isScrollbarFadeoutDisabled());
@@ -772,6 +773,7 @@ void SettingsDialog::save() {
     settings->setAreStockIconsUsed(getCheckbox("cbStockIcons"));
     settings->setShowPageShadow(getCheckbox("cbShowPageShadow"));
     settings->setReduceMotion(getCheckbox("cbReduceMotion"));
+    settings->setMousePanStylusWrite(getCheckbox("cbMousePanStylusWrite"));
     settings->setPressureGuessingEnabled(getCheckbox("cbEnablePressureInference"));
     settings->setTouchDrawingEnabled(getCheckbox("cbTouchDrawing"));
     settings->setGtkTouchInertialScrollingEnabled(!getCheckbox("cbDisableGtkInertialScroll"));

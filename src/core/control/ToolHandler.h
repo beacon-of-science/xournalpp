@@ -242,6 +242,10 @@ public:
      */
     ToolType getToolType() const;
 
+    ToolType getToolbarToolType() const;
+    ToolType getLastWritingToolType() const;
+    static bool isHandwritingOrDrawingTool(ToolType t);
+
     /**
      * @brief Update the Toolbar and the cursor based on the active Tool
      *
@@ -409,6 +413,9 @@ private:
 
     // tool which is selected in the toolbar
     Tool* toolbarSelectedTool = nullptr;
+
+    // remembers the last writing/drawing tool so stylus proximity restores it from Hand mode
+    ToolType lastWritingToolType = TOOL_PEN;
 
     // tools set for the different Buttons
     std::unique_ptr<Tool> stylusButton1Tool;

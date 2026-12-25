@@ -183,6 +183,9 @@ void ToolHandler::selectTool(ToolType type) {
         g_warning("unknown tool selected: %i\n", type);
         return;
     }
+    if (isHandwritingOrDrawingTool(type)) {
+        this->lastWritingToolType = type;
+    }
     this->toolbarSelectedTool = &getTool(type);
     // set activeTool is necessary for fireToolChanged()
     // if called after this method
@@ -207,6 +210,17 @@ auto ToolHandler::getActiveTool() const -> Tool* {return this->activeTool; }
 auto ToolHandler::getToolType() const -> ToolType {
     Tool* tool = this->activeTool;
     return tool->type;
+}
+
+auto ToolHandler::getToolbarToolType() const -> ToolType {
+    return this->toolbarSelectedTool ? this->toolbarSelectedTool->type : this->activeTool->type;
+}
+
+auto ToolHandler::getLastWritingToolType() const -> ToolType { return this->lastWritingToolType; }
+
+auto ToolHandler::isHandwritingOrDrawingTool(ToolType t) -> bool {
+    return t == TOOL_PEN || t == TOOL_HIGHLIGHTER || t == TOOL_ERASER || t == TOOL_LASER_POINTER_PEN ||
+           t == TOOL_LASER_POINTER_HIGHLIGHTER;
 }
 
 auto ToolHandler::hasCapability(ToolCapabilities cap, SelectedTool selectedTool) const -> bool {
@@ -520,6 +534,10 @@ void ToolHandler::loadState() {
 
             if (selectedTool == tool->getName()) {
                 this->activeTool = tool.get();
+                this->toolbarSelectedTool = tool.get();
+                if (isHandwritingOrDrawingTool(tool->type)) {
+                    this->lastWritingToolType = tool->type;
+                }
             }
 
             int iColor{};

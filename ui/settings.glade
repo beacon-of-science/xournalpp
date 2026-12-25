@@ -1466,6 +1466,52 @@ Illegal characters are replaced with "_"</property>
                             <property name="can-focus">False</property>
                             <property name="orientation">vertical</property>
                             <child>
+                              <object class="GtkFrame" id="frameSmartMouseStylus">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="label-xalign">0.01</property>
+                                <child>
+                                  <object class="GtkBox" id="boxSmartMouseStylus">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="margin-start">12</property>
+                                    <property name="margin-end">12</property>
+                                    <property name="margin-top">6</property>
+                                    <property name="margin-bottom">10</property>
+                                    <property name="orientation">vertical</property>
+                                    <child>
+                                      <object class="GtkCheckButton" id="cbMousePanStylusWrite">
+                                        <property name="label">自动识别鼠标与数位板：用鼠标滚轮与左键拖拽页面，用数位板笔直接写字</property>
+                                        <property name="name">cbMousePanStylusWrite</property>
+                                        <property name="visible">True</property>
+                                        <property name="can-focus">True</property>
+                                        <property name="receives-default">False</property>
+                                        <property name="active">True</property>
+                                        <property name="draw-indicator">True</property>
+                                      </object>
+                                      <packing>
+                                        <property name="expand">False</property>
+                                        <property name="fill">True</property>
+                                        <property name="position">0</property>
+                                      </packing>
+                                    </child>
+                                  </object>
+                                </child>
+                                <child type="label">
+                                  <object class="GtkLabel" id="lblSmartMouseStylus">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label">智能鼠笔协同</property>
+                                  </object>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="expand">False</property>
+                                <property name="fill">True</property>
+                                <property name="position">0</property>
+                              </packing>
+                            </child>
+                            <child>
                               <object class="GtkFrame" id="sid20">
                                 <property name="visible">True</property>
                                 <property name="can-focus">False</property>
@@ -1667,7 +1713,7 @@ Illegal characters are replaced with "_"</property>
                               <packing>
                                 <property name="expand">False</property>
                                 <property name="fill">True</property>
-                                <property name="position">0</property>
+                                <property name="position">1</property>
                               </packing>
                             </child>
                           </object>

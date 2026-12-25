@@ -161,6 +161,8 @@ void Settings::loadDefault() {
 
     this->touchDrawing = false;
     this->gtkTouchInertialScrolling = true;
+    this->reduceMotion = false;
+    this->mousePanStylusWrite = true;
 
     this->defaultSaveName = xoj::util::utf8(_("%F-Note-%H-%M")).str();
     this->defaultPdfExportName = xoj::util::utf8(_("%{name}_annotated")).str();
@@ -515,6 +517,8 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->themeVariant = themeVariantFromString(reinterpret_cast<const char*>(value));
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("reduceMotion")) == 0) {
         this->reduceMotion = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("mousePanStylusWrite")) == 0) {
+        this->mousePanStylusWrite = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlightPosition")) == 0) {
         this->highlightPosition = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("cursorHighlightColor")) == 0) {
@@ -1192,6 +1196,7 @@ void Settings::save() {
     SAVE_DOUBLE_PROP(cursorHighlightBorderWidth);
     SAVE_BOOL_PROP(useStockIcons);
     SAVE_BOOL_PROP(reduceMotion);
+    SAVE_BOOL_PROP(mousePanStylusWrite);
 
     SAVE_BOOL_PROP(disableScrollbarFadeout);
     SAVE_BOOL_PROP(disableAudio);
@@ -2105,24 +2110,31 @@ auto Settings::getReduceMotion() const -> bool { return this->reduceMotion; }
 
 void Settings::setReduceMotion(bool reduce) {
     if (this->reduceMotion == reduce) {
+        if (GtkSettings* gs = gtk_settings_get_default()) {
+            g_object_set(gs, "gtk-enable-animations", reduce ? FALSE : TRUE, nullptr);
+        }
         return;
     }
     this->reduceMotion = reduce;
+    if (GtkSettings* gs = gtk_settings_get_default()) {
+        g_object_set(gs, "gtk-enable-animations", reduce ? FALSE : TRUE, nullptr);
+    }
     save();
 }
 
 auto Settings::isReduceMotionEnabled() const -> bool {
-    if (this->reduceMotion) {
-        return true;
+    // Do NOT gate on GTK's gtk-enable-animations here: gdk-win32 defaults it to FALSE.
+    return this->reduceMotion;
+}
+
+auto Settings::getMousePanStylusWrite() const -> bool { return this->mousePanStylusWrite; }
+
+void Settings::setMousePanStylusWrite(bool enable) {
+    if (this->mousePanStylusWrite == enable) {
+        return;
     }
-    if (GtkSettings* gs = gtk_settings_get_default()) {
-        gboolean enabled = TRUE;
-        g_object_get(gs, "gtk-enable-animations", &enabled, nullptr);
-        if (!enabled) {
-            return true;
-        }
-    }
-    return false;
+    this->mousePanStylusWrite = enable;
+    save();
 }
 
 void Settings::setEdgePanSpeed(double speed) {
@@ -2596,6 +2608,26 @@ auto Settings::getDeviceClassForDevice(const string& deviceName, GdkInputSource 
         case GDK_SOURCE_TRACKPOINT:
 #endif
             deviceType = InputDeviceTypeOption::Mouse;
+            if (deviceSource == GDK_SOURCE_MOUSE) {
+                std::string lowerName = deviceName;
+                std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (lowerName.find("eraser") != std::string::npos) {
+                    deviceType = InputDeviceTypeOption::Eraser;
+                } else if (lowerName.find("stylus") != std::string::npos ||
+                           lowerName.find("wacom") != std::string::npos ||
+                           lowerName.find("huion") != std::string::npos ||
+                           lowerName.find("xp-pen") != std::string::npos ||
+                           lowerName.find("xppen") != std::string::npos ||
+                           lowerName.find("gaomon") != std::string::npos ||
+                           lowerName.find("ugee") != std::string::npos ||
+                           lowerName.find("veikk") != std::string::npos ||
+                           lowerName.find("xencelabs") != std::string::npos ||
+                           lowerName.find("tablet pen") != std::string::npos ||
+                           (lowerName.size() >= 4 && lowerName.compare(lowerName.size() - 4, 4, " pen") == 0)) {
+                    deviceType = InputDeviceTypeOption::Pen;
+                }
+            }
             break;
         case GDK_SOURCE_PEN:
             deviceType = InputDeviceTypeOption::Pen;

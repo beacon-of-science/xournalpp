@@ -34,6 +34,18 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
     // Determine the pressed states of devices and associate them to the current event
     setPressedState(event);
 
+    // Smart mouse/stylus separation: automatically restore last writing tool when stylus approaches in Hand mode
+    if ((event.type == PROXIMITY_IN_EVENT || event.type == BUTTON_PRESS_EVENT) &&
+        event.deviceClass == INPUT_DEVICE_PEN && !this->modifier2 && !this->modifier3) {
+        Settings* settings = this->inputContext->getSettings();
+        ToolHandler* toolHandler = this->inputContext->getToolHandler();
+        if (settings && settings->getMousePanStylusWrite() && toolHandler &&
+            toolHandler->getToolbarToolType() == TOOL_HAND) {
+            toolHandler->selectTool(toolHandler->getLastWritingToolType());
+            toolHandler->fireToolChanged();
+        }
+    }
+
     // Trigger start of action when pen/mouse is pressed
     if (event.type == BUTTON_PRESS_EVENT) {
 
@@ -197,7 +209,11 @@ auto StylusInputHandler::changeTool(InputEvent const& event) -> bool {
         toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_STYLUS_TWO);
     else if (event.deviceClass == INPUT_DEVICE_ERASER)
         toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_ERASER);
-    else
+    else if (settings && settings->getMousePanStylusWrite() && event.deviceClass == INPUT_DEVICE_PEN &&
+             toolHandler->getToolbarToolType() == TOOL_HAND) {
+        toolHandler->selectTool(toolHandler->getLastWritingToolType());
+        toolChanged = true;
+    } else
         toolChanged = toolHandler->pointActiveToolToToolbarTool();
 
     if (toolChanged) {

@@ -13,6 +13,7 @@
 #include "control/DeviceListHelper.h"                   // for InputDevice
 #include "control/settings/Settings.h"                  // for Settings
 #include "gui/XournalView.h"                            // for XournalView
+#include "gui/XournalppCursor.h"                        // for XournalppCursor
 #include "gui/dialog/DeviceTestingArea.h"               // for DeviceTestingArea
 #include "gui/inputdevices/GeometryToolInputHandler.h"  // for GeometryToolInputHandler
 #include "gui/inputdevices/HandRecognition.h"           // for HandRecognition
@@ -191,6 +192,18 @@ auto InputContext::handle(GdkEvent* sourceEvent) -> bool {
 
     // Deactivate touchscreen when a pen event occurs
     this->handRecognition->event(event.deviceClass);
+
+    // Keep cursor device class in sync for smart mouse-pan vs stylus-write feedback
+    if (this->view &&
+        (event.deviceClass == INPUT_DEVICE_PEN || event.deviceClass == INPUT_DEVICE_ERASER ||
+         event.deviceClass == INPUT_DEVICE_MOUSE)) {
+        this->view->getCursor()->setInputDeviceClass(event.deviceClass);
+        if (event.type == BUTTON_PRESS_EVENT &&
+            (event.deviceClass == INPUT_DEVICE_PEN || event.deviceClass == INPUT_DEVICE_ERASER) &&
+            this->mouseHandler) {
+            this->mouseHandler->cancelSmartPan();
+        }
+    }
 
     // separate events to appropriate handlers
     // handle geometry tool

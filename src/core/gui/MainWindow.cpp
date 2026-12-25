@@ -99,25 +99,28 @@ struct Win32SubclassEntry {
 
 static std::unordered_map<HWND, Win32SubclassEntry> g_win32Subclasses;
 
-void applyWin11RoundedCorners(HWND hwnd) {
-    if (!hwnd) {
-        return;
-    }
+constexpr DWORD WIN32_AERO_FRAME_STYLES =
+        WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+
+HMODULE getDwmapiModule() {
     HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll");
     if (!dwmapi) {
         dwmapi = LoadLibraryW(L"dwmapi.dll");
     }
+    return dwmapi;
+}
+
+void applyWin32CornerPref(HWND hwnd, DWORD roundPref) {
+    HMODULE dwmapi = getDwmapiModule();
     if (!dwmapi) {
         return;
     }
     using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
     auto setAttr = reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwmapi, "DwmSetWindowAttribute"));
-    if (!setAttr) {
-        return;
+    if (setAttr) {
+        // 33 = DWMWA_WINDOW_CORNER_PREFERENCE: 1 = DWMWCP_DONOTROUND, 2 = DWMWCP_ROUND
+        setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
     }
-    // 33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = DWMWCP_ROUND
-    DWORD roundPref = 2;
-    setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
 }
 
 LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -126,44 +129,122 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     WNDPROC orig = it->second.origProc;
-    LRESULT res = CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+    MainWindow* win = it->second.win;
 
-    // Enable native 8-direction resize grips when unmaximized without touching WM_NCCALCSIZE
-    if (msg == WM_NCHITTEST && res == HTCLIENT && !IsZoomed(hwnd)) {
+    if (msg == WM_STYLECHANGING && wParam == static_cast<WPARAM>(GWL_STYLE) && lParam != 0 && win &&
+        !win->isWin32TrueFullscreen()) {
+        auto* ss = reinterpret_cast<STYLESTRUCT*>(lParam);
+        // Keep THICKFRAME/MAXIMIZEBOX/MINIMIZEBOX/SYSMENU for Aero Snap & Win+Left/Right,
+        // without WS_CAPTION so Windows never paints a classic titlebar over our GTK header.
+        ss->styleNew |= WIN32_AERO_FRAME_STYLES;
+        ss->styleNew &= ~(WS_CAPTION | WS_POPUP);
+        return 0;
+    }
+
+    if (msg == WM_GETMINMAXINFO && lParam != 0 && win) {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            if (win->isWin32TrueFullscreen()) {
+                mmi->ptMaxPosition.x = 0;
+                mmi->ptMaxPosition.y = 0;
+                mmi->ptMaxSize.x = mi.rcMonitor.right - mi.rcMonitor.left;
+                mmi->ptMaxSize.y = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
+                mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
+                return 0;
+            }
+            mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+            mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            return 0;
+        }
+    }
+
+    if (msg == WM_NCCALCSIZE && wParam == TRUE && lParam != 0) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            if (win && win->isWin32TrueFullscreen()) {
+                params->rgrc[0] = mi.rcMonitor;
+                return 0;
+            }
+            if (IsZoomed(hwnd)) {
+                params->rgrc[0] = mi.rcWork;
+                return 0;
+            }
+        }
+        // Full window rect == client rect (0px border, 0px classic caption offset)
+        return 0;
+    }
+
+    if (msg == WM_NCPAINT) {
+        return 0;
+    }
+
+    if (msg == WM_NCACTIVATE) {
+        // Prevent classic Win32 non-client repainting a bar on focus change
+        return TRUE;
+    }
+
+    if (msg == WM_NCHITTEST && win) {
+        if (win->isWin32TrueFullscreen()) {
+            return HTCLIENT;
+        }
         RECT rc{};
         GetWindowRect(hwnd, &rc);
         const int x = GET_X_LPARAM(lParam);
         const int y = GET_Y_LPARAM(lParam);
-        const int border = 6;
-        const bool left = (x >= rc.left && x < rc.left + border);
-        const bool right = (x <= rc.right && x > rc.right - border);
-        const bool top = (y >= rc.top && y < rc.top + border);
-        const bool bottom = (y <= rc.bottom && y > rc.bottom - border);
 
-        if (top && left) {
-            return HTTOPLEFT;
+        if (!IsZoomed(hwnd)) {
+            const int border = 8;
+            const bool left = (x >= rc.left && x < rc.left + border);
+            const bool right = (x <= rc.right && x > rc.right - border);
+            const bool top = (y >= rc.top && y < rc.top + border);
+            const bool bottom = (y <= rc.bottom && y > rc.bottom - border);
+
+            if (top && left) {
+                return HTTOPLEFT;
+            }
+            if (top && right) {
+                return HTTOPRIGHT;
+            }
+            if (bottom && left) {
+                return HTBOTTOMLEFT;
+            }
+            if (bottom && right) {
+                return HTBOTTOMRIGHT;
+            }
+            if (left) {
+                return HTLEFT;
+            }
+            if (right) {
+                return HTRIGHT;
+            }
+            if (top) {
+                return HTTOP;
+            }
+            if (bottom) {
+                return HTBOTTOM;
+            }
         }
-        if (top && right) {
-            return HTTOPRIGHT;
+
+        POINT pt{x, y};
+        if (ScreenToClient(hwnd, &pt) && win->isWin32CaptionDragPoint(pt.x, pt.y)) {
+            return HTCAPTION;
         }
-        if (bottom && left) {
-            return HTBOTTOMLEFT;
-        }
-        if (bottom && right) {
-            return HTBOTTOMRIGHT;
-        }
-        if (left) {
-            return HTLEFT;
-        }
-        if (right) {
-            return HTRIGHT;
-        }
-        if (top) {
-            return HTTOP;
-        }
-        if (bottom) {
-            return HTBOTTOM;
-        }
+        return HTCLIENT;
+    }
+
+    LRESULT res = CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+
+    if ((msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED) && win) {
+        win->syncWin32WindowState(hwnd);
     }
     return res;
 }
@@ -180,10 +261,7 @@ void syncWin32ImmersiveDarkTitleBar(GtkWidget* toplevel, bool dark) {
     if (!hwnd) {
         return;
     }
-    HMODULE dwmapi = GetModuleHandleW(L"dwmapi.dll");
-    if (!dwmapi) {
-        dwmapi = LoadLibraryW(L"dwmapi.dll");
-    }
+    HMODULE dwmapi = getDwmapiModule();
     if (!dwmapi) {
         return;
     }
@@ -197,9 +275,10 @@ void syncWin32ImmersiveDarkTitleBar(GtkWidget* toplevel, bool dark) {
     if (FAILED(setAttr(hwnd, 20, &useDark, sizeof(useDark)))) {
         setAttr(hwnd, 19, &useDark, sizeof(useDark));
     }
-    DWORD roundPref = 2;
-    setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
-    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    if (auto it = g_win32Subclasses.find(hwnd); it != g_win32Subclasses.end() && it->second.win) {
+        it->second.win->syncWin32WindowState(hwnd);
+    }
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 #else
 inline void syncWin32ImmersiveDarkTitleBar(GtkWidget*, bool) {}
@@ -340,6 +419,12 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         menubar(std::make_unique<Menubar>()),
         statusbar(std::make_unique<StatusBar>(*this)) {
     gtk_window_set_application(GTK_WINDOW(getWindow()), parent);
+
+    // gdk-win32 defaults gtk-enable-animations to FALSE; sync it with the user's reduceMotion preference
+    if (GtkSettings* gs = gtk_settings_get_default()) {
+        const gboolean enableAnim = control->getSettings()->getReduceMotion() ? FALSE : TRUE;
+        g_object_set(gs, "gtk-enable-animations", enableAnim, nullptr);
+    }
 
     {
         auto iconFile = gladeSearchPath->findFile("pixmaps", "com.github.xournalpp.xournalpp.svg");
@@ -1181,11 +1266,11 @@ void MainWindow::setSidebarVisible(bool visible) {
         gtk_widget_set_visible(sidebarWidget.get(), true);
         this->sidebarAnimFromW = currentW;
         this->sidebarAnimToW = savedW;
-        this->sidebarAnimDurationUs = 170000;
+        this->sidebarAnimDurationUs = 220000;
     } else {
         this->sidebarAnimFromW = currentW > 0 ? currentW : savedW;
         this->sidebarAnimToW = 0;
-        this->sidebarAnimDurationUs = 150000;
+        this->sidebarAnimDurationUs = 180000;
     }
 
     this->sidebarAnimating = true;
@@ -1320,6 +1405,98 @@ GtkWidget* makeLeftGlyphArea(MainWindow* win, LeftGlyph glyph, int size = 24) {
 }
 }  // namespace
 
+bool MainWindow::isWin32TrueFullscreen() const {
+#ifdef _WIN32
+    return this->win32TrueFullscreen;
+#else
+    return false;
+#endif
+}
+
+bool MainWindow::isWin32CaptionDragPoint(int clientX, int clientY) const {
+    if (this->focusMode || this->modalSheetActive || !this->window || !this->headerBarOverlay ||
+        !gtk_widget_get_mapped(this->headerBarOverlay)) {
+        return false;
+    }
+    int hx = 0;
+    int hy = 0;
+    const int hw = gtk_widget_get_allocated_width(this->headerBarOverlay);
+    const int hh = gtk_widget_get_allocated_height(this->headerBarOverlay);
+    if (hh <= 10 || !gtk_widget_translate_coordinates(this->headerBarOverlay, this->window, 0, 0, &hx, &hy)) {
+        return false;
+    }
+    if (clientX < hx || clientX >= hx + hw || clientY < hy || clientY >= hy + hh) {
+        return false;
+    }
+    auto insideWidget = [this, clientX, clientY](GtkWidget* w, int pad = 3) -> bool {
+        if (!w || !gtk_widget_get_mapped(w) || !gtk_widget_get_visible(w)) {
+            return false;
+        }
+        int wx = 0;
+        int wy = 0;
+        const int ww = gtk_widget_get_allocated_width(w);
+        const int wh = gtk_widget_get_allocated_height(w);
+        if (ww <= 0 || wh <= 0 || !gtk_widget_translate_coordinates(w, this->window, 0, 0, &wx, &wy)) {
+            return false;
+        }
+        return clientX >= wx - pad && clientX < wx + ww + pad && clientY >= wy - pad && clientY < wy + wh + pad;
+    };
+    if (insideWidget(this->headerLeftCluster) || insideWidget(this->btnNewWindowPlus) ||
+        insideWidget(this->headerRightControls)) {
+        return false;
+    }
+    return true;
+}
+
+#ifdef _WIN32
+void MainWindow::syncWin32WindowCornerPreference(void* hwndPtr) {
+    HWND hwnd = static_cast<HWND>(hwndPtr);
+    if (!hwnd) {
+        return;
+    }
+    bool disableRound = this->win32TrueFullscreen || this->focusMode || this->gtkFullscreenRequested ||
+                        (IsZoomed(hwnd) != FALSE);
+    if (!disableRound) {
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        RECT rc{};
+        if (GetMonitorInfoW(mon, &mi) && GetWindowRect(hwnd, &rc)) {
+            const int workH = mi.rcWork.bottom - mi.rcWork.top;
+            const int winH = rc.bottom - rc.top;
+            const bool touchesLeft = std::abs(rc.left - mi.rcWork.left) <= 4;
+            const bool touchesRight = std::abs(rc.right - mi.rcWork.right) <= 4;
+            const bool touchesTop = std::abs(rc.top - mi.rcWork.top) <= 4;
+            const bool touchesBottom = std::abs(rc.bottom - mi.rcWork.bottom) <= 4;
+            const bool fillsHeight = std::abs(winH - workH) <= 4;
+            // Disable rounded corners when snapped to left/right halves or quadrants
+            if ((fillsHeight && (touchesLeft || touchesRight)) ||
+                ((touchesLeft || touchesRight) && (touchesTop || touchesBottom))) {
+                disableRound = true;
+            }
+        }
+    }
+    const DWORD pref = disableRound ? 1 : 2;  // 1 = DWMWCP_DONOTROUND, 2 = DWMWCP_ROUND
+    if (pref != this->lastWin32CornerPref) {
+        this->lastWin32CornerPref = pref;
+        applyWin32CornerPref(hwnd, pref);
+    }
+}
+
+void MainWindow::syncWin32WindowState(void* hwndPtr) {
+    HWND hwnd = static_cast<HWND>(hwndPtr);
+    if (!hwnd) {
+        return;
+    }
+    const bool zoomed = (IsZoomed(hwnd) != FALSE);
+    if (zoomed != this->maximized) {
+        this->maximized = zoomed;
+        refreshWinMaximizeGlyph();
+    }
+    syncWin32WindowCornerPreference(hwnd);
+}
+#endif
+
 void MainWindow::installWin32BorderlessSubclass() {
 #ifdef _WIN32
     if (!this->window || !gtk_widget_get_realized(this->window)) {
@@ -1333,13 +1510,25 @@ void MainWindow::installWin32BorderlessSubclass() {
     if (!hwnd) {
         return;
     }
-    applyWin11RoundedCorners(hwnd);
     if (g_win32Subclasses.find(hwnd) == g_win32Subclasses.end()) {
         auto orig = reinterpret_cast<WNDPROC>(
                 SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(mainWindowBorderlessSubclassProc)));
         if (orig) {
             g_win32Subclasses[hwnd] = Win32SubclassEntry{orig, this};
         }
+    }
+    if (!this->win32TrueFullscreen) {
+        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        style |= WIN32_AERO_FRAME_STYLES;
+        style &= ~(WS_CAPTION | WS_POPUP);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+    }
+    this->lastWin32CornerPref = 0;
+    syncWin32WindowCornerPreference(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if (this->focusMode || this->gtkFullscreenRequested) {
+        updateTrueFullscreenState();
     }
 #endif
 }
@@ -2119,10 +2308,12 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     if (this->docTabStripBox) {
         GtkWidget* tabEvt = gtk_event_box_new();
         gtk_event_box_set_visible_window(GTK_EVENT_BOX(tabEvt), FALSE);
+#ifndef _WIN32
         gtk_widget_add_events(tabEvt, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
         g_signal_connect(tabEvt, "button-press-event", G_CALLBACK(onCaptionButtonPress), this);
         g_signal_connect(tabEvt, "motion-notify-event", G_CALLBACK(onCaptionMotion), this);
         g_signal_connect(tabEvt, "button-release-event", G_CALLBACK(onCaptionButtonRelease), this);
+#endif
 
         this->docTabCard = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
         gtk_widget_set_name(this->docTabCard, "docTabCard");
@@ -2176,7 +2367,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         gtk_widget_show_all(this->docTabStripBox);
     }
 
-    // 3. Center blank drag strip (native Aero Snap / double-click maximize / right-click system menu)
+    // 3. Center blank drag strip (Win32 uses native HTCAPTION for full Aero Snap & double-click maximize)
+#ifndef _WIN32
     if (this->captionDragBox) {
         gtk_widget_add_events(this->captionDragBox,
                               GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
@@ -2184,9 +2376,11 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         g_signal_connect(this->captionDragBox, "motion-notify-event", G_CALLBACK(onCaptionMotion), this);
         g_signal_connect(this->captionDragBox, "button-release-event", G_CALLBACK(onCaptionButtonRelease), this);
     }
+#endif
 
     // 4. Right cluster: Search + Layout + Theme (circular reveal origin) + Focus diagonal arrows + Window controls
     GtkWidget* controls = get("headerRightControls");
+    this->headerRightControls = controls;
     if (controls) {
         auto makeHeaderBtn = [](const char* name, const char* tooltip, GtkWidget* iconArea) {
             GtkWidget* btn = gtk_button_new();
@@ -2263,7 +2457,15 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         this->winMinBtn = makeWinCtrlBtn("btnWinMin", "最小化", WinCtrlGlyph::Minimize);
         g_signal_connect(this->winMinBtn, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                             gtk_window_iconify(GTK_WINDOW(static_cast<MainWindow*>(selfPtr)->window));
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+#ifdef _WIN32
+                             if (GdkWindow* gdkWin = gtk_widget_get_window(self->window);
+                                 gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
+                                 ShowWindow(gdk_win32_window_get_impl_hwnd(gdkWin), SW_MINIMIZE);
+                                 return;
+                             }
+#endif
+                             gtk_window_iconify(GTK_WINDOW(self->window));
                          }),
                          this);
 
@@ -2271,6 +2473,20 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         g_signal_connect(this->winMaxBtn, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->focusMode || self->gtkFullscreenRequested) {
+                                 self->gtkFullscreenRequested = false;
+                                 self->setFocusMode(false);
+                                 self->updateTrueFullscreenState();
+                                 return;
+                             }
+#ifdef _WIN32
+                             if (GdkWindow* gdkWin = gtk_widget_get_window(self->window);
+                                 gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
+                                 HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+                                 ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+                                 return;
+                             }
+#endif
                              if (self->isMaximized()) {
                                  gtk_window_unmaximize(GTK_WINDOW(self->window));
                              } else {
@@ -2514,6 +2730,7 @@ void MainWindow::setFocusMode(bool enabled) {
         this->floatingToolbox->setFocusMode(enabled);
     }
     updateFloatingExitFocusVisibility();
+    updateTrueFullscreenState();
     if (this->xournal) {
         this->xournal->layoutPages();
     }
@@ -2607,8 +2824,8 @@ gboolean MainWindow::onThemeRevealDraw(GtkWidget* widget, cairo_t* cr, gpointer 
 
     const double t = std::clamp(self->themeRevealProgress, 0.0, 1.0);
     const double inv = 1.0 - t;
-    // Balanced 320ms cubic ease-out expanding circle wave
-    const double ease = 1.0 - inv * inv * inv;
+    // Crisp 460ms quartic ease-out expanding circle wave
+    const double ease = 1.0 - inv * inv * inv * inv;
     const double currRadius = std::max(0.0, self->themeRevealMaxRadius * ease);
 
     // Clip outside the expanding circle to reveal the live new theme inside
@@ -2624,16 +2841,16 @@ gboolean MainWindow::onThemeRevealDraw(GtkWidget* widget, cairo_t* cr, gpointer 
     cairo_paint(cr);
     cairo_restore(cr);
 
-    // Subtle fading wavefront rim riding the expanding circular reveal
+    // Luminous fading wavefront rim riding the expanding circular reveal
     if (currRadius > 1.0 && inv > 0.02) {
         cairo_save(cr);
         cairo_arc(cr, self->themeRevealOriginX, self->themeRevealOriginY, currRadius, 0.0, 2.0 * M_PI);
         if (self->themeRevealToDark) {
-            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.26 * inv);
+            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.40 * inv);
         } else {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.30 * inv);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.40 * inv);
         }
-        cairo_set_line_width(cr, std::max(0.8, 1.4 * inv));
+        cairo_set_line_width(cr, std::max(1.0, 2.2 * inv));
         cairo_stroke(cr);
         cairo_restore(cr);
     }
@@ -3359,12 +3576,98 @@ void MainWindow::setMaximized(bool maximized) { this->maximized = maximized; }
 
 auto MainWindow::isMaximized() const -> bool { return this->maximized; }
 
-auto MainWindow::setFullscreen(bool enabled) const -> void {
-    if (enabled) {
+void MainWindow::updateTrueFullscreenState() {
+    const bool wantTrueFs = this->focusMode || this->gtkFullscreenRequested;
+#ifdef _WIN32
+    if (!this->window || !gtk_widget_get_realized(this->window)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    if (wantTrueFs == this->win32TrueFullscreen) {
+        syncWin32WindowCornerPreference(hwnd);
+        return;
+    }
+
+    if (wantTrueFs) {
+        this->savedBeforeFsZoomed = (IsZoomed(hwnd) != FALSE);
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(hwnd, &wp)) {
+            this->savedBeforeFsLeft = wp.rcNormalPosition.left;
+            this->savedBeforeFsTop = wp.rcNormalPosition.top;
+            this->savedBeforeFsWidth = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+            this->savedBeforeFsHeight = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+        } else {
+            RECT rc{};
+            if (GetWindowRect(hwnd, &rc)) {
+                this->savedBeforeFsLeft = rc.left;
+                this->savedBeforeFsTop = rc.top;
+                this->savedBeforeFsWidth = rc.right - rc.left;
+                this->savedBeforeFsHeight = rc.bottom - rc.top;
+            }
+        }
+
+        this->win32TrueFullscreen = true;
+        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        style &= ~(WIN32_AERO_FRAME_STYLES | WS_MAXIMIZE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        syncWin32WindowCornerPreference(hwnd);
+
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+    } else {
+        this->win32TrueFullscreen = false;
+        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        style |= WIN32_AERO_FRAME_STYLES;
+        style &= ~(WS_CAPTION | WS_POPUP);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+
+        if (this->savedBeforeFsZoomed) {
+            WINDOWPLACEMENT wp{};
+            wp.length = sizeof(wp);
+            if (GetWindowPlacement(hwnd, &wp)) {
+                wp.showCmd = SW_SHOWNORMAL;
+                wp.rcNormalPosition.left = this->savedBeforeFsLeft;
+                wp.rcNormalPosition.top = this->savedBeforeFsTop;
+                wp.rcNormalPosition.right = this->savedBeforeFsLeft + std::max(400, this->savedBeforeFsWidth);
+                wp.rcNormalPosition.bottom = this->savedBeforeFsTop + std::max(300, this->savedBeforeFsHeight);
+                SetWindowPlacement(hwnd, &wp);
+            }
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        } else {
+            SetWindowPos(hwnd, nullptr, this->savedBeforeFsLeft, this->savedBeforeFsTop,
+                         std::max(400, this->savedBeforeFsWidth), std::max(300, this->savedBeforeFsHeight),
+                         SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+        syncWin32WindowCornerPreference(hwnd);
+    }
+#else
+    if (wantTrueFs) {
         gtk_window_fullscreen(GTK_WINDOW(this->getWindow()));
     } else {
         gtk_window_unfullscreen(GTK_WINDOW(this->getWindow()));
     }
+#endif
+}
+
+auto MainWindow::setFullscreen(bool enabled) -> void {
+    this->gtkFullscreenRequested = enabled;
+    updateTrueFullscreenState();
 }
 
 auto MainWindow::isDarkTheme() const -> bool { return this->darkMode; }

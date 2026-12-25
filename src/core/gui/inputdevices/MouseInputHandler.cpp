@@ -5,17 +5,22 @@
 #include "MouseInputHandler.h"
 
 #include "control/ToolHandler.h"               // for ToolHandler
+#include "control/settings/ButtonConfig.h"     // for ButtonConfig
+#include "control/settings/Settings.h"         // for Settings
 #include "control/settings/SettingsEnums.h"    // for Button, BUTTON_MOUSE_M...
+#include "control/tools/CursorSelectionType.h" // for CURSOR_SELECTION_NONE
+#include "control/tools/EditSelection.h"       // for EditSelection
+#include "gui/Layout.h"                        // for Layout
 #include "gui/XournalView.h"                   // for XournalView
 #include "gui/XournalppCursor.h"               // for XournalppCursor
 #include "gui/inputdevices/InputEvents.h"      // for InputEvent, BUTTON_PRE...
 #include "gui/inputdevices/PenInputHandler.h"  // for PenInputHandler
+#include "gui/inputdevices/PositionInputData.h"
 #include "gui/widgets/XournalWidget.h"         // for GtkXournal
 
 #include "InputContext.h"  // for InputContext
 #include "InputUtils.h"    // for InputUtils
 
-class Settings;
 class XojPageView;
 
 MouseInputHandler::MouseInputHandler(InputContext* inputContext): PenInputHandler(inputContext) {}
@@ -34,6 +39,19 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
      */
     // Trigger start of action when pen/mouse is pressed
     if (event.type == BUTTON_PRESS_EVENT) {
+        if (event.button == 1 && shouldSmartPanLeftDrag(event)) {
+            this->inputContext->focusWidget();
+            this->pressedButton = 1;
+            this->smartPanning = true;
+            this->smartPanMoved = false;
+            this->smartPanStartAbs = event.absolute;
+            this->smartPanLastAbs = event.absolute;
+            XournalppCursor* cursor = xournal->view->getCursor();
+            cursor->setInputDeviceClass(INPUT_DEVICE_MOUSE);
+            cursor->setMouseDown(true);
+            cursor->updateCursor();
+            return true;
+        }
         if (pressedButton == BUTTON_NONE || !inputRunning) {
             pressedButton = event.button;
             this->actionStart(event);
@@ -54,6 +72,24 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
     // Trigger motion action when pen/mouse is pressed and moved
     if (event.type == MOTION_EVENT)  // mouse or pen moved
     {
+        if (this->smartPanning) {
+            if ((event.state & GDK_BUTTON1_MASK) == 0) {
+                cancelSmartPan();
+                return true;
+            }
+            const auto delta = this->smartPanLastAbs - event.absolute;
+            this->smartPanLastAbs = event.absolute;
+            if (!this->smartPanMoved && event.absolute.distance(this->smartPanStartAbs) > 2.5) {
+                this->smartPanMoved = true;
+            }
+            if (xournal->layout && (std::abs(delta.x) > 0.05 || std::abs(delta.y) > 0.05)) {
+                xournal->layout->scrollRelative(delta.x, delta.y);
+            }
+            XournalppCursor* cursor = xournal->view->getCursor();
+            cursor->setInvisible(false);
+            cursor->updateCursor();
+            return true;
+        }
         this->actionMotion(event);
         XournalppCursor* cursor = xournal->view->getCursor();
         cursor->setInvisible(false);
@@ -72,6 +108,13 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
 
     // Trigger end of action if mouse button is released
     if (event.type == BUTTON_RELEASE_EVENT) {
+        if (this->smartPanning && event.button == 1) {
+            if (!this->smartPanMoved && xournal->selection != nullptr) {
+                xournal->view->clearSelection();
+            }
+            cancelSmartPan();
+            return true;
+        }
         if (event.button == pressedButton) {
             pressedButton = BUTTON_NONE;
             this->actionEnd(event);
@@ -80,6 +123,10 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
     }
 
     // If we loose our Grab on the device end the current action
+    if (event.type == GRAB_BROKEN_EVENT && this->smartPanning) {
+        cancelSmartPan();
+        return true;
+    }
     if (event.type == GRAB_BROKEN_EVENT && this->deviceClassPressed) {
         // TODO(fabian): We may need to update pressed state manually here
         pressedButton = BUTTON_NONE;
@@ -193,4 +240,51 @@ auto MouseInputHandler::changeTool(InputEvent const& event) -> bool {
     return true;
 }
 
-void MouseInputHandler::onBlock() {}
+bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
+    Settings* settings = this->inputContext->getSettings();
+    if (!settings || !settings->getMousePanStylusWrite()) {
+        return false;
+    }
+    if (this->modifier2 || this->modifier3 || this->modifier4 || this->modifier5) {
+        return false;
+    }
+    if (ButtonConfig* leftCfg = settings->getButtonConfig(Button::BUTTON_MOUSE_LEFT);
+        leftCfg && leftCfg->getAction() != TOOL_NONE) {
+        return false;
+    }
+    GtkXournal* xournal = this->inputContext->getXournal();
+    if (!xournal || !xournal->view) {
+        return false;
+    }
+    if (EditSelection* selection = xournal->selection) {
+        XojPageView* selView = selection->getView();
+        PositionInputData selPos = this->getInputDataRelativeToCurrentPage(selView, event);
+        if (selection->getSelectionTypeForPos(selPos.x, selPos.y, xournal->view->getZoom()) !=
+            CURSOR_SELECTION_NONE) {
+            return false;
+        }
+    }
+    ToolHandler* toolHandler = this->inputContext->getToolHandler();
+    if (!toolHandler) {
+        return false;
+    }
+    const ToolType tbType = toolHandler->getToolbarToolType();
+    return ToolHandler::isHandwritingOrDrawingTool(tbType) || tbType == TOOL_HAND;
+}
+
+void MouseInputHandler::cancelSmartPan() {
+    if (!this->smartPanning) {
+        return;
+    }
+    this->smartPanning = false;
+    this->smartPanMoved = false;
+    this->pressedButton = BUTTON_NONE;
+    this->deviceClassPressed = false;
+    if (GtkXournal* xournal = this->inputContext->getXournal(); xournal && xournal->view) {
+        XournalppCursor* cursor = xournal->view->getCursor();
+        cursor->setMouseDown(false);
+        cursor->updateCursor();
+    }
+}
+
+void MouseInputHandler::onBlock() { cancelSmartPan(); }

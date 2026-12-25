@@ -94,14 +94,6 @@ void ModernToolbarAnimator::PillTrack::syncTarget(bool found, const GdkRectangle
         const bool changed = !this->hasTarget || std::abs(nx - this->targetX) > 0.5 ||
                              std::abs(ny - this->targetY) > 0.5 || std::abs(nw - this->targetW) > 0.5 ||
                              std::abs(nh - this->targetH) > 0.5;
-        // For long jumps across distant tools (e.g. Pen -> Hand), snap position and crossfade cleanly
-        if (!reduceMotion && this->hasTarget && std::abs(nx - this->currX) > 160.0) {
-            this->currX = nx;
-            this->currY = ny;
-            this->currW = nw;
-            this->currH = nh;
-            this->currAlpha = 0.25;
-        }
         this->hasTarget = true;
         this->targetX = nx;
         this->targetY = ny;

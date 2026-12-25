@@ -155,7 +155,13 @@ constexpr auto RESIZE_CURSOR_HASH_PRECISION = 1000;
 XournalppCursor::~XournalppCursor() = default;
 
 
-void XournalppCursor::setInputDeviceClass(InputDeviceClass device) { this->inputDevice = device; }
+void XournalppCursor::setInputDeviceClass(InputDeviceClass device) {
+    if (this->inputDevice == device) {
+        return;
+    }
+    this->inputDevice = device;
+    updateCursor();
+}
 
 
 // pen or hi-light cursor will be a DrawDir cursor instead
@@ -176,7 +182,9 @@ void XournalppCursor::setMouseDown(bool mouseDown) {
     ToolType type = handler->getToolType();
 
     // Not always an update is needed
-    if (type == TOOL_HAND || type == TOOL_VERTICAL_SPACE || type == TOOL_ERASER) {
+    if (type == TOOL_HAND || type == TOOL_VERTICAL_SPACE || type == TOOL_ERASER ||
+        (this->inputDevice == INPUT_DEVICE_MOUSE && control->getSettings()->getMousePanStylusWrite() &&
+         ToolHandler::isHandwritingOrDrawingTool(type))) {
         updateCursor();
     }
 }
@@ -318,6 +326,13 @@ void XournalppCursor::updateCursor() {
                     break;
                 default:
                     break;
+            }
+        } else if (this->inputDevice == INPUT_DEVICE_MOUSE && control->getSettings()->getMousePanStylusWrite() &&
+                   ToolHandler::isHandwritingOrDrawingTool(type)) {
+            if (this->mouseDown) {
+                setCursor(CRSR_GRABBING);
+            } else {
+                setCursor(CRSR_GRAB);
             }
         } else if (!this->insidePage) {
             setCursor(CRSR_DEFAULT);

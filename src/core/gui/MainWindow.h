@@ -85,7 +85,7 @@ public:
     void setMaximized(bool maximized);
     bool isMaximized() const;
 
-    void setFullscreen(bool enabled) const;
+    void setFullscreen(bool enabled);
 
     bool isDarkTheme() const;
 
@@ -121,6 +121,12 @@ public:
                         xoj::util::move_only_function<void(int)>& callback);
     void dismissModalSheet(int response);
     bool isModalSheetActive() const { return modalSheetActive; }
+    bool isWin32TrueFullscreen() const;
+    bool isWin32CaptionDragPoint(int clientX, int clientY) const;
+#ifdef _WIN32
+    void syncWin32WindowCornerPreference(void* hwndPtr);
+    void syncWin32WindowState(void* hwndPtr);
+#endif
 
     void updateScrollbarSidebarPosition();
 
@@ -167,6 +173,7 @@ private:
     void spawnNewXournalWindow(const fs::path& path) const;
     void installWin32BorderlessSubclass();
     void uninstallWin32BorderlessSubclass();
+    void updateTrueFullscreenState();
     void updateTopPillVisibility();
     void scheduleTopPillScaleTierForWidth(int vpWidth);
     void applyTopPillScaleTier(PillScaleTier tier);
@@ -273,6 +280,17 @@ private:
     GtkWidget* btnHeaderMode = nullptr;
     GtkWidget* btnHeaderTheme = nullptr;
     GtkWidget* floatingExitFocusBtn = nullptr;
+    GtkWidget* headerRightControls = nullptr;
+    bool gtkFullscreenRequested = false;
+#ifdef _WIN32
+    bool win32TrueFullscreen = false;
+    bool savedBeforeFsZoomed = false;
+    int savedBeforeFsLeft = 100;
+    int savedBeforeFsTop = 80;
+    int savedBeforeFsWidth = 1520;
+    int savedBeforeFsHeight = 980;
+    unsigned long lastWin32CornerPref = 0;
+#endif
     bool docModified = false;
     bool docHasDiskPath = false;
     std::string docFileExt = ".pdf";
@@ -306,7 +324,7 @@ private:
     double themeRevealProgress = 1.0;
     bool themeRevealToDark = false;
     gint64 themeRevealStartUs = 0;
-    gint64 themeRevealDurationUs = 320000;
+    gint64 themeRevealDurationUs = 460000;
     guint themeRevealTickId = 0;
 
     // Sun <-> Moon rotational morph state (0.0 = moon, 1.0 = sun)

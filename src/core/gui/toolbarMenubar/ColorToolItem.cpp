@@ -43,7 +43,7 @@ gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
     st->activeProgress += (targetActive - st->activeProgress) * factor;
     st->hoverProgress += (targetHover - st->hoverProgress) * factor;
     if (st->rippleProgress < 1.0) {
-        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.20);
+        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.30);
     }
 
     gtk_widget_queue_draw(widget);

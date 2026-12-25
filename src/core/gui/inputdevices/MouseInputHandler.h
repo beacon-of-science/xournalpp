@@ -43,9 +43,16 @@ public:
      */
     bool changeTool(InputEvent const& event) override;
     void onBlock() override;
+    void cancelSmartPan();
 
 private:
+    bool shouldSmartPanLeftDrag(InputEvent const& event) const;
+
     // see button member in https://docs.gtk.org/gdk3/struct.EventButton.html
     static constexpr guint BUTTON_NONE = 0;
     guint pressedButton = BUTTON_NONE;
+    bool smartPanning = false;
+    bool smartPanMoved = false;
+    xoj::util::Point<double> smartPanStartAbs{0., 0.};
+    xoj::util::Point<double> smartPanLastAbs{0., 0.};
 };

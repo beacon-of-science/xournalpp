@@ -75,7 +75,7 @@ void Sidebar::initTabs(GtkWidget* sidebarContents) {
 
     this->sidebarStack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(this->sidebarStack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-    gtk_stack_set_transition_duration(GTK_STACK(this->sidebarStack), 95);
+    gtk_stack_set_transition_duration(GTK_STACK(this->sidebarStack), 160);
     gtk_stack_set_homogeneous(GTK_STACK(this->sidebarStack), FALSE);
     gtk_widget_set_vexpand(this->sidebarStack, TRUE);
     gtk_widget_set_hexpand(this->sidebarStack, TRUE);
