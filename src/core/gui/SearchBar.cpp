@@ -10,9 +10,11 @@
 #include "control/Control.h"            // for Control
 #include "control/NavigationHistory.h"  // for NavigationHistory
 #include "control/ScrollHandler.h"      // for ScrollHandler
-#include "control/zoom/ZoomControl.h"  // for ZoomControl
+#include "control/settings/Settings.h"  // for Settings
+#include "control/zoom/ZoomControl.h"   // for ZoomControl
 #include "gui/FloatingHud.h"            // for FloatingHud
 #include "gui/MainWindow.h"             // for MainWindow
+#include "gui/XournalView.h"            // for XournalView
 #include "model/Document.h"            // for Document
 #include "util/PlaceholderString.h"    // for PlaceholderString
 #include "util/i18n.h"                 // for _, FC, _F
@@ -31,6 +33,22 @@ SearchBar::SearchBar(Control* control): control(control) {
                      G_CALLBACK(+[](GtkButton*, gpointer d) { static_cast<SearchBar*>(d)->searchPrevious(); }), this);
 
     GtkWidget* searchTextField = win->get("searchTextField");
+    g_signal_connect(searchTextField, "focus-in-event",
+                     G_CALLBACK(+[](GtkWidget* w, GdkEvent*, gpointer d) -> gboolean {
+                         if (auto* ctrl = static_cast<SearchBar*>(d)->control; ctrl && ctrl->getWindow()) {
+                             ctrl->getWindow()->syncImeForFocus(true, w);
+                         }
+                         return FALSE;
+                     }),
+                     this);
+    g_signal_connect(searchTextField, "focus-out-event",
+                     G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
+                         if (auto* ctrl = static_cast<SearchBar*>(d)->control; ctrl && ctrl->getWindow()) {
+                             ctrl->getWindow()->syncImeForFocus(std::nullopt, nullptr);
+                         }
+                         return FALSE;
+                     }),
+                     this);
     g_signal_connect(searchTextField, "search-changed", G_CALLBACK(searchTextChangedCallback), this);
     g_signal_connect(searchTextField, "stop-search",
                      G_CALLBACK(+[](GtkSearchEntry*, gpointer d) { static_cast<SearchBar*>(d)->showSearchBar(false); }),
@@ -104,7 +122,7 @@ void SearchBar::search(const char* text) {
                     continue;
                 }
                 size_t cnt = 0;
-                if (control->searchTextOnPage(text, i, 0, &cnt, nullptr) && cnt > 0) {
+                if (control->searchTextOnPage(text, i, 1, &cnt, nullptr) && cnt > 0) {
                     firstOtherPage = i;
                     firstOtherCount = cnt;
                     break;
@@ -119,6 +137,7 @@ void SearchBar::search(const char* text) {
                 this->indexInPage = 1;
                 XojPdfRectangle matchRect{};
                 if (control->searchTextOnPage(text, firstOtherPage, 1, &this->occurrences, &matchRect)) {
+                    win->armSearchFocusGuard(360);
                     if (FloatingHud* hud = win->getFloatingHud()) {
                         hud->setSearchNavigating(true);
                     }
@@ -196,12 +215,17 @@ void SearchBar::search(Fun next) {
                 control->getNavigationHistory()->recordNavPoint();
                 searchActive = true;
             }
+            win->armSearchFocusGuard(360);
             if (FloatingHud* hud = win->getFloatingHud()) {
                 hud->setSearchNavigating(true);
             }
             control->getScrollHandler()->scrollToPage(page, matchRect);
             if (FloatingHud* hud = win->getFloatingHud()) {
                 hud->setSearchNavigating(false);
+            }
+            if (searchTextField) {
+                gtk_widget_grab_focus(searchTextField);
+                gtk_editable_set_position(GTK_EDITABLE(searchTextField), -1);
             }
             if (GtkStyleContext* stateCtx = lbSearchState ? gtk_widget_get_style_context(lbSearchState) : nullptr) {
                 gtk_style_context_remove_class(stateCtx, "search-no-match");
@@ -260,23 +284,78 @@ void SearchBar::showSearchBar(bool show) {
     if (show) {
         win->updateSearchCardOffset();
         GtkWidget* searchTextField = win->get("searchTextField");
+        if (searchTextField) {
+            win->syncImeForFocus(true, searchTextField);
+        }
         if (searchBar) {
             gtk_widget_show_all(searchBar);
         }
         if (revealer) {
+            gtk_widget_show(revealer);
             gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), TRUE);
         }
         if (searchTextField) {
             gtk_widget_grab_focus(searchTextField);
             gtk_editable_set_position(GTK_EDITABLE(searchTextField), -1);
+            // Re-assert focus & IME once GtkRevealer maps the entry on screen
+            struct FocusRetryCtx {
+                MainWindow* win;
+                GtkWidget* revealer;
+                GtkWidget* entry;
+            };
+            auto scheduleRetry = [&](guint delayMs) {
+                auto* ctx = new FocusRetryCtx{win, revealer, searchTextField};
+                if (ctx->revealer) {
+                    g_object_ref(ctx->revealer);
+                }
+                g_object_ref(ctx->entry);
+                auto cb = +[](gpointer p) -> gboolean {
+                    auto* c = static_cast<FocusRetryCtx*>(p);
+                    const bool stillOpen =
+                            !c->revealer || gtk_revealer_get_reveal_child(GTK_REVEALER(c->revealer));
+                    if (stillOpen && gtk_widget_get_mapped(c->entry) && gtk_widget_get_visible(c->entry)) {
+                        c->win->syncImeForFocus(true, c->entry);
+                        if (!gtk_widget_has_focus(c->entry)) {
+                            gtk_widget_grab_focus(c->entry);
+                            gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
+                        }
+                    }
+                    if (c->revealer) {
+                        g_object_unref(c->revealer);
+                    }
+                    g_object_unref(c->entry);
+                    delete c;
+                    return G_SOURCE_REMOVE;
+                };
+                if (delayMs == 0) {
+                    g_idle_add(cb, ctx);
+                } else {
+                    g_timeout_add(delayMs, cb, ctx);
+                }
+            };
+            scheduleRetry(0);
+            scheduleRetry(35);
         }
         this->indexInPage = 0;
     } else {
         searchActive = false;
+        win->armSearchFocusGuard(0);
+        GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(win->getWindow()));
+        const bool focusInSearch =
+                focused && searchBar && (focused == searchBar || gtk_widget_is_ancestor(focused, searchBar));
         if (revealer) {
             gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), FALSE);
+            if (control->getSettings()->isReduceMotionEnabled()) {
+                gtk_widget_hide(revealer);
+            }
         } else if (searchBar) {
             gtk_widget_hide(searchBar);
+        }
+        if (focusInSearch) {
+            if (XournalView* xv = win->getXournal()) {
+                xv->requestFocus();
+            }
+            win->syncImeForFocus(false, nullptr);
         }
         const size_t pageCount = control->getDocument()->getPageCount();
         for (size_t i = pageCount - 1; i < pageCount; i--) {

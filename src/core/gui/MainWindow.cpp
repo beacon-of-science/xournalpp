@@ -75,6 +75,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <cstring>
 #include <gdk/gdkwin32.h>
 #include <imm.h>
 #include <unordered_map>
@@ -120,6 +121,146 @@ void applyWin32CornerPref(HWND hwnd, DWORD roundPref) {
         // 33 = DWMWA_WINDOW_CORNER_PREFERENCE: 1 = DWMWCP_DONOTROUND, 2 = DWMWCP_ROUND
         setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
     }
+}
+
+void cairoRoundRect(cairo_t* cr, double x, double y, double w, double h, double r) {
+    const double rad = std::min(r, std::min(w, h) * 0.5);
+    if (rad <= 0.01) {
+        cairo_rectangle(cr, x, y, w, h);
+        return;
+    }
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - rad, y + rad, rad, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - rad, y + h - rad, rad, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + rad, y + h - rad, rad, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + rad, y + rad, rad, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+void presentCairoSurfaceToLayeredHwnd(HWND hwnd, cairo_surface_t* surf, int x, int y, BYTE alpha = 255) {
+    if (!hwnd || !surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        return;
+    }
+    cairo_surface_flush(surf);
+    const int w = cairo_image_surface_get_width(surf);
+    const int h = cairo_image_surface_get_height(surf);
+    const int stride = cairo_image_surface_get_stride(surf);
+    const unsigned char* srcData = cairo_image_surface_get_data(surf);
+    if (w <= 0 || h <= 0 || !srcData) {
+        return;
+    }
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;  // top-down DIB matches Cairo ARGB32 byte layout on little-endian
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HBITMAP bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp && bits) {
+        const size_t rowBytes = static_cast<size_t>(w) * 4;
+        for (int row = 0; row < h; ++row) {
+            std::memcpy(static_cast<unsigned char*>(bits) + static_cast<size_t>(row) * rowBytes,
+                        srcData + static_cast<size_t>(row) * static_cast<size_t>(stride), rowBytes);
+        }
+        HGDIOBJ oldObj = SelectObject(memDc, bmp);
+        POINT ptDst{x, y};
+        SIZE sz{w, h};
+        POINT ptSrc{0, 0};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+        UpdateLayeredWindow(hwnd, screenDc, &ptDst, &sz, memDc, &ptSrc, 0, &blend, ULW_ALPHA);
+        SelectObject(memDc, oldObj);
+    }
+    if (bmp) {
+        DeleteObject(bmp);
+    }
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
+}
+
+cairo_surface_t* captureWindowToCairoSurface(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return nullptr;
+    }
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc)) {
+        return nullptr;
+    }
+    const int w = std::max(1L, rc.right - rc.left);
+    const int h = std::max(1L, rc.bottom - rc.top);
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HBITMAP bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    cairo_surface_t* surf = nullptr;
+    if (bmp && bits) {
+        HGDIOBJ oldObj = SelectObject(memDc, bmp);
+        BOOL ok = PrintWindow(hwnd, memDc, 2 /* PW_RENDERFULLCONTENT */);
+        if (!ok) {
+            ok = BitBlt(memDc, 0, 0, w, h, screenDc, rc.left, rc.top, SRCCOPY | CAPTUREBLT);
+        }
+        GdiFlush();
+        SelectObject(memDc, oldObj);
+        if (ok) {
+            surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+            if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+                unsigned char* dst = cairo_image_surface_get_data(surf);
+                const int dstStride = cairo_image_surface_get_stride(surf);
+                const size_t rowBytes = static_cast<size_t>(w) * 4;
+                for (int y = 0; y < h; ++y) {
+                    unsigned char* dstRow = dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride);
+                    std::memcpy(dstRow, static_cast<const unsigned char*>(bits) + static_cast<size_t>(y) * rowBytes,
+                                rowBytes);
+                    for (int x = 0; x < w; ++x) {
+                        dstRow[x * 4 + 3] = 255;  // Force opaque snapshot to prevent washed-out ghosts
+                    }
+                }
+                cairo_surface_mark_dirty(surf);
+            } else {
+                cairo_surface_destroy(surf);
+                surf = nullptr;
+            }
+        }
+    }
+    if (bmp) {
+        DeleteObject(bmp);
+    }
+    DeleteDC(memDc);
+    ReleaseDC(nullptr, screenDc);
+    return surf;
+}
+
+RECT lerpRect(const RECT& a, const RECT& b, double t) {
+    RECT out{};
+    out.left = static_cast<LONG>(std::lround(a.left + (b.left - a.left) * t));
+    out.top = static_cast<LONG>(std::lround(a.top + (b.top - a.top) * t));
+    out.right = static_cast<LONG>(std::lround(a.right + (b.right - a.right) * t));
+    out.bottom = static_cast<LONG>(std::lround(a.bottom + (b.bottom - a.bottom) * t));
+    return out;
+}
+
+bool rectsNearEqual(const RECT& a, const RECT& b, int tol = 1) {
+    return std::abs(a.left - b.left) <= tol && std::abs(a.top - b.top) <= tol &&
+           std::abs(a.right - b.right) <= tol && std::abs(a.bottom - b.bottom) <= tol;
+}
+
+bool rectMostlyContains(const RECT& outer, const RECT& inner, int tol = 6) {
+    return outer.left <= inner.left + tol && outer.top <= inner.top + tol &&
+           outer.right >= inner.right - tol && outer.bottom >= inner.bottom - tol;
 }
 
 LRESULT CALLBACK win32SnapKeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -186,18 +327,126 @@ MainWindow::Win32SnapZone computeSnapZoneForCursor(POINT pt, RECT& outTargetRect
     return MainWindow::Win32SnapZone::None;
 }
 
-HWND ensureSnapPreviewWindow(void*& slot) {
+// ============================================================================
+// Frosted-glass rounded Snap Preview Overlay (130ms cubic ease-out morph)
+// ============================================================================
+struct SnapPreviewState {
+    HWND hwnd = nullptr;
+    RECT fromRect{};
+    RECT curRect{};
+    RECT targetRect{};
+    DWORD startTick = 0;
+    DWORD durationMs = 130;
+    bool dark = false;
+    bool animating = false;
+    bool visible = false;
+};
+
+static std::unordered_map<HWND, SnapPreviewState*> g_snapPreviews;
+
+void renderSnapPreview(SnapPreviewState* st, const RECT& target, double opacityScale) {
+    if (!st || !st->hwnd) {
+        return;
+    }
+    const int w = std::max(32L, target.right - target.left);
+    const int h = std::max(32L, target.bottom - target.top);
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return;
+    }
+    cairo_t* cr = cairo_create(surf);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    const double pad = 10.0;
+    const double cw = std::max(10.0, w - pad * 2.0);
+    const double ch = std::max(10.0, h - pad * 2.0);
+    const double rad = 12.0;
+
+    // Soft outer ambient shadow rings
+    for (int i = 5; i >= 1; --i) {
+        const double sp = i * 1.4;
+        const double a = (st->dark ? 0.045 : 0.025) * (6 - i) / 5.0 * opacityScale;
+        cairoRoundRect(cr, pad - sp, pad - sp + 1.5, cw + sp * 2.0, ch + sp * 2.0, rad + sp);
+        cairo_set_source_rgba(cr, 0.05, 0.09, 0.16, a);
+        cairo_fill(cr);
+    }
+
+    // Translucent frosted glass fill
+    cairoRoundRect(cr, pad, pad, cw, ch, rad);
+    if (st->dark) {
+        cairo_set_source_rgba(cr, 0.094, 0.118, 0.165, 0.44 * opacityScale);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.11 * opacityScale);
+        cairo_fill_preserve(cr);
+        cairo_set_line_width(cr, 1.5);
+        cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.68 * opacityScale);
+        cairo_stroke(cr);
+
+        // Subtle inner glass highlight hairline
+        cairoRoundRect(cr, pad + 1.5, pad + 1.5, std::max(4.0, cw - 3.0), std::max(4.0, ch - 3.0), rad - 1.5);
+        cairo_set_line_width(cr, 1.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15 * opacityScale);
+        cairo_stroke(cr);
+    } else {
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.42 * opacityScale);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.08 * opacityScale);
+        cairo_fill_preserve(cr);
+        cairo_set_line_width(cr, 1.5);
+        cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.56 * opacityScale);
+        cairo_stroke(cr);
+
+        // Subtle inner crisp white edge
+        cairoRoundRect(cr, pad + 1.5, pad + 1.5, std::max(4.0, cw - 3.0), std::max(4.0, ch - 3.0), rad - 1.5);
+        cairo_set_line_width(cr, 1.0);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.78 * opacityScale);
+        cairo_stroke(cr);
+    }
+
+    cairo_destroy(cr);
+    presentCairoSurfaceToLayeredHwnd(st->hwnd, surf, target.left, target.top, 255);
+    cairo_surface_destroy(surf);
+}
+
+LRESULT CALLBACK snapPreviewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_TIMER && wParam == 1) {
+        auto it = g_snapPreviews.find(hwnd);
+        if (it == g_snapPreviews.end()) {
+            KillTimer(hwnd, 1);
+            return 0;
+        }
+        SnapPreviewState* st = it->second;
+        const DWORD elapsed = GetTickCount() - st->startTick;
+        const double t = st->durationMs == 0 ? 1.0 : std::clamp(static_cast<double>(elapsed) / st->durationMs, 0.0, 1.0);
+        const double inv = 1.0 - t;
+        const double ease = 1.0 - inv * inv * inv;
+        st->curRect = lerpRect(st->fromRect, st->targetRect, ease);
+        renderSnapPreview(st, st->curRect, 0.35 + 0.65 * ease);
+        if (t >= 1.0) {
+            st->animating = false;
+            st->curRect = st->targetRect;
+            KillTimer(hwnd, 1);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+SnapPreviewState* ensureSnapPreviewState(void*& slot) {
     if (slot) {
-        return static_cast<HWND>(slot);
+        return static_cast<SnapPreviewState*>(slot);
     }
     static bool classRegistered = false;
     static const wchar_t* CLASS_NAME = L"XournalppSnapPreviewOverlay";
     if (!classRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpfnWndProc = snapPreviewWndProc;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hbrBackground = CreateSolidBrush(RGB(59, 113, 224));  // #3B71E0
         wc.lpszClassName = CLASS_NAME;
         RegisterClassExW(&wc);
         classRegistered = true;
@@ -205,12 +454,825 @@ HWND ensureSnapPreviewWindow(void*& slot) {
     HWND pw = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             CLASS_NAME, L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (pw) {
-        SetLayeredWindowAttributes(pw, 0, 72, LWA_ALPHA);
-        applyWin32CornerPref(pw, 2);  // DWMWCP_ROUND
-        slot = pw;
+    if (!pw) {
+        return nullptr;
     }
-    return pw;
+    auto* st = new SnapPreviewState{};
+    st->hwnd = pw;
+    g_snapPreviews[pw] = st;
+    slot = st;
+    return st;
+}
+
+void showOrAnimateSnapPreview(void*& slot, const RECT& rawTarget, bool dark, bool reduceMotion, HWND ownerBelow = nullptr) {
+    SnapPreviewState* st = ensureSnapPreviewState(slot);
+    if (!st) {
+        return;
+    }
+    const int margin = 2;
+    RECT target{rawTarget.left - margin, rawTarget.top - margin, rawTarget.right + margin, rawTarget.bottom + margin};
+    if (st->visible && rectsNearEqual(st->targetRect, target, 2) && st->dark == dark) {
+        return;
+    }
+    st->dark = dark;
+    st->targetRect = target;
+    if (st->visible) {
+        st->fromRect = st->curRect;
+    } else {
+        const int cx = (target.left + target.right) / 2;
+        const int cy = (target.top + target.bottom) / 2;
+        const int hw = std::max(40L, (target.right - target.left) * 42 / 100);
+        const int hh = std::max(40L, (target.bottom - target.top) * 42 / 100);
+        st->fromRect = RECT{cx - hw, cy - hh, cx + hw, cy + hh};
+    }
+    st->visible = true;
+    // Place preview just below the snap flyout if visible, otherwise topmost
+    SetWindowPos(st->hwnd, ownerBelow ? ownerBelow : HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (reduceMotion) {
+        KillTimer(st->hwnd, 1);
+        st->animating = false;
+        st->curRect = target;
+        renderSnapPreview(st, target, 1.0);
+        return;
+    }
+    st->durationMs = 130;
+    st->startTick = GetTickCount();
+    st->animating = true;
+    renderSnapPreview(st, st->fromRect, 0.35);
+    SetTimer(st->hwnd, 1, 8, nullptr);
+}
+
+void hideSnapPreviewState(void*& slot) {
+    if (!slot) {
+        return;
+    }
+    auto* st = static_cast<SnapPreviewState*>(slot);
+    KillTimer(st->hwnd, 1);
+    st->animating = false;
+    st->visible = false;
+    ShowWindow(st->hwnd, SW_HIDE);
+}
+
+void destroySnapPreviewState(void*& slot) {
+    if (!slot) {
+        return;
+    }
+    auto* st = static_cast<SnapPreviewState*>(slot);
+    KillTimer(st->hwnd, 1);
+    g_snapPreviews.erase(st->hwnd);
+    DestroyWindow(st->hwnd);
+    delete st;
+    slot = nullptr;
+}
+
+// ============================================================================
+// Windows 11-style 4-Group (11-Cell) Snap Layout Flyout & Top Snap Bar
+// ============================================================================
+struct SnapLayoutCellSpec {
+    int group;
+    double fx;
+    double fy;
+    double fw;
+    double fh;
+    MainWindow::Win32SnapZone zone;
+};
+
+static const SnapLayoutCellSpec kSnapLayoutCells[11] = {
+        // Group 0: 50 | 50
+        {0, 0.0, 0.0, 0.5, 1.0, MainWindow::Win32SnapZone::Left},
+        {0, 0.5, 0.0, 0.5, 1.0, MainWindow::Win32SnapZone::Right},
+        // Group 1: 65 | 35
+        {1, 0.0, 0.0, 0.65, 1.0, MainWindow::Win32SnapZone::Custom},
+        {1, 0.65, 0.0, 0.35, 1.0, MainWindow::Win32SnapZone::Custom},
+        // Group 2: 50 | top-right + bottom-right
+        {2, 0.0, 0.0, 0.5, 1.0, MainWindow::Win32SnapZone::Left},
+        {2, 0.5, 0.0, 0.5, 0.5, MainWindow::Win32SnapZone::TopRight},
+        {2, 0.5, 0.5, 0.5, 0.5, MainWindow::Win32SnapZone::BottomRight},
+        // Group 3: 2x2 quadrants
+        {3, 0.0, 0.0, 0.5, 0.5, MainWindow::Win32SnapZone::TopLeft},
+        {3, 0.5, 0.0, 0.5, 0.5, MainWindow::Win32SnapZone::TopRight},
+        {3, 0.0, 0.5, 0.5, 0.5, MainWindow::Win32SnapZone::BottomLeft},
+        {3, 0.5, 0.5, 0.5, 0.5, MainWindow::Win32SnapZone::BottomRight},
+};
+
+struct SnapFlyoutState {
+    enum class Mode { Hidden, TopPill, TopExpanded, HoverMaxExpanded };
+    HWND hwnd = nullptr;
+    HWND ownerHwnd = nullptr;
+    MainWindow* win = nullptr;
+    Mode mode = Mode::Hidden;
+    HMONITOR monitor = nullptr;
+    bool dark = false;
+    int hoverIndex = -1;
+    DWORD outsideSinceTick = 0;
+    bool trackingLeave = false;
+    RECT btnScreenRect{};
+    int flyoutX = 0;
+    int flyoutY = 0;
+    int flyoutW = 0;
+    int flyoutH = 0;
+};
+
+static std::unordered_map<HWND, SnapFlyoutState*> g_snapFlyouts;
+constexpr UINT_PTR IDT_FLYOUT_WATCHDOG = 2;
+
+RECT computeCellRectInFlyout(const SnapFlyoutState*, int idx) {
+    const int shadowPad = 12;
+    const int innerPadX = 15;
+    const int topY = 26;
+    const int groupW = 102;
+    const int groupH = 68;
+    const int groupGap = 10;
+    const int cellGap = 4;
+
+    const auto& spec = kSnapLayoutCells[idx];
+    const int gx = shadowPad + innerPadX + spec.group * (groupW + groupGap);
+    const int gy = shadowPad + topY;
+
+    const int x0 = gx + static_cast<int>(std::lround(spec.fx * groupW));
+    const int y0 = gy + static_cast<int>(std::lround(spec.fy * groupH));
+    const int x1 = gx + static_cast<int>(std::lround((spec.fx + spec.fw) * groupW));
+    const int y1 = gy + static_cast<int>(std::lround((spec.fy + spec.fh) * groupH));
+
+    RECT r{x0, y0, x1, y1};
+    if (spec.fx > 0.01) {
+        r.left += cellGap / 2;
+    }
+    if (spec.fx + spec.fw < 0.99) {
+        r.right -= cellGap / 2;
+    }
+    if (spec.fy > 0.01) {
+        r.top += cellGap / 2;
+    }
+    if (spec.fy + spec.fh < 0.99) {
+        r.bottom -= cellGap / 2;
+    }
+    return r;
+}
+
+RECT computeTargetMonitorRectForCell(HMONITOR mon, int idx) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return RECT{0, 0, 800, 600};
+    }
+    const RECT wa = mi.rcWork;
+    const int W = wa.right - wa.left;
+    const int H = wa.bottom - wa.top;
+    const auto& spec = kSnapLayoutCells[idx];
+    return RECT{
+            wa.left + static_cast<int>(std::lround(spec.fx * W)),
+            wa.top + static_cast<int>(std::lround(spec.fy * H)),
+            wa.left + static_cast<int>(std::lround((spec.fx + spec.fw) * W)),
+            wa.top + static_cast<int>(std::lround((spec.fy + spec.fh) * H)),
+    };
+}
+
+int hitTestFlyoutCell(const SnapFlyoutState* st, int localX, int localY) {
+    if (!st || (st->mode != SnapFlyoutState::Mode::TopExpanded && st->mode != SnapFlyoutState::Mode::HoverMaxExpanded)) {
+        return -1;
+    }
+    for (int i = 0; i < 11; ++i) {
+        const RECT r = computeCellRectInFlyout(st, i);
+        if (localX >= r.left && localX <= r.right && localY >= r.top && localY <= r.bottom) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void renderSnapFlyout(SnapFlyoutState* st) {
+    if (!st || !st->hwnd || st->mode == SnapFlyoutState::Mode::Hidden) {
+        return;
+    }
+    if (st->mode == SnapFlyoutState::Mode::TopPill) {
+        const int shadowPad = 10;
+        const int pw = 136;
+        const int ph = 10;
+        const int w = pw + shadowPad * 2;
+        const int h = ph + shadowPad * 2;
+        cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+        cairo_t* cr = cairo_create(surf);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+        // Soft shadow under capsule
+        for (int i = 4; i >= 1; --i) {
+            const double sp = i * 1.1;
+            cairoRoundRect(cr, shadowPad - sp, shadowPad - sp + 1.5, pw + sp * 2.0, ph + sp * 2.0, (ph + sp * 2.0) * 0.5);
+            cairo_set_source_rgba(cr, 0.05, 0.08, 0.14, st->dark ? 0.08 : 0.045);
+            cairo_fill(cr);
+        }
+        cairoRoundRect(cr, shadowPad, shadowPad, pw, ph, ph * 0.5);
+        if (st->dark) {
+            cairo_set_source_rgba(cr, 0.22, 0.26, 0.34, 0.90);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.24);
+        } else {
+            cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 0.92);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0.16, 0.37, 0.81, 0.35);
+        }
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+        cairo_destroy(cr);
+
+        st->flyoutW = w;
+        st->flyoutH = h;
+        presentCairoSurfaceToLayeredHwnd(st->hwnd, surf, st->flyoutX, st->flyoutY, 255);
+        cairo_surface_destroy(surf);
+        return;
+    }
+
+    // Expanded 4-group (11-cell) Win11 snap layout card: 468x118 + 12px shadow => 492x142
+    const int shadowPad = 12;
+    const int cardW = 468;
+    const int cardH = 112;
+    const int w = cardW + shadowPad * 2;
+    const int h = cardH + shadowPad * 2;
+    st->flyoutW = w;
+    st->flyoutH = h;
+
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t* cr = cairo_create(surf);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    // Smooth ambient drop shadow
+    for (int i = 7; i >= 1; --i) {
+        const double sp = i * 1.3;
+        const double oy = 1.2 + i * 0.6;
+        const double a = (st->dark ? 0.055 : 0.022) * (8 - i) / 7.0;
+        cairoRoundRect(cr, shadowPad - sp, shadowPad - sp + oy, cardW + sp * 2.0, cardH + sp * 2.0, 14.0 + sp);
+        cairo_set_source_rgba(cr, 0.04, 0.07, 0.14, a);
+        cairo_fill(cr);
+    }
+
+    // Card surface
+    cairoRoundRect(cr, shadowPad, shadowPad, cardW, cardH, 14.0);
+    if (st->dark) {
+        cairo_set_source_rgba(cr, 0.137, 0.157, 0.200, 0.96);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
+    } else {
+        cairo_set_source_rgba(cr, 0.985, 0.990, 0.998, 0.97);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.14, 0.21, 0.31, 0.12);
+    }
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+
+    // Subtle header caption via Pango (crisp CJK typography)
+    PangoLayout* layout = pango_cairo_create_layout(cr);
+    PangoFontDescription* fd = pango_font_description_from_string("Microsoft YaHei UI 9.5");
+    pango_layout_set_font_description(layout, fd);
+    pango_font_description_free(fd);
+    pango_layout_set_text(layout,
+                          st->mode == SnapFlyoutState::Mode::TopExpanded ? "松手即可贴靠到对应分屏" : "选择分屏布局",
+                          -1);
+    if (st->dark) {
+        cairo_set_source_rgba(cr, 0.68, 0.74, 0.84, 0.90);
+    } else {
+        cairo_set_source_rgba(cr, 0.32, 0.39, 0.49, 0.88);
+    }
+    cairo_move_to(cr, shadowPad + 16, shadowPad + 6);
+    pango_cairo_show_layout(cr, layout);
+    g_object_unref(layout);
+
+    // Draw all 11 cells across the 4 groups
+    for (int i = 0; i < 11; ++i) {
+        const RECT r = computeCellRectInFlyout(st, i);
+        const bool hot = (i == st->hoverIndex);
+        cairoRoundRect(cr, r.left, r.top, r.right - r.left, r.bottom - r.top, 4.5);
+        if (hot) {
+            if (st->dark) {
+                cairo_set_source_rgba(cr, 0.298, 0.553, 1.0, 0.92);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0.68, 0.82, 1.0, 0.95);
+            } else {
+                cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.90);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0.11, 0.28, 0.68, 0.95);
+            }
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+        } else {
+            if (st->dark) {
+                cairo_set_source_rgba(cr, 0.240, 0.282, 0.365, 0.92);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.20);
+            } else {
+                cairo_set_source_rgba(cr, 0.855, 0.888, 0.940, 0.96);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0.20, 0.31, 0.48, 0.32);
+            }
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+        }
+    }
+
+    cairo_destroy(cr);
+    presentCairoSurfaceToLayeredHwnd(st->hwnd, surf, st->flyoutX, st->flyoutY, 255);
+    cairo_surface_destroy(surf);
+}
+
+void hideSnapFlyoutInternal(SnapFlyoutState* st, bool hidePreviewToo) {
+    if (!st) {
+        return;
+    }
+    KillTimer(st->hwnd, IDT_FLYOUT_WATCHDOG);
+    st->mode = SnapFlyoutState::Mode::Hidden;
+    st->hoverIndex = -1;
+    st->outsideSinceTick = 0;
+    st->trackingLeave = false;
+    ShowWindow(st->hwnd, SW_HIDE);
+    if (hidePreviewToo && st->win) {
+        st->win->hideSnapPreviewOverlay();
+    }
+}
+
+void setFlyoutClickThrough(HWND hwnd, bool passThrough) {
+    if (!hwnd) {
+        return;
+    }
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const LONG_PTR next = passThrough ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+    if (next != ex) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+    }
+}
+
+LRESULT CALLBACK snapFlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto it = g_snapFlyouts.find(hwnd);
+    if (it == g_snapFlyouts.end()) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    SnapFlyoutState* st = it->second;
+
+    if (msg == WM_MOUSEACTIVATE) {
+        return MA_NOACTIVATE;
+    }
+
+    if (msg == WM_LBUTTONDOWN) {
+        return 0;
+    }
+
+    if (msg == WM_MOUSEMOVE) {
+        if (st->mode != SnapFlyoutState::Mode::HoverMaxExpanded) {
+            return 0;
+        }
+        st->outsideSinceTick = 0;
+        if (!st->trackingLeave) {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            TrackMouseEvent(&tme);
+            st->trackingLeave = true;
+        }
+        const int lx = GET_X_LPARAM(lParam);
+        const int ly = GET_Y_LPARAM(lParam);
+        const int hit = hitTestFlyoutCell(st, lx, ly);
+        if (hit != st->hoverIndex) {
+            st->hoverIndex = hit;
+            renderSnapFlyout(st);
+            if (st->win) {
+                if (hit >= 0) {
+                    const RECT target = computeTargetMonitorRectForCell(st->monitor, hit);
+                    st->win->updateSnapPreviewToRect(&target, kSnapLayoutCells[hit].zone);
+                } else {
+                    st->win->hideSnapPreviewOverlay();
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (msg == WM_MOUSELEAVE) {
+        st->trackingLeave = false;
+        if (st->mode == SnapFlyoutState::Mode::HoverMaxExpanded && st->hoverIndex != -1) {
+            st->hoverIndex = -1;
+            renderSnapFlyout(st);
+            if (st->win) {
+                st->win->hideSnapPreviewOverlay();
+            }
+        }
+        return 0;
+    }
+
+    if (msg == WM_LBUTTONUP && st->mode == SnapFlyoutState::Mode::HoverMaxExpanded) {
+        const int lx = GET_X_LPARAM(lParam);
+        const int ly = GET_Y_LPARAM(lParam);
+        const int hit = hitTestFlyoutCell(st, lx, ly);
+        if (hit >= 0 && st->win) {
+            const RECT target = computeTargetMonitorRectForCell(st->monitor, hit);
+            const auto zone = kSnapLayoutCells[hit].zone;
+            hideSnapFlyoutInternal(st, true);
+            st->win->applyWin32SnapToRect(&target, zone, false);
+        } else {
+            hideSnapFlyoutInternal(st, true);
+        }
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wParam == IDT_FLYOUT_WATCHDOG) {
+        if (st->mode != SnapFlyoutState::Mode::HoverMaxExpanded) {
+            KillTimer(hwnd, IDT_FLYOUT_WATCHDOG);
+            return 0;
+        }
+        if (!st->ownerHwnd || !IsWindow(st->ownerHwnd) || IsIconic(st->ownerHwnd) ||
+            GetForegroundWindow() != st->ownerHwnd || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+            hideSnapFlyoutInternal(st, true);
+            return 0;
+        }
+        POINT pt{};
+        if (GetCursorPos(&pt)) {
+            RECT flyRc{st->flyoutX + 4, st->flyoutY + 4, st->flyoutX + st->flyoutW - 4, st->flyoutY + st->flyoutH - 4};
+            RECT btnRc = st->btnScreenRect;
+            // Safe corridor connecting the maximize button to the top of the flyout
+            RECT bridgeRc{std::min(btnRc.left, flyRc.left) - 8, btnRc.top - 4,
+                          std::max(btnRc.right, flyRc.right) + 8, flyRc.top + 16};
+            const bool inside = PtInRect(&flyRc, pt) || PtInRect(&btnRc, pt) ||
+                                (pt.y >= btnRc.top - 4 && pt.y <= flyRc.top + 16 && PtInRect(&bridgeRc, pt));
+            if (inside) {
+                st->outsideSinceTick = 0;
+            } else {
+                const DWORD now = GetTickCount();
+                if (st->outsideSinceTick == 0) {
+                    st->outsideSinceTick = now;
+                } else if (now - st->outsideSinceTick >= 180) {
+                    hideSnapFlyoutInternal(st, true);
+                }
+            }
+        }
+        return 0;
+    }
+
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+SnapFlyoutState* ensureSnapFlyoutState(void*& slot, MainWindow* win, HWND ownerHwnd) {
+    if (slot) {
+        auto* st = static_cast<SnapFlyoutState*>(slot);
+        st->ownerHwnd = ownerHwnd;
+        st->win = win;
+        return st;
+    }
+    static bool classRegistered = false;
+    static const wchar_t* CLASS_NAME = L"XournalppSnapLayoutFlyout";
+    if (!classRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = snapFlyoutWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
+        wc.lpszClassName = CLASS_NAME;
+        RegisterClassExW(&wc);
+        classRegistered = true;
+    }
+    HWND fw = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            CLASS_NAME, L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!fw) {
+        return nullptr;
+    }
+    auto* st = new SnapFlyoutState{};
+    st->hwnd = fw;
+    st->ownerHwnd = ownerHwnd;
+    st->win = win;
+    g_snapFlyouts[fw] = st;
+    slot = st;
+    return st;
+}
+
+void destroySnapFlyoutState(void*& slot) {
+    if (!slot) {
+        return;
+    }
+    auto* st = static_cast<SnapFlyoutState*>(slot);
+    KillTimer(st->hwnd, IDT_FLYOUT_WATCHDOG);
+    g_snapFlyouts.erase(st->hwnd);
+    DestroyWindow(st->hwnd);
+    delete st;
+    slot = nullptr;
+}
+
+// ============================================================================
+// Window Transition Animation Overlay (Superset Occlusion, zero flicker)
+// ============================================================================
+struct WindowAnimState {
+    HWND hwnd = nullptr;
+    HWND targetHwnd = nullptr;
+    MainWindow* win = nullptr;
+    cairo_surface_t* snapshot = nullptr;
+    RECT fromRect{};
+    RECT toRect{};
+    DWORD startTick = 0;
+    DWORD durationMs = 200;
+    bool active = false;
+    bool isMinimize = false;
+    bool applyTargetAtEnd = false;
+    bool targetUseMaximize = false;
+    bool targetUseFullscreen = false;
+    bool targetUseRestore = false;
+    MainWindow::Win32SnapZone targetZone = MainWindow::Win32SnapZone::None;
+    bool dark = false;
+};
+
+static std::unordered_map<HWND, WindowAnimState*> g_windowAnims;
+constexpr UINT_PTR IDT_WINDOW_ANIM = 1;
+
+void renderWindowAnimFrame(WindowAnimState* st, const RECT& r, BYTE alpha, double cornerRadius) {
+    if (!st || !st->hwnd || !st->snapshot) {
+        return;
+    }
+    const int w = std::max(2L, r.right - r.left);
+    const int h = std::max(2L, r.bottom - r.top);
+    const int srcW = cairo_image_surface_get_width(st->snapshot);
+    const int srcH = cairo_image_surface_get_height(st->snapshot);
+    if (srcW <= 0 || srcH <= 0) {
+        return;
+    }
+
+    cairo_surface_t* frame = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(frame) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(frame);
+        return;
+    }
+    cairo_t* cr = cairo_create(frame);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    cairoRoundRect(cr, 0.0, 0.0, w, h, cornerRadius);
+    cairo_clip(cr);
+
+    cairo_save(cr);
+    cairo_scale(cr, static_cast<double>(w) / static_cast<double>(srcW),
+                static_cast<double>(h) / static_cast<double>(srcH));
+    cairo_set_source_surface(cr, st->snapshot, 0.0, 0.0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    // Subtle crisp edge highlight during flight
+    cairo_reset_clip(cr);
+    cairoRoundRect(cr, 0.5, 0.5, std::max(1.0, w - 1.0), std::max(1.0, h - 1.0), cornerRadius);
+    cairo_set_line_width(cr, 1.0);
+    if (st->dark) {
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+    } else {
+        cairo_set_source_rgba(cr, 0.14, 0.21, 0.31, 0.14);
+    }
+    cairo_stroke(cr);
+
+    cairo_destroy(cr);
+    presentCairoSurfaceToLayeredHwnd(st->hwnd, frame, r.left, r.top, alpha);
+    cairo_surface_destroy(frame);
+}
+
+void applyTargetWindowRectNow(HWND targetHwnd, const RECT& toRect, bool useMax, bool useRestore) {
+    if (!targetHwnd || !IsWindow(targetHwnd)) {
+        return;
+    }
+    if (useMax) {
+        ShowWindow(targetHwnd, SW_MAXIMIZE);
+    } else {
+        if (useRestore && IsZoomed(targetHwnd)) {
+            ShowWindow(targetHwnd, SW_RESTORE);
+        }
+        SetWindowPos(targetHwnd, nullptr, toRect.left, toRect.top,
+                     std::max(320L, toRect.right - toRect.left), std::max(240L, toRect.bottom - toRect.top),
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    RedrawWindow(targetHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+}
+
+void finishWindowAnim(WindowAnimState* st, bool commitTarget) {
+    if (!st) {
+        return;
+    }
+    KillTimer(st->hwnd, IDT_WINDOW_ANIM);
+    if (commitTarget && st->applyTargetAtEnd && !st->isMinimize && st->targetHwnd && IsWindow(st->targetHwnd)) {
+        applyTargetWindowRectNow(st->targetHwnd, st->toRect, st->targetUseMaximize, st->targetUseRestore);
+        if (st->win) {
+            st->win->setWin32CurrentSnapZone(st->targetZone);
+            st->win->syncWin32WindowState(st->targetHwnd);
+        }
+    }
+    st->active = false;
+    ShowWindow(st->hwnd, SW_HIDE);
+    if (st->snapshot) {
+        cairo_surface_destroy(st->snapshot);
+        st->snapshot = nullptr;
+    }
+}
+
+LRESULT CALLBACK windowAnimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_TIMER && wParam == IDT_WINDOW_ANIM) {
+        auto it = g_windowAnims.find(hwnd);
+        if (it == g_windowAnims.end()) {
+            KillTimer(hwnd, IDT_WINDOW_ANIM);
+            return 0;
+        }
+        WindowAnimState* st = it->second;
+        if (!st->active) {
+            KillTimer(hwnd, IDT_WINDOW_ANIM);
+            return 0;
+        }
+        const DWORD elapsed = GetTickCount() - st->startTick;
+        const double t = st->durationMs == 0 ? 1.0 : std::clamp(static_cast<double>(elapsed) / st->durationMs, 0.0, 1.0);
+        const double inv = 1.0 - t;
+        const double ease = 1.0 - inv * inv * inv;
+        const RECT cur = lerpRect(st->fromRect, st->toRect, ease);
+        const BYTE alpha = st->isMinimize ? static_cast<BYTE>(std::clamp(std::lround(255.0 * (1.0 - ease * 0.96)), 0L, 255L))
+                                          : 255;
+        const double cornerR = st->isMinimize ? 10.0 : (st->targetZone == MainWindow::Win32SnapZone::None ? (8.0 * ease) : (8.0 * (1.0 - ease)));
+        renderWindowAnimFrame(st, cur, alpha, cornerR);
+        if (t >= 1.0) {
+            finishWindowAnim(st, true);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+WindowAnimState* ensureWindowAnimState(void*& slot, MainWindow* win, HWND targetHwnd) {
+    if (slot) {
+        auto* st = static_cast<WindowAnimState*>(slot);
+        st->targetHwnd = targetHwnd;
+        st->win = win;
+        return st;
+    }
+    static bool classRegistered = false;
+    static const wchar_t* CLASS_NAME = L"XournalppWindowAnimOverlay";
+    if (!classRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = windowAnimWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = CLASS_NAME;
+        RegisterClassExW(&wc);
+        classRegistered = true;
+    }
+    HWND aw = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            CLASS_NAME, L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!aw) {
+        return nullptr;
+    }
+    auto* st = new WindowAnimState{};
+    st->hwnd = aw;
+    st->targetHwnd = targetHwnd;
+    st->win = win;
+    g_windowAnims[aw] = st;
+    slot = st;
+    return st;
+}
+
+void destroyWindowAnimState(void*& slot) {
+    if (!slot) {
+        return;
+    }
+    auto* st = static_cast<WindowAnimState*>(slot);
+    finishWindowAnim(st, false);
+    g_windowAnims.erase(st->hwnd);
+    DestroyWindow(st->hwnd);
+    delete st;
+    slot = nullptr;
+}
+
+bool startSupersetWindowTransition(void*& slot, MainWindow* win, HWND hwnd, const RECT& toRect, bool useMax,
+                                   bool useRestore, MainWindow::Win32SnapZone zone, bool dark, bool reduceMotion,
+                                   DWORD durationMs = 200) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    if (slot) {
+        auto* prev = static_cast<WindowAnimState*>(slot);
+        if (prev->active) {
+            finishWindowAnim(prev, true);
+        }
+    }
+    RECT fromRect{};
+    if (!GetWindowRect(hwnd, &fromRect) || reduceMotion || rectsNearEqual(fromRect, toRect, 2)) {
+        applyTargetWindowRectNow(hwnd, toRect, useMax, useRestore);
+        if (win) {
+            win->setWin32CurrentSnapZone(zone);
+            win->syncWin32WindowState(hwnd);
+        }
+        return false;
+    }
+    cairo_surface_t* snap = captureWindowToCairoSurface(hwnd);
+    if (!snap) {
+        applyTargetWindowRectNow(hwnd, toRect, useMax, useRestore);
+        if (win) {
+            win->setWin32CurrentSnapZone(zone);
+            win->syncWin32WindowState(hwnd);
+        }
+        return false;
+    }
+    WindowAnimState* st = ensureWindowAnimState(slot, win, hwnd);
+    if (!st) {
+        cairo_surface_destroy(snap);
+        applyTargetWindowRectNow(hwnd, toRect, useMax, useRestore);
+        if (win) {
+            win->setWin32CurrentSnapZone(zone);
+            win->syncWin32WindowState(hwnd);
+        }
+        return false;
+    }
+
+    st->snapshot = snap;
+    st->fromRect = fromRect;
+    st->toRect = toRect;
+    st->startTick = GetTickCount();
+    st->durationMs = 230;
+    st->active = true;
+    st->isMinimize = false;
+    st->targetUseMaximize = useMax;
+    st->targetUseRestore = useRestore;
+    st->targetZone = zone;
+    st->dark = dark;
+
+    // Superset occlusion:
+    // - Enlarge (toRect contains fromRect): real window stays at fromRect, commits at end.
+    // - Shrink (fromRect contains toRect) or cross-move: show overlay at fromRect first, move real window behind immediately.
+    const bool enlarge = rectMostlyContains(toRect, fromRect);
+    st->applyTargetAtEnd = enlarge;
+
+    renderWindowAnimFrame(st, fromRect, 255, zone == MainWindow::Win32SnapZone::None ? 0.0 : 8.0);
+    SetWindowPos(st->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    if (!enlarge) {
+        applyTargetWindowRectNow(hwnd, toRect, useMax, useRestore);
+        if (win) {
+            win->setWin32CurrentSnapZone(zone);
+            win->syncWin32WindowState(hwnd);
+        }
+    }
+    SetTimer(st->hwnd, IDT_WINDOW_ANIM, 8, nullptr);
+    return true;
+}
+
+void startWin32MinimizeAnim(void*& slot, MainWindow* win, HWND hwnd, bool dark, bool reduceMotion) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    if (slot) {
+        auto* prev = static_cast<WindowAnimState*>(slot);
+        if (prev->active) {
+            finishWindowAnim(prev, true);
+        }
+    }
+    RECT fromRect{};
+    if (!GetWindowRect(hwnd, &fromRect) || reduceMotion) {
+        ShowWindow(hwnd, SW_MINIMIZE);
+        return;
+    }
+    cairo_surface_t* snap = captureWindowToCairoSurface(hwnd);
+    if (!snap) {
+        ShowWindow(hwnd, SW_MINIMIZE);
+        return;
+    }
+    WindowAnimState* st = ensureWindowAnimState(slot, win, hwnd);
+    if (!st) {
+        cairo_surface_destroy(snap);
+        ShowWindow(hwnd, SW_MINIMIZE);
+        return;
+    }
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(mon, &mi);
+    const int cx = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
+    const int by = mi.rcMonitor.bottom - 18;
+    const int tw = std::max(80L, (fromRect.right - fromRect.left) / 7);
+    const int th = std::max(44L, (fromRect.bottom - fromRect.top) / 9);
+    const RECT toRect{cx - tw / 2, by - th, cx + tw / 2, by};
+
+    st->snapshot = snap;
+    st->fromRect = fromRect;
+    st->toRect = toRect;
+    st->startTick = GetTickCount();
+    st->durationMs = 185;
+    st->active = true;
+    st->isMinimize = true;
+    st->applyTargetAtEnd = false;
+    st->dark = dark;
+
+    renderWindowAnimFrame(st, fromRect, 255, 8.0);
+    SetWindowPos(st->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    ShowWindow(hwnd, SW_MINIMIZE);
+    SetTimer(st->hwnd, IDT_WINDOW_ANIM, 8, nullptr);
 }
 
 LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -224,6 +1286,10 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
     if (msg == WM_APP_WIN32_SNAP_KEY && win) {
         win->handleWin32SnapHotkey(static_cast<unsigned long>(wParam));
         return 0;
+    }
+
+    if (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE && win) {
+        win->hideSnapLayoutFlyout();
     }
 
     if (msg == WM_GETMINMAXINFO && lParam != 0 && win && win->isWin32TrueFullscreen()) {
@@ -673,14 +1739,33 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         if (e && e->type == GDK_KEY_PRESS && win) {
             auto* key = reinterpret_cast<GdkEventKey*>(e);
             const GdkModifierType mods = static_cast<GdkModifierType>(key->state & gtk_accelerator_get_default_mod_mask());
-            const bool editableActive =
-                    (gtk_window_get_focus(GTK_WINDOW(w)) &&
-                     (GTK_IS_EDITABLE(gtk_window_get_focus(GTK_WINDOW(w))) ||
-                      GTK_IS_TEXT_VIEW(gtk_window_get_focus(GTK_WINDOW(w))))) ||
-                    (win->xournal && win->xournal->getTextEditor() != nullptr);
-            if (!editableActive && win->focusMode && key->keyval == GDK_KEY_Escape && mods == 0) {
-                win->setFocusMode(false);
-                return TRUE;
+            GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(w));
+            const bool searchOpen = win->searchBarRevealer &&
+                                    gtk_revealer_get_reveal_child(GTK_REVEALER(win->searchBarRevealer));
+            if (key->keyval == GDK_KEY_Escape && mods == 0) {
+                const bool textEditorOpen = win->xournal && win->xournal->getTextEditor() != nullptr;
+                if (searchOpen && !textEditorOpen && win->control && win->control->getSearchBar()) {
+                    win->control->getSearchBar()->showSearchBar(false);
+                    return TRUE;
+                }
+#ifdef _WIN32
+                if (win->isWin32SnapFlyoutVisible()) {
+                    win->hideSnapLayoutFlyout();
+                    return TRUE;
+                }
+#endif
+                const bool editableActive =
+                        (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (!editableActive && win->focusMode) {
+                    win->setFocusMode(false);
+                    return TRUE;
+                }
+            }
+            if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_F || key->keyval == GDK_KEY_f)) {
+                if (win->control && win->control->getSearchBar()) {
+                    win->control->getSearchBar()->showSearchBar(true);
+                    return TRUE;
+                }
             }
             if ((mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) &&
                 (key->keyval == GDK_KEY_F || key->keyval == GDK_KEY_f)) {
@@ -688,14 +1773,9 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 return TRUE;
             }
         }
-        return gtk_window_propagate_key_event(GTK_WINDOW(w), reinterpret_cast<GdkEventKey*>(e));
+        return FALSE;
     };
     g_signal_connect(this->window, "key-press-event", G_CALLBACK(keyPropagate), this);
-    g_signal_connect(this->window, "key-release-event",
-                     G_CALLBACK(+[](GtkWidget* w, GdkEvent* e, gpointer) -> gboolean {
-                         return gtk_window_propagate_key_event(GTK_WINDOW(w), reinterpret_cast<GdkEventKey*>(e));
-                     }),
-                     nullptr);
 
     g_signal_connect_after(this->window, "realize",
                            G_CALLBACK(+[](GtkWidget*, gpointer self) {
@@ -711,11 +1791,46 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                          return FALSE;
                      }),
                      this);
-    g_signal_connect_after(this->window, "set-focus",
-                           G_CALLBACK(+[](GtkWindow*, GtkWidget*, gpointer self) {
-                               static_cast<MainWindow*>(self)->syncImeForFocus();
-                           }),
-                           this);
+    auto onSetFocus = +[](GtkWindow*, GtkWidget* newFocus, gpointer self) {
+        auto* win = static_cast<MainWindow*>(self);
+        if (g_get_monotonic_time() < win->searchFocusGuardUntilUs && win->searchBarRevealer &&
+            gtk_revealer_get_reveal_child(GTK_REVEALER(win->searchBarRevealer))) {
+            GtkWidget* entry = win->get("searchTextField");
+            const bool isOtherEditable =
+                    newFocus && newFocus != entry && (GTK_IS_EDITABLE(newFocus) || GTK_IS_TEXT_VIEW(newFocus));
+            if (entry && newFocus != entry && !isOtherEditable && gtk_widget_get_mapped(entry) &&
+                gtk_widget_get_visible(entry)) {
+                win->syncImeForFocus(true, entry);
+                struct GuardRestoreCtx {
+                    MainWindow* win;
+                    GtkWidget* revealer;
+                    GtkWidget* entry;
+                };
+                auto* ctx = new GuardRestoreCtx{win, win->searchBarRevealer, entry};
+                g_object_ref(ctx->revealer);
+                g_object_ref(ctx->entry);
+                g_idle_add(
+                        +[](gpointer p) -> gboolean {
+                            auto* c = static_cast<GuardRestoreCtx*>(p);
+                            if (!c->win->isDestroying && g_get_monotonic_time() < c->win->searchFocusGuardUntilUs &&
+                                gtk_revealer_get_reveal_child(GTK_REVEALER(c->revealer)) &&
+                                gtk_widget_get_mapped(c->entry)) {
+                                c->win->syncImeForFocus(true, c->entry);
+                                gtk_widget_grab_focus(c->entry);
+                                gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
+                            }
+                            g_object_unref(c->revealer);
+                            g_object_unref(c->entry);
+                            delete c;
+                            return G_SOURCE_REMOVE;
+                        },
+                        ctx);
+                return;
+            }
+        }
+        win->syncImeForFocus(std::nullopt, newFocus);
+    };
+    g_signal_connect(this->window, "set-focus", G_CALLBACK(onSetFocus), this);
 
     updateScrollbarSidebarPosition();
 
@@ -1542,9 +2657,189 @@ void MainWindow::syncWin32WindowCornerPreference(void* hwndPtr) {
 
 void MainWindow::hideSnapPreviewOverlay() {
     this->previewSnapZone = Win32SnapZone::None;
-    if (this->snapPreviewHwnd) {
-        ShowWindow(static_cast<HWND>(this->snapPreviewHwnd), SW_HIDE);
+    hideSnapPreviewState(this->snapPreviewHwnd);
+}
+
+void MainWindow::updateSnapPreviewToRect(const void* targetRectPtr, Win32SnapZone zone) {
+    if (!targetRectPtr) {
+        hideSnapPreviewOverlay();
+        return;
     }
+    this->previewSnapZone = zone;
+    const auto* rect = static_cast<const RECT*>(targetRectPtr);
+    HWND flyoutBelow = nullptr;
+    if (this->snapFlyoutHwnd) {
+        auto* fst = static_cast<SnapFlyoutState*>(this->snapFlyoutHwnd);
+        if (fst->mode == SnapFlyoutState::Mode::TopExpanded ||
+            fst->mode == SnapFlyoutState::Mode::HoverMaxExpanded) {
+            flyoutBelow = fst->hwnd;
+        }
+    }
+    showOrAnimateSnapPreview(this->snapPreviewHwnd, *rect, this->darkMode, isReduceMotionEnabled(), flyoutBelow);
+}
+
+void MainWindow::cancelWin32MaxHoverTimer() {
+    if (this->maxHoverTimerId != 0) {
+        g_source_remove(this->maxHoverTimerId);
+        this->maxHoverTimerId = 0;
+    }
+}
+
+bool MainWindow::isWin32SnapFlyoutVisible() const {
+    if (!this->snapFlyoutHwnd) {
+        return false;
+    }
+    auto* fst = static_cast<SnapFlyoutState*>(this->snapFlyoutHwnd);
+    return fst->mode == SnapFlyoutState::Mode::HoverMaxExpanded || fst->mode == SnapFlyoutState::Mode::TopExpanded;
+}
+
+void MainWindow::hideSnapLayoutFlyout() {
+    cancelWin32MaxHoverTimer();
+    if (this->snapFlyoutHwnd) {
+        hideSnapFlyoutInternal(static_cast<SnapFlyoutState*>(this->snapFlyoutHwnd), true);
+    }
+}
+
+void MainWindow::hideTopSnapBar() {
+    if (this->snapFlyoutHwnd) {
+        auto* fst = static_cast<SnapFlyoutState*>(this->snapFlyoutHwnd);
+        if (fst->mode == SnapFlyoutState::Mode::TopPill || fst->mode == SnapFlyoutState::Mode::TopExpanded) {
+            hideSnapFlyoutInternal(fst, false);
+        }
+    }
+}
+
+void MainWindow::showSnapLayoutFlyoutFromMaxButton() {
+    if (!this->window || !this->winMaxBtn || !gtk_widget_get_realized(this->window) ||
+        !gtk_widget_get_mapped(this->winMaxBtn) || this->win32TrueFullscreen || this->win32DraggingCaption ||
+        this->modalSheetActive) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd || IsIconic(hwnd) || GetForegroundWindow() != hwnd) {
+        return;
+    }
+    RECT winRc{};
+    if (!GetWindowRect(hwnd, &winRc)) {
+        return;
+    }
+    int bx = 0;
+    int by = 0;
+    if (!gtk_widget_translate_coordinates(this->winMaxBtn, this->window, 0, 0, &bx, &by)) {
+        return;
+    }
+    const int bw = gtk_widget_get_allocated_width(this->winMaxBtn);
+    const int bh = gtk_widget_get_allocated_height(this->winMaxBtn);
+    const int scale = std::max(1, gtk_widget_get_scale_factor(this->window));
+
+    RECT btnScreen{
+            winRc.left + bx * scale,
+            winRc.top + by * scale,
+            winRc.left + (bx + bw) * scale,
+            winRc.top + (by + bh) * scale,
+    };
+    POINT curPt{};
+    RECT hitBtn = btnScreen;
+    InflateRect(&hitBtn, 12, 12);
+    if (GetCursorPos(&curPt) && !PtInRect(&hitBtn, curPt)) {
+        return;
+    }
+
+    SnapFlyoutState* st = ensureSnapFlyoutState(this->snapFlyoutHwnd, this, hwnd);
+    if (!st) {
+        return;
+    }
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return;
+    }
+    const int cardW = 468;
+    const int shadowPad = 12;
+    const int totalW = cardW + shadowPad * 2;
+    int fx = btnScreen.right - cardW - shadowPad + 8;
+    int fy = btnScreen.bottom - shadowPad + 4;
+    fx = std::clamp(fx, static_cast<int>(mi.rcWork.left), static_cast<int>(mi.rcWork.right - totalW));
+    fy = std::max(fy, static_cast<int>(mi.rcWork.top));
+
+    st->monitor = mon;
+    st->dark = this->darkMode;
+    st->mode = SnapFlyoutState::Mode::HoverMaxExpanded;
+    st->hoverIndex = -1;
+    st->outsideSinceTick = 0;
+    st->btnScreenRect = btnScreen;
+    st->flyoutX = fx;
+    st->flyoutY = fy;
+    setFlyoutClickThrough(st->hwnd, false);
+    SetWindowPos(st->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    renderSnapFlyout(st);
+    SetTimer(st->hwnd, IDT_FLYOUT_WATCHDOG, 80, nullptr);
+}
+
+void MainWindow::applyWin32SnapToRect(const void* targetRectPtr, Win32SnapZone zone, bool useMaximizeState) {
+    if (!targetRectPtr || !this->window || !gtk_widget_get_realized(this->window)) {
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        return;
+    }
+    hideSnapPreviewOverlay();
+    hideSnapLayoutFlyout();
+
+    if (!IsZoomed(hwnd) && !this->win32TrueFullscreen) {
+        RECT cur{};
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetWindowRect(hwnd, &cur) && GetMonitorInfoW(mon, &mi)) {
+            const bool touchesEdge = (std::abs(cur.left - mi.rcWork.left) <= 6) ||
+                                     (std::abs(cur.right - mi.rcWork.right) <= 6) ||
+                                     (std::abs(cur.top - mi.rcWork.top) <= 6) ||
+                                     (std::abs(cur.bottom - mi.rcWork.bottom) <= 6);
+            if (this->currentSnapZone == Win32SnapZone::None || !touchesEdge) {
+                this->savedFloatingLeft = cur.left;
+                this->savedFloatingTop = cur.top;
+                this->savedFloatingWidth = cur.right - cur.left;
+                this->savedFloatingHeight = cur.bottom - cur.top;
+            }
+        }
+    }
+    const RECT targetRect = *static_cast<const RECT*>(targetRectPtr);
+    this->currentSnapZone = zone;
+    startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, targetRect, useMaximizeState,
+                                  /*useRestore=*/!useMaximizeState, zone, this->darkMode, isReduceMotionEnabled(),
+                                  200);
+}
+
+void MainWindow::animateWin32Minimize() {
+    if (!this->window || !gtk_widget_get_realized(this->window)) {
+        gtk_window_iconify(GTK_WINDOW(this->window));
+        return;
+    }
+    GdkWindow* gdkWin = gtk_widget_get_window(this->window);
+    if (!gdkWin || !GDK_IS_WIN32_WINDOW(gdkWin)) {
+        gtk_window_iconify(GTK_WINDOW(this->window));
+        return;
+    }
+    HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
+    if (!hwnd) {
+        gtk_window_iconify(GTK_WINDOW(this->window));
+        return;
+    }
+    hideSnapPreviewOverlay();
+    hideSnapLayoutFlyout();
+    startWin32MinimizeAnim(this->windowAnimHwnd, this, hwnd, this->darkMode, isReduceMotionEnabled());
 }
 
 void MainWindow::toggleWin32MaximizeOrRestore() {
@@ -1559,20 +2854,27 @@ void MainWindow::toggleWin32MaximizeOrRestore() {
     if (!hwnd) {
         return;
     }
+    hideSnapPreviewOverlay();
+    hideSnapLayoutFlyout();
     if (this->focusMode || this->gtkFullscreenRequested) {
         this->gtkFullscreenRequested = false;
         setFocusMode(false);
         updateTrueFullscreenState();
         return;
     }
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return;
+    }
     if (IsZoomed(hwnd) || this->currentSnapZone != Win32SnapZone::None) {
-        if (IsZoomed(hwnd)) {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
+        RECT target{this->savedFloatingLeft, this->savedFloatingTop,
+                    this->savedFloatingLeft + std::max(480, this->savedFloatingWidth),
+                    this->savedFloatingTop + std::max(360, this->savedFloatingHeight)};
         this->currentSnapZone = Win32SnapZone::None;
-        SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
-                     std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+        startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false, /*useRestore=*/true,
+                                      Win32SnapZone::None, this->darkMode, isReduceMotionEnabled(), 200);
     } else {
         RECT rc{};
         if (GetWindowRect(hwnd, &rc)) {
@@ -1582,9 +2884,9 @@ void MainWindow::toggleWin32MaximizeOrRestore() {
             this->savedFloatingHeight = rc.bottom - rc.top;
         }
         this->currentSnapZone = Win32SnapZone::Maximize;
-        ShowWindow(hwnd, SW_MAXIMIZE);
+        startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, mi.rcWork, /*useMax=*/true, /*useRestore=*/false,
+                                      Win32SnapZone::Maximize, this->darkMode, isReduceMotionEnabled(), 200);
     }
-    syncWin32WindowState(hwnd);
 }
 
 void MainWindow::handleWin32SnapHotkey(unsigned long vkCode) {
@@ -1599,6 +2901,8 @@ void MainWindow::handleWin32SnapHotkey(unsigned long vkCode) {
     if (!hwnd) {
         return;
     }
+    hideSnapPreviewOverlay();
+    hideSnapLayoutFlyout();
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
@@ -1607,7 +2911,6 @@ void MainWindow::handleWin32SnapHotkey(unsigned long vkCode) {
     }
     const RECT wa = mi.rcWork;
     const int workW = wa.right - wa.left;
-    const int workH = wa.bottom - wa.top;
     const int halfW = workW / 2;
 
     auto saveFloatingIfNeeded = [&]() {
@@ -1626,55 +2929,61 @@ void MainWindow::handleWin32SnapHotkey(unsigned long vkCode) {
         if (!IsZoomed(hwnd)) {
             saveFloatingIfNeeded();
             this->currentSnapZone = Win32SnapZone::Maximize;
-            ShowWindow(hwnd, SW_MAXIMIZE);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, wa, /*useMax=*/true, /*useRestore=*/false,
+                                          Win32SnapZone::Maximize, this->darkMode, isReduceMotionEnabled(), 200);
         }
     } else if (vkCode == VK_DOWN) {
         if (IsZoomed(hwnd) || this->currentSnapZone != Win32SnapZone::None) {
-            if (IsZoomed(hwnd)) {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
+            RECT target{this->savedFloatingLeft, this->savedFloatingTop,
+                        this->savedFloatingLeft + std::max(480, this->savedFloatingWidth),
+                        this->savedFloatingTop + std::max(360, this->savedFloatingHeight)};
             this->currentSnapZone = Win32SnapZone::None;
-            SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
-                         std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false,
+                                          /*useRestore=*/true, Win32SnapZone::None, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         } else {
-            ShowWindow(hwnd, SW_MINIMIZE);
+            animateWin32Minimize();
         }
     } else if (vkCode == VK_LEFT) {
         if (this->currentSnapZone == Win32SnapZone::Right) {
+            RECT target{this->savedFloatingLeft, this->savedFloatingTop,
+                        this->savedFloatingLeft + std::max(480, this->savedFloatingWidth),
+                        this->savedFloatingTop + std::max(360, this->savedFloatingHeight)};
             this->currentSnapZone = Win32SnapZone::None;
-            SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
-                         std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false,
+                                          /*useRestore=*/true, Win32SnapZone::None, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         } else {
             saveFloatingIfNeeded();
-            if (IsZoomed(hwnd)) {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
+            RECT target{wa.left, wa.top, wa.left + halfW, wa.bottom};
             this->currentSnapZone = Win32SnapZone::Left;
-            SetWindowPos(hwnd, nullptr, wa.left, wa.top, halfW, workH, SWP_NOZORDER | SWP_NOACTIVATE);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false,
+                                          /*useRestore=*/true, Win32SnapZone::Left, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         }
     } else if (vkCode == VK_RIGHT) {
         if (this->currentSnapZone == Win32SnapZone::Left) {
+            RECT target{this->savedFloatingLeft, this->savedFloatingTop,
+                        this->savedFloatingLeft + std::max(480, this->savedFloatingWidth),
+                        this->savedFloatingTop + std::max(360, this->savedFloatingHeight)};
             this->currentSnapZone = Win32SnapZone::None;
-            SetWindowPos(hwnd, nullptr, this->savedFloatingLeft, this->savedFloatingTop,
-                         std::max(480, this->savedFloatingWidth), std::max(360, this->savedFloatingHeight),
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false,
+                                          /*useRestore=*/true, Win32SnapZone::None, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         } else {
             saveFloatingIfNeeded();
-            if (IsZoomed(hwnd)) {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
+            RECT target{wa.left + halfW, wa.top, wa.right, wa.bottom};
             this->currentSnapZone = Win32SnapZone::Right;
-            SetWindowPos(hwnd, nullptr, wa.left + halfW, wa.top, workW - halfW, workH, SWP_NOZORDER | SWP_NOACTIVATE);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false,
+                                          /*useRestore=*/true, Win32SnapZone::Right, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         }
     }
-    syncWin32WindowState(hwnd);
 }
 
 void MainWindow::syncWin32WindowState(void* hwndPtr) {
     HWND hwnd = static_cast<HWND>(hwndPtr);
-    if (!hwnd) {
+    if (!hwnd || IsIconic(hwnd)) {
         return;
     }
     const bool zoomed = (IsZoomed(hwnd) != FALSE);
@@ -1684,8 +2993,23 @@ void MainWindow::syncWin32WindowState(void* hwndPtr) {
     }
     if (zoomed) {
         this->currentSnapZone = Win32SnapZone::Maximize;
-    } else if (this->currentSnapZone == Win32SnapZone::Maximize && !this->win32DraggingCaption) {
-        this->currentSnapZone = Win32SnapZone::None;
+    } else if (this->currentSnapZone != Win32SnapZone::None && !this->win32DraggingCaption &&
+               !this->win32TrueFullscreen) {
+        bool stillSnapped = false;
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        RECT rc{};
+        if (GetMonitorInfoW(mon, &mi) && GetWindowRect(hwnd, &rc)) {
+            const bool touchesEdge = (std::abs(rc.left - mi.rcWork.left) <= 6) ||
+                                     (std::abs(rc.right - mi.rcWork.right) <= 6) ||
+                                     (std::abs(rc.top - mi.rcWork.top) <= 6) ||
+                                     (std::abs(rc.bottom - mi.rcWork.bottom) <= 6);
+            stillSnapped = touchesEdge;
+        }
+        if (!stillSnapped || this->currentSnapZone == Win32SnapZone::Maximize) {
+            this->currentSnapZone = Win32SnapZone::None;
+        }
     }
     syncWin32WindowCornerPreference(hwnd);
 }
@@ -1731,11 +3055,10 @@ void MainWindow::installWin32BorderlessSubclass() {
 
 void MainWindow::uninstallWin32BorderlessSubclass() {
 #ifdef _WIN32
-    hideSnapPreviewOverlay();
-    if (this->snapPreviewHwnd) {
-        DestroyWindow(static_cast<HWND>(this->snapPreviewHwnd));
-        this->snapPreviewHwnd = nullptr;
-    }
+    cancelWin32MaxHoverTimer();
+    destroySnapPreviewState(this->snapPreviewHwnd);
+    destroySnapFlyoutState(this->snapFlyoutHwnd);
+    destroyWindowAnimState(this->windowAnimHwnd);
     for (auto it = g_win32Subclasses.begin(); it != g_win32Subclasses.end();) {
         if (it->second.win == this) {
             SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second.origProc));
@@ -2146,6 +3469,7 @@ gboolean MainWindow::onCaptionButtonPress(GtkWidget*, GdkEventButton* event, gpo
 #ifdef _WIN32
         self->win32DraggingCaption = false;
         self->hideSnapPreviewOverlay();
+        self->hideSnapLayoutFlyout();
         if (GdkWindow* gdkWin = gtk_widget_get_window(self->window); gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
             HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
             POINT pt{};
@@ -2193,7 +3517,7 @@ gboolean MainWindow::onCaptionButtonPress(GtkWidget*, GdkEventButton* event, gpo
                         self->handleWin32SnapHotkey(VK_RIGHT);
                         break;
                     case 5:
-                        ShowWindow(hwnd, SW_MINIMIZE);
+                        self->animateWin32Minimize();
                         break;
                     case 6:
                         self->control->quit();
@@ -2269,19 +3593,69 @@ gboolean MainWindow::onCaptionMotion(GtkWidget*, GdkEventMotion* event, gpointer
     SetWindowPos(hwnd, nullptr, pt.x - self->dragGrabOffsetX, pt.y - self->dragGrabOffsetY, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        const RECT wa = mi.rcWork;
+        const int centerX = (wa.left + wa.right) / 2;
+        const bool inTopSnapZone = (pt.y <= wa.top + 148 && std::abs(pt.x - centerX) <= 320);
+
+        if (SnapFlyoutState* fst = ensureSnapFlyoutState(self->snapFlyoutHwnd, self, hwnd)) {
+            fst->monitor = mon;
+            fst->dark = self->darkMode;
+            if (inTopSnapZone) {
+                const int totalW = 468 + 24;
+                fst->flyoutX = centerX - totalW / 2;
+                fst->flyoutY = wa.top + 4;
+                const bool modeChanged = (fst->mode != SnapFlyoutState::Mode::TopExpanded);
+                fst->mode = SnapFlyoutState::Mode::TopExpanded;
+                const int lx = pt.x - fst->flyoutX;
+                const int ly = pt.y - fst->flyoutY;
+                const int hit = hitTestFlyoutCell(fst, lx, ly);
+                if (modeChanged || hit != fst->hoverIndex) {
+                    fst->hoverIndex = hit;
+                    setFlyoutClickThrough(fst->hwnd, true);
+                    SetWindowPos(fst->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    renderSnapFlyout(fst);
+                }
+                if (hit >= 0) {
+                    const RECT cellTarget = computeTargetMonitorRectForCell(mon, hit);
+                    self->updateSnapPreviewToRect(&cellTarget, kSnapLayoutCells[hit].zone);
+                } else {
+                    RECT edgeTarget{};
+                    const Win32SnapZone edgeZone = (pt.y <= wa.top + 10) ? Win32SnapZone::Maximize : Win32SnapZone::None;
+                    if (edgeZone == Win32SnapZone::Maximize) {
+                        edgeTarget = wa;
+                        self->updateSnapPreviewToRect(&edgeTarget, Win32SnapZone::Maximize);
+                    } else {
+                        self->hideSnapPreviewOverlay();
+                    }
+                }
+                return TRUE;
+            } else {
+                const int pillTotalW = 136 + 20;
+                fst->flyoutX = centerX - pillTotalW / 2;
+                fst->flyoutY = wa.top + 2;
+                if (fst->mode != SnapFlyoutState::Mode::TopPill) {
+                    fst->mode = SnapFlyoutState::Mode::TopPill;
+                    fst->hoverIndex = -1;
+                    setFlyoutClickThrough(fst->hwnd, true);
+                    SetWindowPos(fst->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    renderSnapFlyout(fst);
+                }
+            }
+        }
+    }
+
     RECT targetRect{};
     const Win32SnapZone zone = computeSnapZoneForCursor(pt, targetRect);
-    if (zone != self->previewSnapZone) {
-        self->previewSnapZone = zone;
-        if (zone == Win32SnapZone::None) {
-            self->hideSnapPreviewOverlay();
-        } else if (HWND pw = ensureSnapPreviewWindow(self->snapPreviewHwnd)) {
-            const int pad = 8;
-            SetWindowPos(pw, HWND_TOPMOST, targetRect.left + pad, targetRect.top + pad,
-                         std::max(40L, targetRect.right - targetRect.left - pad * 2),
-                         std::max(40L, targetRect.bottom - targetRect.top - pad * 2),
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+    if (zone == Win32SnapZone::None) {
+        self->hideSnapPreviewOverlay();
+    } else {
+        self->updateSnapPreviewToRect(&targetRect, zone);
     }
     return TRUE;
 #else
@@ -2313,26 +3687,30 @@ gboolean MainWindow::onCaptionButtonRelease(GtkWidget*, GdkEventButton*, gpointe
 #ifdef _WIN32
     if (self->win32DraggingCaption) {
         self->win32DraggingCaption = false;
+        int flyoutHit = -1;
+        HMONITOR flyoutMon = nullptr;
+        if (self->snapFlyoutHwnd) {
+            auto* fst = static_cast<SnapFlyoutState*>(self->snapFlyoutHwnd);
+            if (fst->mode == SnapFlyoutState::Mode::TopExpanded && fst->hoverIndex >= 0) {
+                flyoutHit = fst->hoverIndex;
+                flyoutMon = fst->monitor;
+            }
+        }
+        self->hideTopSnapBar();
         const Win32SnapZone zone = self->previewSnapZone;
         self->hideSnapPreviewOverlay();
+
+        if (flyoutHit >= 0 && flyoutMon) {
+            const RECT cellTarget = computeTargetMonitorRectForCell(flyoutMon, flyoutHit);
+            self->applyWin32SnapToRect(&cellTarget, kSnapLayoutCells[flyoutHit].zone, false);
+            return TRUE;
+        }
+
         if (zone != Win32SnapZone::None) {
-            GdkWindow* gdkWin = gtk_widget_get_window(self->window);
-            if (gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
-                HWND hwnd = gdk_win32_window_get_impl_hwnd(gdkWin);
-                POINT pt{};
-                RECT targetRect{};
-                if (hwnd && GetCursorPos(&pt) && computeSnapZoneForCursor(pt, targetRect) != Win32SnapZone::None) {
-                    if (zone == Win32SnapZone::Maximize) {
-                        self->currentSnapZone = Win32SnapZone::Maximize;
-                        ShowWindow(hwnd, SW_MAXIMIZE);
-                    } else {
-                        self->currentSnapZone = zone;
-                        SetWindowPos(hwnd, nullptr, targetRect.left, targetRect.top,
-                                     targetRect.right - targetRect.left, targetRect.bottom - targetRect.top,
-                                     SWP_NOZORDER | SWP_NOACTIVATE);
-                    }
-                    self->syncWin32WindowState(hwnd);
-                }
+            POINT pt{};
+            RECT targetRect{};
+            if (GetCursorPos(&pt) && computeSnapZoneForCursor(pt, targetRect) != Win32SnapZone::None) {
+                self->applyWin32SnapToRect(&targetRect, zone, zone == Win32SnapZone::Maximize);
             }
         }
         return TRUE;
@@ -2813,21 +4191,70 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
 #ifdef _WIN32
-                             if (GdkWindow* gdkWin = gtk_widget_get_window(self->window);
-                                 gdkWin && GDK_IS_WIN32_WINDOW(gdkWin)) {
-                                 ShowWindow(gdk_win32_window_get_impl_hwnd(gdkWin), SW_MINIMIZE);
-                                 return;
-                             }
+                             self->animateWin32Minimize();
+                             return;
 #endif
                              gtk_window_iconify(GTK_WINDOW(self->window));
                          }),
                          this);
 
-        this->winMaxBtn = makeWinCtrlBtn("btnWinMax", "最大化 / 还原", WinCtrlGlyph::Maximize);
+        this->winMaxBtn = makeWinCtrlBtn("btnWinMax", nullptr, WinCtrlGlyph::Maximize);
+        gtk_widget_set_tooltip_text(this->winMaxBtn, nullptr);
+        gtk_widget_add_events(this->winMaxBtn, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
+        auto armMaxHover = +[](GtkWidget*, GdkEvent*, gpointer selfPtr) -> gboolean {
+#ifdef _WIN32
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            if (!self->isWin32SnapFlyoutVisible()) {
+                self->cancelWin32MaxHoverTimer();
+                self->maxHoverTimerId = g_timeout_add(
+                        320,
+                        +[](gpointer p) -> gboolean {
+                            auto* win = static_cast<MainWindow*>(p);
+                            win->maxHoverTimerId = 0;
+                            win->showSnapLayoutFlyoutFromMaxButton();
+                            return G_SOURCE_REMOVE;
+                        },
+                        self);
+            }
+#endif
+            return FALSE;
+        };
+        g_signal_connect(this->winMaxBtn, "enter-notify-event", G_CALLBACK(armMaxHover), this);
+        g_signal_connect(this->winMaxBtn, "motion-notify-event",
+                         G_CALLBACK(+[](GtkWidget*, GdkEventMotion*, gpointer selfPtr) -> gboolean {
+#ifdef _WIN32
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (!self->isWin32SnapFlyoutVisible() && self->maxHoverTimerId == 0) {
+                                 self->maxHoverTimerId = g_timeout_add(
+                                         320,
+                                         +[](gpointer p) -> gboolean {
+                                             auto* win = static_cast<MainWindow*>(p);
+                                             win->maxHoverTimerId = 0;
+                                             win->showSnapLayoutFlyoutFromMaxButton();
+                                             return G_SOURCE_REMOVE;
+                                         },
+                                         self);
+                             }
+#endif
+                             return FALSE;
+                         }),
+                         this);
+        g_signal_connect(this->winMaxBtn, "leave-notify-event",
+                         G_CALLBACK(+[](GtkWidget*, GdkEventCrossing* ev, gpointer selfPtr) -> gboolean {
+#ifdef _WIN32
+                             if (ev && (ev->detail == GDK_NOTIFY_INFERIOR || ev->mode != GDK_CROSSING_NORMAL)) {
+                                 return FALSE;
+                             }
+                             static_cast<MainWindow*>(selfPtr)->cancelWin32MaxHoverTimer();
+#endif
+                             return FALSE;
+                         }),
+                         this);
         g_signal_connect(this->winMaxBtn, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
 #ifdef _WIN32
+                             self->hideSnapLayoutFlyout();
                              self->toggleWin32MaximizeOrRestore();
                              return;
 #else
@@ -3018,7 +4445,16 @@ void MainWindow::initFloatingSearchCard(GtkOverlay* overlay) {
 
     gtk_widget_show_all(searchBar);
     gtk_container_add(GTK_CONTAINER(this->searchBarRevealer), searchBar);
-    gtk_widget_show(this->searchBarRevealer);
+    gtk_widget_set_no_show_all(this->searchBarRevealer, TRUE);
+    gtk_widget_hide(this->searchBarRevealer);
+    g_signal_connect(this->searchBarRevealer, "notify::child-revealed",
+                     G_CALLBACK(+[](GObject* obj, GParamSpec*, gpointer) {
+                         auto* r = GTK_REVEALER(obj);
+                         if (!gtk_revealer_get_reveal_child(r) && !gtk_revealer_get_child_revealed(r)) {
+                             gtk_widget_hide(GTK_WIDGET(r));
+                         }
+                     }),
+                     nullptr);
     gtk_overlay_add_overlay(overlay, this->searchBarRevealer);
     g_object_unref(searchBar);
 }
@@ -3888,7 +5324,15 @@ void MainWindow::toggleMenubarVisibility() {
     control->setShowMenubar(nextVis);
 }
 
-void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride) {
+void MainWindow::armSearchFocusGuard(int durationMs) {
+    if (durationMs <= 0) {
+        this->searchFocusGuardUntilUs = 0;
+    } else {
+        this->searchFocusGuardUntilUs = g_get_monotonic_time() + static_cast<gint64>(durationMs) * 1000;
+    }
+}
+
+void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride, GtkWidget* explicitFocus) {
 #ifdef _WIN32
     if (this->isDestroying || !this->window || !gtk_widget_get_realized(this->window)) {
         return;
@@ -3901,7 +5345,7 @@ void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride) {
     if (!hwnd) {
         return;
     }
-    GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(this->window));
+    GtkWidget* focused = explicitFocus ? explicitFocus : gtk_window_get_focus(GTK_WINDOW(this->window));
     const bool editableFocused = focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused));
     const bool textEditorActive = textEditorOverride.has_value() ?
                                           *textEditorOverride :
@@ -3910,6 +5354,7 @@ void MainWindow::syncImeForFocus(std::optional<bool> textEditorOverride) {
     ImmAssociateContextEx(hwnd, nullptr, enableIme ? IACE_DEFAULT : 0);
 #else
     (void)textEditorOverride;
+    (void)explicitFocus;
 #endif
 }
 
@@ -4086,32 +5531,39 @@ void MainWindow::updateTrueFullscreenState() {
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         if (GetMonitorInfoW(mon, &mi)) {
-            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                         mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
-                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, mi.rcMonitor, /*useMax=*/false,
+                                          /*useRestore=*/false, Win32SnapZone::Maximize, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         }
     } else {
         this->win32TrueFullscreen = false;
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfoW(mon, &mi);
         if (this->savedBeforeFsZoomed) {
             WINDOWPLACEMENT wp{};
             wp.length = sizeof(wp);
             if (GetWindowPlacement(hwnd, &wp)) {
-                wp.showCmd = SW_SHOWNORMAL;
                 wp.rcNormalPosition.left = this->savedBeforeFsLeft;
                 wp.rcNormalPosition.top = this->savedBeforeFsTop;
                 wp.rcNormalPosition.right = this->savedBeforeFsLeft + std::max(400, this->savedBeforeFsWidth);
                 wp.rcNormalPosition.bottom = this->savedBeforeFsTop + std::max(300, this->savedBeforeFsHeight);
                 SetWindowPlacement(hwnd, &wp);
             }
-            ShowWindow(hwnd, SW_MAXIMIZE);
-            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            this->currentSnapZone = Win32SnapZone::Maximize;
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, mi.rcWork, /*useMax=*/true,
+                                          /*useRestore=*/false, Win32SnapZone::Maximize, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         } else {
-            SetWindowPos(hwnd, nullptr, this->savedBeforeFsLeft, this->savedBeforeFsTop,
-                         std::max(400, this->savedBeforeFsWidth), std::max(300, this->savedBeforeFsHeight),
-                         SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            RECT target{this->savedBeforeFsLeft, this->savedBeforeFsTop,
+                        this->savedBeforeFsLeft + std::max(400, this->savedBeforeFsWidth),
+                        this->savedBeforeFsTop + std::max(300, this->savedBeforeFsHeight)};
+            this->currentSnapZone = Win32SnapZone::None;
+            startSupersetWindowTransition(this->windowAnimHwnd, this, hwnd, target, /*useMax=*/false,
+                                          /*useRestore=*/true, Win32SnapZone::None, this->darkMode,
+                                          isReduceMotionEnabled(), 200);
         }
-        syncWin32WindowCornerPreference(hwnd);
     }
 #else
     if (wantTrueFs) {

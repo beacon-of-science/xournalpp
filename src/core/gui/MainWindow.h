@@ -109,7 +109,8 @@ public:
     bool isFocusMode() const { return focusMode; }
     void updateFloatingExitFocusVisibility();
     void updateHeaderTitle(const std::string& docTitle, bool modified, bool hasDiskPath = true);
-    void syncImeForFocus(std::optional<bool> textEditorOverride = std::nullopt);
+    void syncImeForFocus(std::optional<bool> textEditorOverride = std::nullopt, GtkWidget* explicitFocus = nullptr);
+    void armSearchFocusGuard(int durationMs = 360);
     bool isStudioDockMode() const { return studioDockMode; }
     bool isTopPillVisible() const;
     int getTopPillClearance() const;
@@ -128,11 +129,23 @@ public:
     void updateSearchCardOffset();
     void toggleWin32MaximizeOrRestore();
 #ifdef _WIN32
-    enum class Win32SnapZone { None, Maximize, Left, Right, TopLeft, BottomLeft, TopRight, BottomRight };
+    enum class Win32SnapZone { None, Maximize, Left, Right, TopLeft, BottomLeft, TopRight, BottomRight, Custom };
     void syncWin32WindowCornerPreference(void* hwndPtr);
     void syncWin32WindowState(void* hwndPtr);
+    void setWin32CurrentSnapZone(Win32SnapZone z) { currentSnapZone = z; }
     void handleWin32SnapHotkey(unsigned long vkCode);
     void hideSnapPreviewOverlay();
+    void updateSnapPreviewToRect(const void* targetRectPtr, Win32SnapZone zone);
+    void applyWin32SnapToRect(const void* targetRectPtr, Win32SnapZone zone, bool useMaximizeState = false);
+    void animateWin32Minimize();
+    void showSnapLayoutFlyoutFromMaxButton();
+    void hideSnapLayoutFlyout();
+    void hideTopSnapBar();
+    bool isWin32SnapFlyoutVisible() const;
+    void cancelWin32MaxHoverTimer();
+    GtkWidget* getWinMaxButton() const { return winMaxBtn; }
+    bool isWin32DraggingCaption() const { return win32DraggingCaption; }
+    bool isDestroyingWindow() const { return isDestroying; }
 #endif
 
     void updateScrollbarSidebarPosition();
@@ -290,6 +303,7 @@ private:
     GtkWidget* floatingExitFocusBtn = nullptr;
     GtkWidget* searchBarRevealer = nullptr;
     GtkWidget* searchBarWidget = nullptr;
+    gint64 searchFocusGuardUntilUs = 0;
     GtkWidget* headerRightControls = nullptr;
     bool gtkFullscreenRequested = false;
 #ifdef _WIN32
@@ -309,6 +323,9 @@ private:
     int savedFloatingWidth = 1520;
     int savedFloatingHeight = 980;
     void* snapPreviewHwnd = nullptr;
+    void* snapFlyoutHwnd = nullptr;
+    void* windowAnimHwnd = nullptr;
+    guint maxHoverTimerId = 0;
     unsigned long lastWin32CornerPref = 0;
 #endif
     bool docModified = false;
