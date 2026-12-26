@@ -84,6 +84,10 @@ public:
     void setSelectedTab(size_t tab);
     void refreshAnnotationsTab();
 
+    void showDockedTranslation(GtkWidget* panel);
+    void hideDockedTranslation();
+    bool isDockedTranslationActive() const { return this->dockedTranslationActive; }
+
 public:
     // DocumentListener interface
     void documentChanged(DocumentChangeType type) override;
@@ -109,6 +113,8 @@ private:
     GtkWidget* sidebarContents = nullptr;
     GtkWidget* sidebarStack = nullptr;
     GtkWidget* visibleTab = nullptr;
+    GtkWidget* dockedTranslationWidget = nullptr;
+    bool dockedTranslationActive = false;
 
     size_t currentTabIdx{0};
 

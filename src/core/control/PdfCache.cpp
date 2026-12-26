@@ -60,8 +60,11 @@ void PdfCache::updateSettings(Settings* settings) {
     if (settings) {
         setMaxSize(as_unsigned(settings->getPdfPageCacheSize()));
         setRefreshThreshold(settings->getPDFPageRerenderThreshold());
+        this->paperTheme = std::clamp(settings->getReadingPaperTheme(), 0, 3);
     }
 }
+
+void PdfCache::setPaperTheme(int theme) { this->paperTheme = std::clamp(theme, 0, 3); }
 
 void PdfCache::evictAllExcept(const std::unordered_set<size_t>& retainedPdfPages) {
     std::lock_guard<std::mutex> lock(this->renderMutex);
@@ -140,6 +143,25 @@ void PdfCache::render(cairo_t* cr, size_t pdfPageNo, double zoom, double pageWid
         popplerPage->render(buffer.get());
         if (this->maxSize == 0) {
             buffer.paintTo(cr);
+            if (this->paperTheme != 0) {
+                cairo_save(cr);
+                cairo_set_operator(cr, CAIRO_OPERATOR_MULTIPLY);
+                switch (this->paperTheme) {
+                    case 1:
+                        cairo_set_source_rgb(cr, 1.0, 254.0 / 255.0, 250.0 / 255.0);  // 象牙白 #FFFEFA
+                        break;
+                    case 2:
+                        cairo_set_source_rgb(cr, 248.0 / 255.0, 243.0 / 255.0, 232.0 / 255.0);  // 暖米白 #F8F3E8
+                        break;
+                    case 3:
+                    default:
+                        cairo_set_source_rgb(cr, 241.0 / 255.0, 243.0 / 255.0, 245.0 / 255.0);  // 雾灰白 #F1F3F5
+                        break;
+                }
+                cairo_rectangle(cr, 0.0, 0.0, pageWidth, pageHeight);
+                cairo_fill(cr);
+                cairo_restore(cr);
+            }
             return;
         }
 
@@ -147,6 +169,25 @@ void PdfCache::render(cairo_t* cr, size_t pdfPageNo, double zoom, double pageWid
     }
 
     cacheResult->buffer.paintTo(cr);
+    if (this->paperTheme != 0) {
+        cairo_save(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_MULTIPLY);
+        switch (this->paperTheme) {
+            case 1:
+                cairo_set_source_rgb(cr, 1.0, 254.0 / 255.0, 250.0 / 255.0);  // 象牙白 #FFFEFA
+                break;
+            case 2:
+                cairo_set_source_rgb(cr, 248.0 / 255.0, 243.0 / 255.0, 232.0 / 255.0);  // 暖米白 #F8F3E8
+                break;
+            case 3:
+            default:
+                cairo_set_source_rgb(cr, 241.0 / 255.0, 243.0 / 255.0, 245.0 / 255.0);  // 雾灰白 #F1F3F5
+                break;
+        }
+        cairo_rectangle(cr, 0.0, 0.0, pageWidth, pageHeight);
+        cairo_fill(cr);
+        cairo_restore(cr);
+    }
 }
 
 void PdfCache::renderMissingPdfPage(cairo_t* cr, double pageWidth, double pageHeight) {

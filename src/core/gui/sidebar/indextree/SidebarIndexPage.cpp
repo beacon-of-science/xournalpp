@@ -12,6 +12,7 @@
 #include "control/settings/Settings.h"
 #include "gui/MainWindow.h"
 #include "gui/XournalView.h"
+#include "gui/sidebar/Sidebar.h"
 #include "model/Document.h"
 #include "util/Util.h"
 #include "util/gtk4_helper.h"
@@ -861,6 +862,18 @@ gboolean SidebarIndexPage::onRowButtonRelease(GtkWidget* widget, GdkEventButton*
     node->owner->setActiveNode(node, false);
     if (node->link && node->link->dest) {
         node->owner->control->getScrollHandler()->scrollToLinkDest(*node->link->dest);
+    }
+    if (MainWindow* win = node->owner->control->getWindow()) {
+        if (win->getWindow() && node->owner->control->getSidebar() &&
+            !node->owner->control->getSidebar()->isDockedTranslationActive()) {
+            const int winW = gtk_widget_get_allocated_width(win->getWindow());
+            const int sbW = node->owner->control->getSettings()
+                                    ? node->owner->control->getSettings()->getSidebarWidth()
+                                    : 266;
+            if (winW > 100 && (winW - sbW) < 600) {
+                win->setSidebarVisible(false);
+            }
+        }
     }
     return TRUE;
 }

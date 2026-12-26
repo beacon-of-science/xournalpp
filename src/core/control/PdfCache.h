@@ -61,6 +61,9 @@ public:
 
     void updateSettings(Settings* settings);
 
+    void setPaperTheme(int theme);
+    int getPaperTheme() const { return this->paperTheme; }
+
     /**
      * @brief Remove cached renderings for PDF pages that are not retained.
      */
@@ -90,4 +93,5 @@ private:
     decltype(data)::size_type maxSize = 0;
 
     double zoomRefreshThreshold;
+    int paperTheme = 0;  ///< Display-only reading paper theme: 0=original white, 1=ivory, 2=warm cream, 3=mist grey
 };

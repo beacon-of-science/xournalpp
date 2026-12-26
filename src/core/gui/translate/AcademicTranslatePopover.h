@@ -45,6 +45,9 @@ public:
 
 private:
     void buildUi();
+    void buildDockedPanel();
+    void syncDockedPanelContent();
+    void setDockedMode(bool dock, bool reopenFloating = true);
     void ensureScrollListeners();
     void disconnectScrollListeners();
     bool computeSelectionOverlayGeometry(GdkRectangle& outSelRect, GdkRectangle& outVpRect) const;
@@ -96,6 +99,16 @@ private:
     GtkWidget* btnPinTerm = nullptr;
     GtkWidget* btnMoreOnlineDict = nullptr;
     GtkWidget* btnSaveNote = nullptr;
+
+    // Docked left-sidebar translation panel (keeps right-hand original PDF 100% unobstructed)
+    GtkWidget* dockedPanel = nullptr;
+    GtkWidget* dockedModeChip = nullptr;
+    GtkWidget* dockedPageLabel = nullptr;
+    GtkWidget* dockedSourceLabel = nullptr;
+    GtkWidget* dockedSourceMeta = nullptr;
+    GtkWidget* dockedResultView = nullptr;
+    GtkTextBuffer* dockedResultBuffer = nullptr;
+    bool preDockSidebarVisible = true;
 
     guint lookupDebounceId = 0;
 

@@ -49,13 +49,16 @@ private:
     guint undoHideTimerId = 0;
 
     GtkWidget* typeRow = nullptr;
-    GtkWidget* typeBtns[6]{};
+    GtkWidget* typeBtns[4]{};  // 全部 / 高亮 / 便签 / 手写
     GtkWidget* colorRow = nullptr;
     GtkWidget* listBox = nullptr;
     GtkWidget* scrollWin = nullptr;
+    GtkWidget* sortToggleBtn = nullptr;
+    GtkWidget* sortLabel = nullptr;
 
     FilterKind activeFilter = FilterKind::All;
     SortMode sortMode = SortMode::Position;
+    std::string activeItemKey;
     std::string authorFilter;  // empty = all authors
     std::vector<std::string> cachedAuthors;
     std::optional<uint32_t> activeColorRgb;

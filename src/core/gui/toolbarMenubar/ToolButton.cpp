@@ -16,9 +16,426 @@
 
 namespace {
 constexpr gint64 THICKNESS_MORPH_US = 150000;
+constexpr gint64 STATIONERY_LIFT_US = 160000;
 
 std::function<std::vector<double>()> g_activeDashProvider;
 std::function<ToolButton::ThicknessPreviewState()> g_thicknessPreviewProvider;
+std::function<ToolButton::StationeryColorState()> g_stationeryColorProvider;
+
+enum class CustomToolIconKind {
+    None,
+    FountainPen,
+    Highlighter,
+    Eraser,
+    Lasso,
+    Shape,
+    Text,
+    Hand,
+};
+
+CustomToolIconKind classifyCustomToolIcon(const std::string& id) {
+    if (id == "PEN") return CustomToolIconKind::FountainPen;
+    if (id == "HIGHLIGHTER") return CustomToolIconKind::Highlighter;
+    if (id == "ERASER") return CustomToolIconKind::Eraser;
+    if (id == "SELECT_REGION") return CustomToolIconKind::Lasso;
+    if (id == "RULER" || id == "SHAPE_RECOGNIZER") return CustomToolIconKind::Shape;
+    if (id == "TEXT") return CustomToolIconKind::Text;
+    if (id == "HAND") return CustomToolIconKind::Hand;
+    return CustomToolIconKind::None;
+}
+
+bool isStationeryKind(CustomToolIconKind k) {
+    return k == CustomToolIconKind::FountainPen || k == CustomToolIconKind::Highlighter ||
+           k == CustomToolIconKind::Eraser;
+}
+
+struct StationeryIconData {
+    GtkWidget* area = nullptr;
+    GtkToggleButton* btn = nullptr;
+    CustomToolIconKind kind = CustomToolIconKind::None;
+    double lift = 0.0;      // 0 = recessed (+4px), 1 = lifted (-4px)
+    double fromLift = 0.0;
+    double targetLift = 0.0;
+    gint64 animStartUs = 0;
+    guint tickId = 0;
+};
+
+static std::vector<StationeryIconData*> g_stationeryIcons;
+
+void drawRoundedBoxPath(cairo_t* cr, double x, double y, double w, double h, double r) {
+    r = std::min({r, w * 0.5, h * 0.5});
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+void drawFountainPenCairo(cairo_t* cr, Color inkCol) {
+    // Exact geometry & gradients from Studio-Tools-SVG/fountain-pen.svg (40x46 viewBox)
+    cairo_pattern_t* nibGrad = cairo_pattern_create_linear(12, 4, 28, 28);
+    cairo_pattern_add_color_stop_rgb(nibGrad, 0.0, 0x70 / 255.0, 0x82 / 255.0, 0x96 / 255.0);
+    cairo_pattern_add_color_stop_rgb(nibGrad, 0.4, 0xFD / 255.0, 0xFE / 255.0, 0xFE / 255.0);
+    cairo_pattern_add_color_stop_rgb(nibGrad, 0.6, 0xC7 / 255.0, 0xD5 / 255.0, 0xDE / 255.0);
+    cairo_pattern_add_color_stop_rgb(nibGrad, 1.0, 0x85 / 255.0, 0x92 / 255.0, 0xA3 / 255.0);
+
+    cairo_move_to(cr, 20, 4);
+    cairo_line_to(cr, 28, 19);
+    cairo_line_to(cr, 24, 28);
+    cairo_line_to(cr, 16, 28);
+    cairo_line_to(cr, 12, 19);
+    cairo_close_path(cr);
+    cairo_set_source(cr, nibGrad);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgb(cr, 0x42 / 255.0, 0x57 / 255.0, 0x79 / 255.0);
+    cairo_set_line_width(cr, 0.9);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(nibGrad);
+
+    cairo_move_to(cr, 20, 4);
+    cairo_line_to(cr, 20, 17);
+    cairo_set_source_rgb(cr, 0x19 / 255.0, 0x2E / 255.0, 0x50 / 255.0);
+    cairo_set_line_width(cr, 1.2);
+    cairo_stroke(cr);
+
+    cairo_arc(cr, 20, 17, 1.8, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgb(cr, 0x25 / 255.0, 0x3B / 255.0, 0x56 / 255.0);
+    cairo_fill(cr);
+
+    cairo_pattern_t* barrelGrad = cairo_pattern_create_linear(12, 25, 28, 25);
+    cairo_pattern_add_color_stop_rgb(barrelGrad, 0.0, 0x20 / 255.0, 0x2F / 255.0, 0x4A / 255.0);
+    cairo_pattern_add_color_stop_rgb(barrelGrad, 0.34, 0x47 / 255.0, 0x62 / 255.0, 0x85 / 255.0);
+    cairo_pattern_add_color_stop_rgb(barrelGrad, 0.6, 0x22 / 255.0, 0x38 / 255.0, 0x51 / 255.0);
+    cairo_pattern_add_color_stop_rgb(barrelGrad, 1.0, 0x14 / 255.0, 0x21 / 255.0, 0x39 / 255.0);
+
+    cairo_move_to(cr, 12, 44);
+    cairo_line_to(cr, 14, 25);
+    cairo_line_to(cr, 26, 25);
+    cairo_line_to(cr, 28, 44);
+    cairo_close_path(cr);
+    cairo_set_source(cr, barrelGrad);
+    cairo_fill(cr);
+    cairo_pattern_destroy(barrelGrad);
+
+    // Dynamic ink collar band
+    drawRoundedBoxPath(cr, 13, 24, 14, 3, 1);
+    cairo_set_source_rgb(cr, inkCol.red / 255.0, inkCol.green / 255.0, inkCol.blue / 255.0);
+    cairo_fill(cr);
+
+    // Gold trim ring
+    cairo_move_to(cr, 14, 29);
+    cairo_line_to(cr, 26, 29);
+    cairo_set_source_rgb(cr, 0xD0 / 255.0, 0xAE / 255.0, 0x69 / 255.0);
+    cairo_set_line_width(cr, 1.4);
+    cairo_stroke(cr);
+}
+
+void drawHighlighterCairo(cairo_t* cr, Color hlCol) {
+    // Exact geometry from Studio-Tools-SVG/highlighter.svg (40x46 viewBox)
+    const double r = hlCol.red / 255.0;
+    const double g = hlCol.green / 255.0;
+    const double b = hlCol.blue / 255.0;
+
+    // Chisel tip
+    cairo_move_to(cr, 13, 17);
+    cairo_line_to(cr, 13, 10);
+    cairo_line_to(cr, 26, 5);
+    cairo_line_to(cr, 26, 17);
+    cairo_close_path(cr);
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0x76 / 255.0, 0x58 / 255.0, 0x19 / 255.0, 0.38);
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+
+    // Chisel ridge (darkened 22%)
+    cairo_move_to(cr, 14, 11);
+    cairo_line_to(cr, 25, 7);
+    cairo_set_source_rgb(cr, r * 0.78, g * 0.70, b * 0.55);
+    cairo_set_line_width(cr, 2.0);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_stroke(cr);
+
+    // Dark grip collar
+    cairo_move_to(cr, 12, 15);
+    cairo_line_to(cr, 28, 15);
+    cairo_line_to(cr, 30, 27);
+    cairo_line_to(cr, 10, 27);
+    cairo_close_path(cr);
+    cairo_set_source_rgb(cr, 0x3E / 255.0, 0x4D / 255.0, 0x61 / 255.0);
+    cairo_fill(cr);
+
+    // Marker body
+    drawRoundedBoxPath(cr, 9, 24, 22, 24, 3);
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_fill(cr);
+
+    // Seam + sheen + side shadow
+    cairo_move_to(cr, 12, 27);
+    cairo_line_to(cr, 28, 27);
+    cairo_set_source_rgba(cr, 0x90 / 255.0, 0x61 / 255.0, 0x19 / 255.0, 0.52);
+    cairo_set_line_width(cr, 0.8);
+    cairo_stroke(cr);
+
+    cairo_move_to(cr, 13, 29);
+    cairo_line_to(cr, 13, 45);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.45);
+    cairo_set_line_width(cr, 2.4);
+    cairo_stroke(cr);
+
+    cairo_move_to(cr, 28, 27);
+    cairo_line_to(cr, 28, 45);
+    cairo_set_source_rgba(cr, 0x28 / 255.0, 0x17 / 255.0, 0x04 / 255.0, 0.08);
+    cairo_set_line_width(cr, 4.0);
+    cairo_stroke(cr);
+}
+
+void drawEraserCairo(cairo_t* cr) {
+    // Exact geometry from Studio-Tools-SVG/eraser.svg (40x46 viewBox, rotated 32 deg around (20,24))
+    cairo_save(cr);
+    cairo_translate(cr, 20, 24);
+    cairo_rotate(cr, 32.0 * M_PI / 180.0);
+    cairo_translate(cr, -20, -24);
+
+    drawRoundedBoxPath(cr, 10, 9, 20, 31, 4);
+    cairo_set_source_rgb(cr, 0xE4 / 255.0, 0xA1 / 255.0, 0x98 / 255.0);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0xA2 / 255.0, 0x5F / 255.0, 0x5B / 255.0, 0.32);
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+
+    drawRoundedBoxPath(cr, 10, 9, 17, 30, 4);
+    cairo_set_source_rgb(cr, 0xF3 / 255.0, 0xB5 / 255.0, 0xAB / 255.0);
+    cairo_fill(cr);
+
+    cairo_rectangle(cr, 10, 23, 20, 13);
+    cairo_set_source_rgb(cr, 0x66 / 255.0, 0x82 / 255.0, 0x9D / 255.0);
+    cairo_fill(cr);
+
+    cairo_rectangle(cr, 10, 23, 17, 13);
+    cairo_set_source_rgb(cr, 0x91 / 255.0, 0xAB / 255.0, 0xC3 / 255.0);
+    cairo_fill(cr);
+
+    cairo_move_to(cr, 12, 26);
+    cairo_line_to(cr, 24, 26);
+    cairo_set_source_rgba(cr, 0xEF / 255.0, 0xF6 / 255.0, 0xFD / 255.0, 0.80);
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active, bool dark) {
+    if (active) {
+        if (dark) {
+            cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 0xFF / 255.0);
+        } else {
+            cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+        }
+    } else if (dark) {
+        cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+    } else {
+        cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+    }
+    cairo_set_line_width(cr, 1.65);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    switch (kind) {
+        case CustomToolIconKind::Lasso: {
+            const double dashes[2] = {2.7, 3.0};
+            cairo_set_dash(cr, dashes, 2, 0.0);
+            cairo_move_to(cr, 7, 17);
+            cairo_curve_to(cr, -2, 14, 2, 4, 12, 4);
+            cairo_curve_to(cr, 23, 4, 26, 15, 14, 17);
+            cairo_curve_to(cr, 10.6, 17.6, 8.6, 17.3, 8, 16);
+            cairo_curve_to(cr, 7, 14, 11, 13, 11, 16);
+            cairo_curve_to(cr, 11, 18.0, 9.7, 19.6, 7, 21);
+            cairo_stroke(cr);
+            cairo_set_dash(cr, nullptr, 0, 0.0);
+            break;
+        }
+        case CustomToolIconKind::Shape: {
+            cairo_rectangle(cr, 3, 4, 12, 11);
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, 16, 15, 6, 0.0, 2.0 * M_PI);
+            cairo_stroke(cr);
+            break;
+        }
+        case CustomToolIconKind::Text: {
+            cairo_move_to(cr, 5, 8);
+            cairo_line_to(cr, 5, 4);
+            cairo_line_to(cr, 19, 4);
+            cairo_line_to(cr, 19, 8);
+            cairo_move_to(cr, 12, 4);
+            cairo_line_to(cr, 12, 20);
+            cairo_move_to(cr, 8, 20);
+            cairo_line_to(cr, 16, 20);
+            cairo_stroke(cr);
+            break;
+        }
+        case CustomToolIconKind::Hand: {
+            cairo_move_to(cr, 7, 12);
+            cairo_line_to(cr, 7, 6);
+            cairo_arc(cr, 8.6, 6, 1.6, M_PI, 0.0);
+            cairo_line_to(cr, 10.2, 10);
+            cairo_line_to(cr, 10.2, 3.8);
+            cairo_arc(cr, 11.8, 3.8, 1.6, M_PI, 0.0);
+            cairo_line_to(cr, 13.4, 10);
+            cairo_line_to(cr, 13.4, 5);
+            cairo_arc(cr, 15.0, 5, 1.6, M_PI, 0.0);
+            cairo_line_to(cr, 16.6, 11);
+            cairo_line_to(cr, 16.6, 8);
+            cairo_arc(cr, 18.2, 8, 1.6, M_PI, 0.0);
+            cairo_line_to(cr, 19.8, 14);
+            cairo_curve_to(cr, 20.0, 19.5, 17.6, 22.0, 13.0, 22.0);
+            cairo_curve_to(cr, 10.0, 22.0, 8.0, 20.8, 7.0, 19.0);
+            cairo_line_to(cr, 2.5, 12.5);
+            cairo_curve_to(cr, 2.1, 10.2, 3.3, 9.8, 5.0, 11.0);
+            cairo_line_to(cr, 7.0, 13.0);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+gboolean onStationeryTick(GtkWidget* widget, GdkFrameClock*, gpointer ptr) {
+    auto* d = static_cast<StationeryIconData*>(ptr);
+    const double rawT =
+            std::clamp(static_cast<double>(g_get_monotonic_time() - d->animStartUs) / STATIONERY_LIFT_US, 0.0, 1.0);
+    const double inv = 1.0 - rawT;
+    const double ease = 1.0 - inv * inv * inv;
+    d->lift = d->fromLift + (d->targetLift - d->fromLift) * ease;
+    gtk_widget_queue_draw(widget);
+    if (rawT >= 1.0) {
+        d->lift = d->targetLift;
+        d->tickId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
+    auto* d = static_cast<StationeryIconData*>(ptr);
+    const double ww = gtk_widget_get_allocated_width(w);
+    const double hh = gtk_widget_get_allocated_height(w);
+    if (ww <= 2.0 || hh <= 2.0) {
+        return FALSE;
+    }
+    GtkWidget* toplevel = gtk_widget_get_toplevel(w);
+    bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+    Color penCol{0xFF295FCFU};
+    Color hlCol{0xFFF3CE45U};
+    if (g_stationeryColorProvider) {
+        const auto st = g_stationeryColorProvider();
+        penCol = st.penColor;
+        hlCol = st.highlighterColor;
+        dark = st.darkMode;
+    }
+    const bool active = d->btn && gtk_toggle_button_get_active(d->btn);
+
+    cairo_save(cr);
+    if (isStationeryKind(d->kind)) {
+        // Clip at bottom edge so recessed pens sit cleanly behind the toolbar rim
+        cairo_rectangle(cr, 0, 0, ww, hh);
+        cairo_clip(cr);
+
+        const double scale = std::min(ww / 32.0, hh / 34.0) * 0.82;
+        const double ox = (ww - 40.0 * scale) * 0.5;
+        // Selected lifts up ~3-4px; inactive sits recessed ~3-4px keeping tip identifiable
+        const double liftPx = 3.5 + (-2.5 - 3.5) * std::clamp(d->lift, 0.0, 1.0);
+        const double oy = (hh - 46.0 * scale) * 0.5 + 3.0 + liftPx;
+        cairo_translate(cr, ox, oy);
+        cairo_scale(cr, scale, scale);
+        switch (d->kind) {
+            case CustomToolIconKind::FountainPen:
+                drawFountainPenCairo(cr, penCol);
+                break;
+            case CustomToolIconKind::Highlighter:
+                drawHighlighterCairo(cr, hlCol);
+                break;
+            case CustomToolIconKind::Eraser:
+                drawEraserCairo(cr);
+                break;
+            default:
+                break;
+        }
+    } else {
+        const double iconSz = std::min(ww, hh) * 0.72;
+        const double sc = iconSz / 24.0;
+        cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
+        cairo_scale(cr, sc, sc);
+        drawCommandLineIconCairo(cr, d->kind, active, dark);
+    }
+    cairo_restore(cr);
+    return FALSE;
+}
+
+GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind) {
+    GtkWidget* area = gtk_drawing_area_new();
+    const bool isStat = isStationeryKind(kind);
+    gtk_widget_set_size_request(area, isStat ? 32 : 26, isStat ? 34 : 26);
+
+    auto* d = new StationeryIconData{};
+    d->area = area;
+    d->btn = btn;
+    d->kind = kind;
+    const bool initActive = btn && gtk_toggle_button_get_active(btn);
+    d->lift = initActive ? 1.0 : 0.0;
+    d->fromLift = d->lift;
+    d->targetLift = d->lift;
+    g_stationeryIcons.push_back(d);
+    g_object_set_data(G_OBJECT(area), "stationery-icon-data", d);
+
+    g_signal_connect_data(
+            area, "draw", G_CALLBACK(onStationeryDraw), d,
+            [](gpointer p, GClosure*) {
+                auto* sd = static_cast<StationeryIconData*>(p);
+                if (sd->tickId != 0 && sd->area) {
+                    gtk_widget_remove_tick_callback(sd->area, sd->tickId);
+                    sd->tickId = 0;
+                }
+                g_stationeryIcons.erase(std::remove(g_stationeryIcons.begin(), g_stationeryIcons.end(), sd),
+                                        g_stationeryIcons.end());
+                delete sd;
+            },
+            GConnectFlags(0));
+
+    if (btn) {
+        g_signal_connect_object(
+                btn, "toggled",
+                G_CALLBACK(+[](GtkToggleButton* b, gpointer areaPtr) {
+                    auto* sd = static_cast<StationeryIconData*>(
+                            g_object_get_data(G_OBJECT(areaPtr), "stationery-icon-data"));
+                    if (!sd || !sd->area) {
+                        return;
+                    }
+                    const double tgt = gtk_toggle_button_get_active(b) ? 1.0 : 0.0;
+                    const bool reduce = g_stationeryColorProvider ? g_stationeryColorProvider().reduceMotion : false;
+                    if (!isStationeryKind(sd->kind) || reduce) {
+                        sd->lift = tgt;
+                        sd->fromLift = tgt;
+                        sd->targetLift = tgt;
+                        gtk_widget_queue_draw(sd->area);
+                        return;
+                    }
+                    if (std::abs(sd->targetLift - tgt) > 0.01) {
+                        sd->fromLift = sd->lift;
+                        sd->targetLift = tgt;
+                        sd->animStartUs = g_get_monotonic_time();
+                        if (sd->tickId == 0) {
+                            sd->tickId = gtk_widget_add_tick_callback(sd->area, onStationeryTick, sd, nullptr);
+                        }
+                    }
+                }),
+                area, GConnectFlags(0));
+    }
+    gtk_widget_show(area);
+    return area;
+}
 
 double lerpD(double a, double b, double t) { return a + (b - a) * t; }
 
@@ -152,42 +569,12 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
     const double m = std::clamp(d->hlMorph, 0.0, 1.0);
 
-    // Draw pen solid/dashed round-capped ink segment on an adaptive sample-paper backing pill
+    // Draw pen solid/dashed round-capped ink segment on shared toolbar sample-paper strip
     if (m < 0.99) {
         const double penVis = 1.0 - m;
         const double segHalfW = std::min(11.8, std::max(7.5, width * 0.34));
-        const double baseAlpha = active ? 1.0 : 0.85;
+        const double baseAlpha = active ? 1.0 : 0.86;
         const double effAlpha = baseAlpha * penVis;
-
-        // Adaptive sample-paper capsule whenever ink nearly matches toolbar background
-        const bool needLightPaper = dark && lum < 0.30;
-        const bool needDarkPaper = !dark && lum > 0.72;
-        if (needLightPaper || needDarkPaper) {
-            const double pw = std::min(static_cast<double>(width) - 2.0, segHalfW * 2.0 + 9.0);
-            const double ph = std::min(static_cast<double>(height) - 4.0, std::max(14.0, d->penHeight + 10.0));
-            const double px = cx - pw * 0.5;
-            const double py = cy - ph * 0.5;
-            const double rad = std::min(6.0, ph * 0.45);
-            cairo_save(cr);
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, px + pw - rad, py + rad, rad, -M_PI * 0.5, 0.0);
-            cairo_arc(cr, px + pw - rad, py + ph - rad, rad, 0.0, M_PI * 0.5);
-            cairo_arc(cr, px + rad, py + ph - rad, rad, M_PI * 0.5, M_PI);
-            cairo_arc(cr, px + rad, py + rad, rad, M_PI, M_PI * 1.5);
-            cairo_close_path(cr);
-            if (needLightPaper) {
-                cairo_set_source_rgba(cr, 0.945, 0.961, 0.976, 0.94 * penVis);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 0.06, 0.09, 0.16, 0.16 * penVis);
-            } else {
-                cairo_set_source_rgba(cr, 0.157, 0.192, 0.251, 0.94 * penVis);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18 * penVis);
-            }
-            cairo_set_line_width(cr, 0.85);
-            cairo_stroke(cr);
-            cairo_restore(cr);
-        }
 
         cairo_save(cr);
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -207,8 +594,8 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
         cairo_set_source_rgba(cr, r, g, b, effAlpha);
         cairo_set_line_width(cr, d->penHeight);
-        cairo_move_to(cr, cx - segHalfW, cy);
-        cairo_line_to(cr, cx + segHalfW, cy);
+        cairo_move_to(cr, cx - segHalfW, cy - 1.5);
+        cairo_line_to(cr, cx + segHalfW, cy - 1.5);
         cairo_stroke(cr);
         cairo_restore(cr);
     }
@@ -316,6 +703,14 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
     if (toggle && action == Action::TOOL_SIZE) {
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "modern-thickness-btn");
         gtk_button_set_child(GTK_BUTTON(btn), createThicknessSegmentWidget(GTK_TOGGLE_BUTTON(btn), getId()));
+    } else if (const auto customKind = classifyCustomToolIcon(getId());
+               toggle && customKind != CustomToolIconKind::None) {
+        if (isStationeryKind(customKind)) {
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "stationery-tool-btn");
+        } else {
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "linear-cmd-btn");
+        }
+        gtk_button_set_child(GTK_BUTTON(btn), createStationeryWidget(GTK_TOGGLE_BUTTON(btn), customKind));
     } else {
         gtk_button_set_child(GTK_BUTTON(btn), getNewToolIcon());
     }
@@ -484,3 +879,15 @@ void ToolButton::queueRepaintThicknessButtons() {
 }
 
 void ToolButton::setPopoverFactory(const PopoverFactory* factory) { popoverFactory = factory; }
+
+void ToolButton::setStationeryColorProvider(std::function<StationeryColorState()> provider) {
+    g_stationeryColorProvider = std::move(provider);
+}
+
+void ToolButton::queueRepaintStationeryIcons() {
+    for (auto* d: g_stationeryIcons) {
+        if (d && d->area) {
+            gtk_widget_queue_draw(d->area);
+        }
+    }
+}

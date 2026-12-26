@@ -36,6 +36,13 @@ public:
         std::vector<double> dashes;
     };
 
+    struct StationeryColorState {
+        Color penColor{0xFF295FCFU};
+        Color highlighterColor{0xFFF3CE45U};
+        bool reduceMotion = false;
+        bool darkMode = false;
+    };
+
     ToolButton(std::string id, Category cat, Action action, std::string iconName, std::string description, bool toggle);
     ToolButton(std::string id, Category cat, Action action, GVariant* target, std::string iconName,
                std::string description);
@@ -45,6 +52,8 @@ public:
     static void setActiveDashProvider(std::function<std::vector<double>()> provider);
     static void setThicknessPreviewProvider(std::function<ThicknessPreviewState()> provider);
     static void queueRepaintThicknessButtons();
+    static void setStationeryColorProvider(std::function<StationeryColorState()> provider);
+    static void queueRepaintStationeryIcons();
 
 public:
     std::string getToolDisplayName() const override;

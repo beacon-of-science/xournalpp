@@ -43,6 +43,9 @@ public:
     void setModeIsDock(bool isDock);
     void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
     void refreshForDpiAndWidth(int viewportWidth = -1);
+    void notifySaveState(bool isSaved, bool hasDiskPath, bool animateCheck = false);
+    void syncPaperThemeVisuals();
+    GtkWidget* getWidget() const { return this->container; }
 
     void zoomChanged() override;
 
@@ -99,6 +102,21 @@ private:
     GtkWidget* customPctLabel = nullptr;
     GtkWidget* layoutSingleBtn = nullptr;
     GtkWidget* layoutPairedBtn = nullptr;
+    GtkWidget* saveBtn = nullptr;
+    GtkWidget* saveIconArea = nullptr;
+    GtkWidget* saveLabel = nullptr;
+    GtkWidget* paperThemeBtn = nullptr;
+    GtkWidget* paperDotArea = nullptr;
+    GtkWidget* paperLabel = nullptr;
+    GtkWidget* paperPopover = nullptr;
+    std::array<GtkWidget*, 4> paperChoiceBtns{};
+    GtkWidget* barSingleBtn = nullptr;
+    GtkWidget* barPairedBtn = nullptr;
+    bool docIsSaved = true;
+    bool docHasDisk = false;
+    double saveCheckProgress = 1.0;
+    gint64 saveCheckStartUs = 0;
+    guint saveCheckTickId = 0;
     std::array<GtkWidget*, 4> modeChipButtons{};
     size_t cachedPage = 1;
     size_t cachedPageCount = 1;

@@ -15,6 +15,7 @@
 #include "gui/PdfFloatingToolbox.h"
 #include "gui/XournalView.h"
 #include "gui/scroll/ScrollHandling.h"
+#include "gui/sidebar/Sidebar.h"
 #include "model/Document.h"
 #include "model/XojPage.h"
 #include "pdf/base/XojPdfDocument.h"
@@ -119,18 +120,57 @@ void AcademicTranslatePopover::buildUi() {
     };
     g_signal_connect(this->btnModeChip, "clicked", G_CALLBACK(onModeChipClick), this);
 
-    this->btnPin = gtk_toggle_button_new_with_label("钉住");
+    this->btnPin = gtk_toggle_button_new();
     gtk_button_set_relief(GTK_BUTTON(this->btnPin), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->btnPin, FALSE);
-    gtk_widget_set_tooltip_text(this->btnPin, "固定在窗口右侧对照阅读");
+    gtk_widget_set_tooltip_text(this->btnPin, "固定面板，跟随选区");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnPin), "translate-mini-btn");
+    GtkWidget* pinIco = gtk_drawing_area_new();
+    gtk_widget_set_size_request(pinIco, 16, 16);
+    g_signal_connect(
+            pinIco, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                const double ww = gtk_widget_get_allocated_width(w);
+                const double hh = gtk_widget_get_allocated_height(w);
+                const double sc = std::min(ww, hh) / 24.0;
+                const bool dark = self->mainWindow && self->mainWindow->isDarkTheme();
+                cairo_save(cr);
+                cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
+                cairo_scale(cr, sc, sc);
+                if (self->pinnedRight) {
+                    cairo_set_source_rgb(cr, dark ? 0x99 / 255.0 : 0x29 / 255.0,
+                                         dark ? 0xBC / 255.0 : 0x5F / 255.0, dark ? 1.0 : 0xCF / 255.0);
+                } else if (dark) {
+                    cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+                } else {
+                    cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+                }
+                cairo_set_line_width(cr, 1.8);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                // Matches Studio-Tools-SVG line/pin.svg
+                cairo_move_to(cr, 13, 3);
+                cairo_line_to(cr, 21, 11);
+                cairo_move_to(cr, 14, 4);
+                cairo_line_to(cr, 8, 9);
+                cairo_line_to(cr, 4, 10);
+                cairo_line_to(cr, 14, 20);
+                cairo_line_to(cr, 15, 16);
+                cairo_line_to(cr, 20, 10);
+                cairo_move_to(cr, 9, 15);
+                cairo_line_to(cr, 3, 21);
+                cairo_stroke(cr);
+                cairo_restore(cr);
+                return FALSE;
+            }),
+            this);
+    gtk_container_add(GTK_CONTAINER(this->btnPin), pinIco);
     auto onPinToggled = +[](GtkToggleButton* tb, gpointer selfPtr) {
         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
-        self->pinnedRight = gtk_toggle_button_get_active(tb) != FALSE;
-        gtk_button_set_label(GTK_BUTTON(tb), self->pinnedRight ? "取消固定" : "钉住");
-        gtk_widget_set_tooltip_text(GTK_WIDGET(tb),
-                                    self->pinnedRight ? "取消固定，恢复跟随选区" : "固定在窗口右侧对照阅读");
-        self->updateOverlayPlacement();
+        if (self->syncingUi) return;
+        const bool wantDock = gtk_toggle_button_get_active(tb) != FALSE;
+        self->setDockedMode(wantDock, true);
     };
     g_signal_connect(this->btnPin, "toggled", G_CALLBACK(onPinToggled), this);
 
@@ -569,7 +609,224 @@ void AcademicTranslatePopover::buildUi() {
     gtk_overlay_set_overlay_pass_through(this->overlay, this->card, FALSE);
     g_signal_connect(this->overlay, "get-child-position", G_CALLBACK(onOverlayPosition), this);
 
+    buildDockedPanel();
     syncModeAndTogglesFromSettings();
+}
+
+void AcademicTranslatePopover::buildDockedPanel() {
+    if (this->dockedPanel) {
+        return;
+    }
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    this->dockedPanel = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(8, refWin));
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->dockedPanel), "docked-translate-panel");
+
+    // Header: 划词翻译 + [已固定] + mode chip + unpin + close
+    GtkWidget* hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5, refWin));
+    GtkWidget* title = gtk_label_new("划词翻译");
+    gtk_style_context_add_class(gtk_widget_get_style_context(title), "docked-translate-title");
+    GtkWidget* pill = gtk_label_new("已固定");
+    gtk_style_context_add_class(gtk_widget_get_style_context(pill), "docked-pin-badge");
+
+    this->dockedModeChip = gtk_button_new_with_label("允许联网");
+    gtk_button_set_relief(GTK_BUTTON(this->dockedModeChip), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->dockedModeChip, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->dockedModeChip), "translate-mode-chip");
+    g_signal_connect(this->dockedModeChip, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->btnModeChip) gtk_button_clicked(GTK_BUTTON(self->btnModeChip));
+                     }),
+                     this);
+
+    GtkWidget* unpinBtn = gtk_button_new_with_label("取消固定");
+    gtk_button_set_relief(GTK_BUTTON(unpinBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(unpinBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(unpinBtn), "translate-mini-btn");
+    g_signal_connect(unpinBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         static_cast<AcademicTranslatePopover*>(selfPtr)->setDockedMode(false, true);
+                     }),
+                     this);
+
+    GtkWidget* closeBtn = gtk_button_new_with_label("×");
+    gtk_button_set_relief(GTK_BUTTON(closeBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(closeBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(closeBtn), "translate-close-btn");
+    g_signal_connect(closeBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         static_cast<AcademicTranslatePopover*>(selfPtr)->hide();
+                     }),
+                     this);
+
+    gtk_box_pack_start(GTK_BOX(hdr), title, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(hdr), pill, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(hdr), closeBtn, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(hdr), unpinBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), hdr, FALSE, FALSE, 0);
+
+    // Sub-row: page label + mode chip
+    GtkWidget* metaRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6, refWin));
+    this->dockedPageLabel = gtk_label_new("原文");
+    gtk_label_set_xalign(GTK_LABEL(this->dockedPageLabel), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->dockedPageLabel), "docked-section-label");
+    gtk_box_pack_start(GTK_BOX(metaRow), this->dockedPageLabel, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(metaRow), this->dockedModeChip, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), metaRow, FALSE, FALSE, 0);
+
+    // Georgia serif quoted original text box
+    GtkWidget* srcCard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_style_context_add_class(gtk_widget_get_style_context(srcCard), "docked-source-card");
+    this->dockedSourceLabel = gtk_label_new("在文档中划选英文或中文即可在此实时对照翻译。");
+    gtk_label_set_xalign(GTK_LABEL(this->dockedSourceLabel), 0.0f);
+    gtk_label_set_line_wrap(GTK_LABEL(this->dockedSourceLabel), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(this->dockedSourceLabel), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(this->dockedSourceLabel), TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->dockedSourceLabel), "docked-source-quote");
+    gtk_box_pack_start(GTK_BOX(srcCard), this->dockedSourceLabel, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), srcCard, FALSE, FALSE, 0);
+
+    // Quick markup strip inside docked panel
+    GtkWidget* actStrip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    auto makeDockAct = [&](const char* lbl, GtkWidget* proxyBtn) {
+        GtkWidget* b = gtk_button_new_with_label(lbl);
+        gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(b, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "translate-sel-btn");
+        g_signal_connect(b, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer targetPtr) {
+                             if (targetPtr) gtk_button_clicked(GTK_BUTTON(targetPtr));
+                         }),
+                         proxyBtn);
+        gtk_box_pack_start(GTK_BOX(actStrip), b, FALSE, FALSE, 0);
+    };
+    makeDockAct("高亮", this->btnSelHighlight);
+    makeDockAct("下划线", this->btnSelUnderline);
+    makeDockAct("复制原文", this->btnSelCopy);
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), actStrip, FALSE, FALSE, 0);
+
+    // Translation section header + source meta
+    GtkWidget* trHdr = gtk_label_new("译文");
+    gtk_label_set_xalign(GTK_LABEL(trHdr), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(trHdr), "docked-section-label");
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), trHdr, FALSE, FALSE, 0);
+
+    this->dockedSourceMeta = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(this->dockedSourceMeta), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(this->dockedSourceMeta), PANGO_ELLIPSIZE_END);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->dockedSourceMeta), "translate-source-meta");
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), this->dockedSourceMeta, FALSE, FALSE, 0);
+
+    // Scrollable translation result
+    GtkWidget* dScroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(dScroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(dScroll, TRUE);
+    this->dockedResultView = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(this->dockedResultView), FALSE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(this->dockedResultView), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(this->dockedResultView), FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->dockedResultView), "translate-result-view");
+    this->dockedResultBuffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(this->dockedResultView));
+    gtk_container_add(GTK_CONTAINER(dScroll), this->dockedResultView);
+    gtk_box_pack_start(GTK_BOX(this->dockedPanel), dScroll, TRUE, TRUE, 0);
+
+    // Footer: 复制译文 / 存为便签
+    GtkWidget* foot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* btnCopyTr = gtk_button_new_with_label("复制译文");
+    gtk_button_set_relief(GTK_BUTTON(btnCopyTr), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(btnCopyTr, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnCopyTr), "translate-footer-btn");
+    g_signal_connect(btnCopyTr, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->btnCopy) gtk_button_clicked(GTK_BUTTON(self->btnCopy));
+                     }),
+                     this);
+
+    GtkWidget* btnSaveTr = gtk_button_new_with_label("存为便签");
+    gtk_widget_set_can_focus(btnSaveTr, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnSaveTr), "translate-primary-btn");
+    g_signal_connect(btnSaveTr, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->btnSaveNote) gtk_button_clicked(GTK_BUTTON(self->btnSaveNote));
+                     }),
+                     this);
+
+    gtk_box_pack_start(GTK_BOX(foot), btnCopyTr, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(foot), btnSaveTr, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(this->dockedPanel), foot, FALSE, FALSE, 0);
+}
+
+void AcademicTranslatePopover::syncDockedPanelContent() {
+    if (!this->dockedPanel) return;
+    if (this->dockedPageLabel) {
+        std::string pgTxt = this->lastWasLookupOnly
+                                    ? "速查输入"
+                                    : ("第 " + std::to_string(this->currentPageIdx + 1) + " 页 · 原文");
+        gtk_label_set_text(GTK_LABEL(this->dockedPageLabel), pgTxt.c_str());
+    }
+    if (this->dockedSourceLabel) {
+        const std::string src = !this->currentRawText.empty() ? this->currentRawText : this->currentCleanedText;
+        gtk_label_set_text(GTK_LABEL(this->dockedSourceLabel),
+                           src.empty() ? "在文档中划选英文或中文即可在此实时对照翻译。" : src.c_str());
+    }
+    if (this->dockedSourceMeta && this->sourceMetaLabel) {
+        gtk_label_set_text(GTK_LABEL(this->dockedSourceMeta),
+                           gtk_label_get_text(GTK_LABEL(this->sourceMetaLabel)));
+    }
+    if (this->dockedResultBuffer) {
+        gtk_text_buffer_set_text(this->dockedResultBuffer, this->currentResultText.c_str(),
+                                 static_cast<gint>(this->currentResultText.size()));
+    }
+    if (this->dockedModeChip && this->control && this->control->getSettings()) {
+        const bool isOffline = (this->control->getSettings()->getTranslateConfig().provider == "offline_local");
+        gtk_button_set_label(GTK_BUTTON(this->dockedModeChip), isOffline ? "仅本地" : "允许联网");
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->dockedModeChip);
+        if (isOffline) gtk_style_context_add_class(sc, "local-offline");
+        else gtk_style_context_remove_class(sc, "local-offline");
+    }
+}
+
+void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
+    if (!this->control || !this->control->getSidebar() || !this->mainWindow) {
+        this->pinnedRight = dock;
+        return;
+    }
+    if (dock == this->pinnedRight) {
+        return;
+    }
+    this->pinnedRight = dock;
+    this->syncingUi = true;
+    if (this->btnPin) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnPin), dock);
+        gtk_widget_set_tooltip_text(this->btnPin, dock ? "取消固定，恢复浮动卡片" : "固定面板，跟随选区");
+        gtk_widget_queue_draw(this->btnPin);
+    }
+    this->syncingUi = false;
+
+    if (dock) {
+        this->preDockSidebarVisible = this->control->getSettings() && this->control->getSettings()->isSidebarVisible();
+        if (!this->preDockSidebarVisible) {
+            this->mainWindow->setSidebarVisible(true);
+        }
+        if (this->card) {
+            gtk_widget_hide(this->card);
+        }
+        buildDockedPanel();
+        syncDockedPanelContent();
+        this->control->getSidebar()->showDockedTranslation(this->dockedPanel);
+        this->visible = true;
+    } else {
+        this->control->getSidebar()->hideDockedTranslation();
+        if (!this->preDockSidebarVisible) {
+            this->mainWindow->setSidebarVisible(false);
+        }
+        if (reopenFloating && this->visible && this->card) {
+            gtk_widget_show(this->card);
+            updateOverlayPlacement();
+        }
+    }
 }
 
 void AcademicTranslatePopover::ensureScrollListeners() {
@@ -730,7 +987,11 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
 
     const int minX = vp.x + pad;
     const int maxX = std::max(minX, vp.x + vp.width - w - pad);
-    const int minY = vp.y + pad;
+    int topClear = 0;
+    if (self->mainWindow && self->mainWindow->isTopPillVisible()) {
+        topClear = self->mainWindow->getTopPillClearance() + StudioDpi::dp(8.0, wref);
+    }
+    const int minY = vp.y + std::max(pad, topClear);
     const int maxY = std::max(minY, vp.y + vp.height - h - pad);
     const int maxYSafeHud = std::max(minY, vp.y + vp.height - hudH - h);
 
@@ -875,10 +1136,11 @@ void AcademicTranslatePopover::syncModeAndTogglesFromSettings() {
     }
     if (this->btnPin) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnPin), this->pinnedRight);
-        gtk_button_set_label(GTK_BUTTON(this->btnPin), this->pinnedRight ? "取消固定" : "钉住");
         gtk_widget_set_tooltip_text(this->btnPin,
-                                    this->pinnedRight ? "取消固定，恢复跟随选区" : "固定在窗口右侧对照阅读");
+                                    this->pinnedRight ? "取消固定，恢复浮动卡片" : "固定面板，跟随选区");
+        gtk_widget_queue_draw(this->btnPin);
     }
+    syncDockedPanelContent();
     if (this->selHlDot) {
         gtk_widget_queue_draw(this->selHlDot);
     }
@@ -895,6 +1157,9 @@ void AcademicTranslatePopover::setSourceMeta(const std::string& text) {
     } else {
         gtk_label_set_text(GTK_LABEL(this->sourceMetaLabel), text.c_str());
         gtk_widget_show(this->sourceMetaLabel);
+    }
+    if (this->dockedSourceMeta) {
+        gtk_label_set_text(GTK_LABEL(this->dockedSourceMeta), text.c_str());
     }
 }
 
@@ -932,6 +1197,9 @@ void AcademicTranslatePopover::setHeaderBadge(const std::string& text, bool isEr
 void AcademicTranslatePopover::setResultText(const std::string& text) {
     this->currentResultText = text;
     gtk_text_buffer_set_text(this->resultBuffer, text.c_str(), static_cast<gint>(text.size()));
+    if (this->dockedResultBuffer) {
+        gtk_text_buffer_set_text(this->dockedResultBuffer, text.c_str(), static_cast<gint>(text.size()));
+    }
 }
 
 void AcademicTranslatePopover::appendResultDelta(const std::string& delta) {
@@ -939,6 +1207,11 @@ void AcademicTranslatePopover::appendResultDelta(const std::string& delta) {
     GtkTextIter endIter;
     gtk_text_buffer_get_end_iter(this->resultBuffer, &endIter);
     gtk_text_buffer_insert(this->resultBuffer, &endIter, delta.c_str(), static_cast<gint>(delta.size()));
+    if (this->dockedResultBuffer) {
+        GtkTextIter dEnd;
+        gtk_text_buffer_get_end_iter(this->dockedResultBuffer, &dEnd);
+        gtk_text_buffer_insert(this->dockedResultBuffer, &dEnd, delta.c_str(), static_cast<gint>(delta.size()));
+    }
 }
 
 void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool fetchOnlineDictExtra) {
@@ -1055,8 +1328,17 @@ void AcademicTranslatePopover::showForSelection(size_t pageIdx, size_t pdfPageNr
     syncModeAndTogglesFromSettings();
 
     this->visible = true;
-    gtk_widget_show(this->card);
-    updateOverlayPlacement();
+    if (this->pinnedRight && this->dockedPanel) {
+        syncDockedPanelContent();
+        if (this->control && this->control->getSidebar() &&
+            !this->control->getSidebar()->isDockedTranslationActive()) {
+            this->control->getSidebar()->showDockedTranslation(this->dockedPanel);
+        }
+        if (this->card) gtk_widget_hide(this->card);
+    } else {
+        gtk_widget_show(this->card);
+        updateOverlayPlacement();
+    }
     executeCurrentTranslation();
 }
 
@@ -1127,6 +1409,9 @@ void AcademicTranslatePopover::hide() {
         this->lookupDebounceId = 0;
     }
     this->engine.cancel();
+    if (this->pinnedRight) {
+        setDockedMode(false, false);
+    }
     this->visible = false;
     if (this->card) {
         gtk_widget_hide(this->card);

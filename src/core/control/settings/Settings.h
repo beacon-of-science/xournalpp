@@ -484,6 +484,9 @@ public:
     bool isHighlighterFlatCap() const;
     void setHighlighterFlatCap(bool flatCap);
 
+    int getReadingPaperTheme() const;
+    void setReadingPaperTheme(int theme);
+
     uint32_t getPdfTextMarkupColor() const;
     void setPdfTextMarkupColor(uint32_t colorArgb);
 
@@ -1302,6 +1305,7 @@ private:
     ReaderPenBehavior readerPenBehavior = ReaderPenBehavior::SmartInk;
     bool hasReaderPenBehaviorAttr = false;
     bool highlighterFlatCap = true;
+    int readingPaperTheme = 0;  ///< Display-only paper theme: 0=original white, 1=ivory, 2=warm cream, 3=mist grey
     uint32_t pdfTextMarkupColor = 0xFFFFDC33U;
     bool pdfToolboxHighlightFirst = true;
 };

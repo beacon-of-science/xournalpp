@@ -120,16 +120,16 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
 
     cairo_save(cr);
     if (!this->drawBottomBar) {
-        // Subtle compact bottom dot/bar for stroke thickness (avoids 4 simultaneous blue selection boxes)
-        const double barW = std::min(14.0, std::max(10.0, this->currW * 0.36));
-        const double barH = 2.6;
+        // Short crisp #295FCF brand-blue underline on shared sample-paper strip
+        const double barW = 11.0;
+        const double barH = 2.5;
         const double barX = this->currX + (this->currW - barW) * 0.5;
-        const double barY = this->currY + this->currH - barH - 2.5;
+        const double barY = this->currY + this->currH - barH - 2.0;
         drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
         if (dark) {
-            cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.92 * this->currAlpha);
+            cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.96 * this->currAlpha);
         } else {
-            cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.92 * this->currAlpha);
+            cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.96 * this->currAlpha);
         }
         cairo_fill(cr);
         cairo_restore(cr);
@@ -340,6 +340,63 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
     }
 
     const bool dark = self->isDarkMode ? self->isDarkMode() : false;
+
+    // Draw one continuous shared sample-paper strip (#F2F4F8 light / #E6EAF1 dark) behind all visible size buttons
+    if (self->toolbar) {
+        const int n = gtk_toolbar_get_n_items(self->toolbar);
+        bool hasStrip = false;
+        double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
+        for (int i = 0; i < n; ++i) {
+            GtkToolItem* item = gtk_toolbar_get_nth_item(self->toolbar, i);
+            if (!item || !gtk_widget_get_visible(GTK_WIDGET(item)) || !gtk_widget_get_child_visible(GTK_WIDGET(item))) {
+                continue;
+            }
+            GtkWidget* btn = findToggleButtonForAction(GTK_WIDGET(item), "win.tool-size");
+            if (!btn) {
+                continue;
+            }
+            GtkAllocation alloc{};
+            gtk_widget_get_allocation(btn, &alloc);
+            if (alloc.width <= 0 || alloc.height <= 0) {
+                continue;
+            }
+            int tx = 0, ty = 0;
+            if (gtk_widget_translate_coordinates(btn, GTK_WIDGET(self->toolbar), 0, 0, &tx, &ty)) {
+                if (!hasStrip) {
+                    minX = tx;
+                    minY = ty;
+                    maxX = tx + alloc.width;
+                    maxY = ty + alloc.height;
+                    hasStrip = true;
+                } else {
+                    minX = std::min(minX, static_cast<double>(tx));
+                    minY = std::min(minY, static_cast<double>(ty));
+                    maxX = std::max(maxX, static_cast<double>(tx + alloc.width));
+                    maxY = std::max(maxY, static_cast<double>(ty + alloc.height));
+                }
+            }
+        }
+        if (hasStrip) {
+            const double padX = 4.0;
+            const double padY = 1.5;
+            cairo_save(cr);
+            drawRoundedRect(cr, minX - padX, minY + padY, (maxX - minX) + padX * 2.0,
+                            std::max(18.0, (maxY - minY) - padY * 2.0), 9.0);
+            if (dark) {
+                cairo_set_source_rgb(cr, 0xE6 / 255.0, 0xEA / 255.0, 0xF1 / 255.0);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14);
+            } else {
+                cairo_set_source_rgb(cr, 0xF2 / 255.0, 0xF4 / 255.0, 0xF8 / 255.0);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 0x20 / 255.0, 0x32 / 255.0, 0x4A / 255.0, 0.06);
+            }
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
+    }
+
     self->toolTrack.draw(cr, dark, state);
     self->sizeTrack.draw(cr, dark, state);
 

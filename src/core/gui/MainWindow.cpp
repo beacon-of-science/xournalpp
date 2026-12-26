@@ -1465,12 +1465,12 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
 
                 const bool dark = d->win && d->win->isDarkTheme();
                 if (dark) {
-                    cairo_set_source_rgba(cr, 0.89, 0.91, 0.95, 0.92);
+                    cairo_set_source_rgba(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0, 0.96);
                 } else {
-                    // Prototype primary icon color: #24344A
-                    cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.92);
+                    // Refined blue-grey linear command icon color: #3F516A
+                    cairo_set_source_rgba(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0, 0.96);
                 }
-                cairo_set_line_width(cr, 2.15);
+                cairo_set_line_width(cr, 1.65);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
@@ -1631,6 +1631,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     this->docTabStripBox = get("docTabStripBox");
     this->captionDragBox = get("captionDragBox");
     this->lbSidebarPageCount = get("lbSidebarPageCount");
+    if (this->lbSidebarPageCount) {
+        gtk_widget_set_no_show_all(this->lbSidebarPageCount, TRUE);
+        gtk_widget_hide(this->lbSidebarPageCount);
+    }
     this->topPillShelf = get("topPillShelf");
     this->topPillRevealer = get("topPillRevealer");
     this->topPillContainer = get("topPillContainer");
@@ -1695,6 +1699,22 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
             }
         }
         return {};
+    });
+    ToolButton::setStationeryColorProvider([this]() -> ToolButton::StationeryColorState {
+        ToolButton::StationeryColorState st{};
+        st.darkMode = this->darkMode;
+        if (this->control) {
+            if (Settings* s = this->control->getSettings()) {
+                st.reduceMotion = s->isReduceMotionEnabled();
+            }
+            if (ToolHandler* th = this->control->getToolHandler()) {
+                st.penColor = th->getTool(TOOL_PEN).getColor();
+                st.penColor.alpha = 0xFFU;
+                st.highlighterColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
+                st.highlighterColor.alpha = 0xFFU;
+            }
+        }
+        return st;
     });
     ToolButton::setThicknessPreviewProvider([this]() -> ToolButton::ThicknessPreviewState {
         ToolButton::ThicknessPreviewState st{};
@@ -2351,6 +2371,11 @@ void MainWindow::initXournalWidget() {
     }
     gtk_widget_show(GTK_WIDGET(canvasOverlay));
     this->canvasOverlayWidget = canvasOverlay;
+
+    if (this->floatingHud && this->floatingHud->getWidget() &&
+        gtk_widget_get_parent(this->floatingHud->getWidget()) == nullptr) {
+        gtk_box_pack_end(GTK_BOX(boxContents), this->floatingHud->getWidget(), FALSE, FALSE, 0);
+    }
 
     scrollHandling = std::make_unique<ScrollHandling>(GTK_SCROLLED_WINDOW(winXournal));
 
@@ -3544,9 +3569,9 @@ gboolean MainWindow::onDocTabDraw(GtkWidget* widget, cairo_t* cr, gpointer userD
     cairo_save(cr);
     drawDocTabPath(cr, w, h);
     if (dark) {
-        cairo_set_source_rgb(cr, 0.122, 0.137, 0.173);  // #1F232C merges seamlessly with sidebar
+        cairo_set_source_rgb(cr, 0x16 / 255.0, 0x1B / 255.0, 0x23 / 255.0);  // #161B23 merges seamlessly with canvas
     } else {
-        cairo_set_source_rgb(cr, 0.973, 0.976, 0.984);  // #F8F9FB merges seamlessly with sidebar
+        cairo_set_source_rgb(cr, 0xE9 / 255.0, 0xEE / 255.0, 0xF4 / 255.0);  // #E9EEF4 merges seamlessly with canvas
     }
     cairo_fill(cr);
     cairo_restore(cr);
@@ -4715,13 +4740,56 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         };
         g_signal_connect(this->headerModeSep, "draw", G_CALLBACK(onModeSepDraw), this);
 
-        this->btnHeaderTranslate = gtk_button_new_with_label("译");
+        this->btnHeaderTranslate = gtk_button_new();
         gtk_widget_set_name(this->btnHeaderTranslate, "btnHeaderTranslate");
         gtk_button_set_relief(GTK_BUTTON(this->btnHeaderTranslate), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(this->btnHeaderTranslate, FALSE);
         gtk_widget_set_valign(this->btnHeaderTranslate, GTK_ALIGN_CENTER);
         gtk_widget_set_tooltip_text(this->btnHeaderTranslate, "学术速查（Edge 免 Key 翻译 + 7 万词全学科离线词库）");
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderTranslate), "header-translate-btn");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderTranslate), "modern-header-btn");
+        GtkWidget* trIcon = gtk_drawing_area_new();
+        gtk_widget_set_size_request(trIcon, 24, 24);
+        g_signal_connect(
+                trIcon, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
+                    auto* self = static_cast<MainWindow*>(selfPtr);
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double sc = (std::min(ww, hh) * 0.74) / 24.0;
+                    const bool dark = self && self->isDarkTheme();
+                    cairo_save(cr);
+                    cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
+                    cairo_scale(cr, sc, sc);
+                    if (dark) {
+                        cairo_set_source_rgba(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0, 0.96);
+                    } else {
+                        cairo_set_source_rgba(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0, 0.96);
+                    }
+                    cairo_set_line_width(cr, 1.95);
+                    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                    // Matches Studio-Tools-SVG line/translate.svg
+                    cairo_move_to(cr, 3, 6);
+                    cairo_line_to(cr, 15, 6);
+                    cairo_move_to(cr, 9, 3);
+                    cairo_line_to(cr, 9, 6);
+                    cairo_move_to(cr, 5, 9);
+                    cairo_curve_to(cr, 6.3, 12.3, 8.7, 14.7, 12, 16);
+                    cairo_move_to(cr, 13, 6);
+                    cairo_curve_to(cr, 11.7, 12, 7.7, 16, 3, 18);
+                    cairo_move_to(cr, 13, 21);
+                    cairo_line_to(cr, 17.5, 10);
+                    cairo_line_to(cr, 22, 21);
+                    cairo_move_to(cr, 15, 17);
+                    cairo_line_to(cr, 20, 17);
+                    cairo_stroke(cr);
+                    cairo_restore(cr);
+                    return FALSE;
+                }),
+                this);
+        gtk_container_add(GTK_CONTAINER(this->btnHeaderTranslate), trIcon);
+        gtk_widget_show(trIcon);
         g_signal_connect(this->btnHeaderTranslate, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
@@ -4750,6 +4818,11 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     }
 
     this->floatingHud = std::make_unique<FloatingHud>(this, overlay, this->control, [this]() { toggleStudioMode(); });
+    if (GtkWidget* boxContents = get("boxContents");
+        boxContents && this->floatingHud->getWidget() &&
+        gtk_widget_get_parent(this->floatingHud->getWidget()) == nullptr) {
+        gtk_box_pack_end(GTK_BOX(boxContents), this->floatingHud->getWidget(), FALSE, FALSE, 0);
+    }
 
     // Non-interactive quick tool-switch micro-toast badge
     this->toolToastWidget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(9.0, this->window));
@@ -5090,6 +5163,7 @@ void MainWindow::refreshHeaderDocTitleLabel() {
 }
 
 void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified, bool hasDiskPath) {
+    const bool justSaved = (this->docModified && !modified && hasDiskPath);
     this->docModified = modified;
     this->docHasDiskPath = hasDiskPath;
     this->currentRawDocTitle = docTitle;
@@ -5127,6 +5201,9 @@ void MainWindow::updateHeaderTitle(const std::string& docTitle, bool modified, b
     }
     if (this->saveStatusIconArea) {
         gtk_widget_queue_draw(this->saveStatusIconArea);
+    }
+    if (this->floatingHud) {
+        this->floatingHud->notifySaveState(!modified, hasDiskPath, justSaved);
     }
     refreshUndoRedoGlyphs();
 }
@@ -6303,6 +6380,7 @@ void MainWindow::syncToolbarForToolState(bool animate) {
     }
 
     ToolButton::queueRepaintThicknessButtons();
+    ToolButton::queueRepaintStationeryIcons();
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
     }
@@ -6518,6 +6596,8 @@ void MainWindow::updatePageNumbers(size_t page, size_t pagecount, size_t pdfpage
     if (this->lbSidebarPageCount) {
         std::string txt = "共 " + std::to_string(pagecount) + " 页";
         gtk_label_set_text(GTK_LABEL(this->lbSidebarPageCount), txt.c_str());
+        gtk_widget_set_no_show_all(this->lbSidebarPageCount, TRUE);
+        gtk_widget_hide(this->lbSidebarPageCount);
     }
 }
 
@@ -6846,14 +6926,9 @@ void MainWindow::initFavoritePenCluster() {
     this->favPenCluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_set_valign(this->favPenCluster, GTK_ALIGN_CENTER);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->favPenCluster), "fav-pen-cluster");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->favPenCluster), "fav-paper-strip");
 
-    GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
-    gtk_widget_set_margin_top(sep, 7);
-    gtk_widget_set_margin_bottom(sep, 7);
-    gtk_widget_set_margin_start(sep, 1);
-    gtk_widget_set_margin_end(sep, 2);
-    gtk_box_pack_start(GTK_BOX(this->favPenCluster), sep, FALSE, FALSE, 0);
-
+    // No leading separator needed inside the continuous shared sample-paper strip
     struct SlotCtx {
         MainWindow* win;
         size_t idx;
@@ -6890,50 +6965,30 @@ void MainWindow::initFavoritePenCluster() {
             const double sx = ww / 30.0;
             const double sy = hh / 28.0;
 
-            // Adaptive sample-paper backing pill so dark pens stay visible in dark mode and light pens in light mode
-            const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            const bool needLightPaper = !isHl && c->win->darkMode && lum < 0.30;
-            const bool needDarkPaper = !isHl && !c->win->darkMode && lum > 0.72;
-            if (needLightPaper || needDarkPaper) {
-                const double inset = 1.5;
-                const double pw = std::max(8.0, ww - inset * 2.0);
-                const double ph = std::max(8.0, hh - inset * 2.0);
-                const double rad = 6.0;
-                cairo_save(cr);
-                cairo_new_sub_path(cr);
-                cairo_arc(cr, inset + pw - rad, inset + rad, rad, -M_PI * 0.5, 0.0);
-                cairo_arc(cr, inset + pw - rad, inset + ph - rad, rad, 0.0, M_PI * 0.5);
-                cairo_arc(cr, inset + rad, inset + ph - rad, rad, M_PI * 0.5, M_PI);
-                cairo_arc(cr, inset + rad, inset + rad, rad, M_PI, M_PI * 1.5);
-                cairo_close_path(cr);
-                if (needLightPaper) {
-                    cairo_set_source_rgba(cr, 0.933, 0.949, 0.969, 0.96);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 0.06, 0.09, 0.16, 0.14);
-                } else {
-                    cairo_set_source_rgba(cr, 0.157, 0.192, 0.251, 0.94);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
-                }
-                cairo_set_line_width(cr, 0.85);
-                cairo_stroke(cr);
-                cairo_restore(cr);
+            // Left-to-right 220ms draw-in clip animation on active slot switch
+            const auto animFracPtr = static_cast<const double*>(g_object_get_data(G_OBJECT(w), "draw-in-frac"));
+            const double drawFrac = animFracPtr ? std::clamp(*animFracPtr, 0.0, 1.0) : 1.0;
+
+            cairo_save(cr);
+            if (drawFrac < 0.999) {
+                cairo_rectangle(cr, 0.0, 0.0, ww * drawFrac, hh);
+                cairo_clip(cr);
             }
 
-            // Real stroke preview: S-curve freehand spline or crisp diagonal line
+            // Real stroke preview directly on the continuous shared sample-paper strip (true ink color preserved)
             if (isHl) {
-                const double alpha = std::clamp(preset.opacity / 100.0, 0.32, 0.88);
+                const double alpha = std::clamp(preset.opacity / 100.0, 0.36, 0.88);
                 const double lw = (5.0 + std::clamp(preset.size, 0, 4) * 1.45) * std::min(sx, sy);
                 cairo_set_line_width(cr, lw);
                 cairo_set_line_cap(cr, isFlatHl ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
                 cairo_set_source_rgba(cr, r, g, b, alpha);
                 if (isLine) {
-                    cairo_move_to(cr, 5.0 * sx, 20.5 * sy);
-                    cairo_line_to(cr, 25.0 * sx, 7.5 * sy);
+                    cairo_move_to(cr, 5.0 * sx, 19.0 * sy);
+                    cairo_line_to(cr, 25.0 * sx, 6.5 * sy);
                 } else {
-                    cairo_move_to(cr, 4.5 * sx, 19.5 * sy);
-                    cairo_curve_to(cr, 11.0 * sx, 6.5 * sy, 18.5 * sx, 22.0 * sy, 25.5 * sx, 9.0 * sy);
+                    cairo_move_to(cr, 4.5 * sx, 18.0 * sy);
+                    cairo_curve_to(cr, 11.0 * sx, 5.5 * sy, 18.5 * sx, 20.5 * sy, 25.5 * sx, 7.5 * sy);
                 }
                 cairo_stroke(cr);
             } else {
@@ -6955,18 +7010,30 @@ void MainWindow::initFavoritePenCluster() {
                 }
                 cairo_set_source_rgb(cr, r, g, b);
                 if (isLine) {
-                    cairo_move_to(cr, 5.5 * sx, 21.5 * sy);
-                    cairo_line_to(cr, 24.5 * sx, 6.5 * sy);
+                    cairo_move_to(cr, 5.5 * sx, 20.0 * sy);
+                    cairo_line_to(cr, 24.5 * sx, 5.5 * sy);
                     cairo_stroke(cr);
                     cairo_set_dash(cr, nullptr, 0, 0.0);
-                    cairo_arc(cr, 5.5 * sx, 21.5 * sy, 1.8, 0.0, 2.0 * M_PI);
-                    cairo_arc(cr, 24.5 * sx, 6.5 * sy, 1.8, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 5.5 * sx, 20.0 * sy, 1.8, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 24.5 * sx, 5.5 * sy, 1.8, 0.0, 2.0 * M_PI);
                     cairo_fill(cr);
                 } else {
-                    cairo_move_to(cr, 4.5 * sx, 21.0 * sy);
-                    cairo_curve_to(cr, 10.5 * sx, 5.5 * sy, 18.5 * sx, 23.0 * sy, 25.5 * sx, 7.5 * sy);
+                    cairo_move_to(cr, 4.5 * sx, 19.5 * sy);
+                    cairo_curve_to(cr, 10.5 * sx, 4.5 * sy, 18.5 * sx, 21.0 * sy, 25.5 * sx, 6.5 * sy);
                     cairo_stroke(cr);
                 }
+            }
+            cairo_restore(cr);
+
+            // Short brand-blue indicator bar under active favorite pen slot
+            if (static_cast<int>(c->idx) == c->win->activeFavoritePenSlot) {
+                const double barW = 11.0;
+                const double barH = 2.5;
+                const double bx = (ww - barW) * 0.5;
+                const double by = hh - barH - 0.5;
+                drawRoundedBoxPath(cr, bx, by, barW, barH, barH * 0.5);
+                cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                cairo_fill(cr);
             }
             return FALSE;
         };
@@ -7423,6 +7490,31 @@ void MainWindow::applyFavoritePenSlot(size_t idx) {
     th->setLineStyle(StrokeStyle::parseStyle(preset.lineStyle));
     th->setDrawingType(static_cast<DrawingType>(preset.drawingType));
     this->activeFavoritePenSlot = static_cast<int>(idx);
+    if (!isReduceMotionEnabled() && this->favPenAreas[idx]) {
+        auto* fracPtr = new double(0.0);
+        g_object_set_data_full(G_OBJECT(this->favPenAreas[idx]), "draw-in-frac", fracPtr,
+                               [](gpointer p) { delete static_cast<double*>(p); });
+        auto* startUsPtr = new gint64(g_get_monotonic_time());
+        gtk_widget_add_tick_callback(
+                this->favPenAreas[idx],
+                +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+                    const gint64 startUs = *static_cast<gint64*>(p);
+                    const double t =
+                            std::clamp(static_cast<double>(g_get_monotonic_time() - startUs) / 220000.0, 0.0, 1.0);
+                    const double inv = 1.0 - t;
+                    const double frac = 1.0 - inv * inv * inv;
+                    if (auto* f = static_cast<double*>(g_object_get_data(G_OBJECT(w), "draw-in-frac"))) {
+                        *f = frac;
+                    }
+                    gtk_widget_queue_draw(w);
+                    if (t >= 1.0) {
+                        g_object_set_data(G_OBJECT(w), "draw-in-frac", nullptr);
+                        return G_SOURCE_REMOVE;
+                    }
+                    return G_SOURCE_CONTINUE;
+                },
+                startUsPtr, [](gpointer p) { delete static_cast<gint64*>(p); });
+    }
     th->fireToolChanged();
     syncToolbarForToolState(true);
 }
@@ -8272,19 +8364,19 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
     auto setMixedColor = [&](double activeWeight, bool hovered) {
         double r0, g0, b0, r1, g1, b1;
         if (dark) {
-            r0 = (hovered ? 0xC4 : 0x94) / 255.0;
-            g0 = (hovered ? 0xD9 : 0xA3) / 255.0;
-            b0 = (hovered ? 0xFF : 0xB8) / 255.0;
-            r1 = 0x93 / 255.0;
-            g1 = 0xB8 / 255.0;
+            r0 = (hovered ? 0xD8 : 0xA2) / 255.0;
+            g0 = (hovered ? 0xE4 : 0xB1) / 255.0;
+            b0 = (hovered ? 0xFA : 0xC8) / 255.0;
+            r1 = 0x99 / 255.0;
+            g1 = 0xBC / 255.0;
             b1 = 0xFF / 255.0;
         } else {
-            r0 = (hovered ? 0x10 : 0x41) / 255.0;
-            g0 = (hovered ? 0x4C : 0x53) / 255.0;
-            b0 = (hovered ? 0xB9 : 0x6A) / 255.0;
-            r1 = 0x19 / 255.0;
-            g1 = 0x56 / 255.0;
-            b1 = 0xC3 / 255.0;
+            r0 = (hovered ? 0x20 : 0x3F) / 255.0;
+            g0 = (hovered ? 0x32 : 0x51) / 255.0;
+            b0 = (hovered ? 0x4A : 0x6A) / 255.0;
+            r1 = 0x29 / 255.0;
+            g1 = 0x5F / 255.0;
+            b1 = 0xCF / 255.0;
         }
         cairo_set_source_rgb(cr, lerp(r0, r1, activeWeight), lerp(g0, g1, activeWeight), lerp(b0, b1, activeWeight));
     };
@@ -8475,6 +8567,22 @@ void MainWindow::setWorkspaceMode(WorkspaceMode mode, bool fromStylusAutoWake, b
             th->fireToolChanged();
         }
         startTopPillSlideAnim(isTopPillVisible(), immediate);
+        // Minimal line-anchor scroll compensation when emerging top pill (~66dp) would cover top line/selection
+        if (this->winXournal && isTopPillVisible()) {
+            if (GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(this->winXournal))) {
+                const double curVal = gtk_adjustment_get_value(vadj);
+                const double lower = gtk_adjustment_get_lower(vadj);
+                const double upper = gtk_adjustment_get_upper(vadj);
+                const double pageSz = gtk_adjustment_get_page_size(vadj);
+                const double pillClear = static_cast<double>(StudioDpi::dp(66.0, this->window));
+                if (curVal > lower + 1.0 && upper > pageSz + 1.0) {
+                    const double nextVal = std::max(lower, curVal - pillClear);
+                    if (curVal < pillClear * 1.5 && nextVal < curVal) {
+                        gtk_adjustment_set_value(vadj, nextVal);
+                    }
+                }
+            }
+        }
         if (this->floatingHud) {
             if (!immediate) {
                 this->floatingHud->transitionForWorkspaceMode(false);

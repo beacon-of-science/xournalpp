@@ -52,6 +52,8 @@ Sidebar::Sidebar(GladeGui* gui, Control* control): control(control) {
     this->sidebarContents = gui->get("sidebarContents");
 
     if (this->tbSelectTab) {
+        gtk_widget_set_hexpand(GTK_WIDGET(this->tbSelectTab), TRUE);
+        gtk_box_set_homogeneous(this->tbSelectTab, TRUE);
         this->segDrawHandlerId = g_signal_connect(this->tbSelectTab, "draw", G_CALLBACK(onSegDraw), this);
     }
 
@@ -92,12 +94,85 @@ void Sidebar::initTabs(GtkWidget* sidebarContents) {
         gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "sidebar-seg-btn");
 
-        if (i == 0) {
-            gtk_button_set_label(GTK_BUTTON(btn), "目录");
-        } else if (i == 1) {
-            gtk_button_set_label(GTK_BUTTON(btn), "页面");
-        } else if (i == 2) {
-            gtk_button_set_label(GTK_BUTTON(btn), "批注");
+        if (i <= 2) {
+            const char* lblTxt = (i == 0) ? "目录" : ((i == 1) ? "页面" : "批注");
+            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+            gtk_widget_set_halign(hb, GTK_ALIGN_CENTER);
+            gtk_widget_set_valign(hb, GTK_ALIGN_CENTER);
+
+            GtkWidget* ico = gtk_drawing_area_new();
+            gtk_widget_set_size_request(ico, 16, 16);
+            gtk_widget_set_valign(ico, GTK_ALIGN_CENTER);
+            g_object_set_data(G_OBJECT(ico), "tab-idx", GINT_TO_POINTER(static_cast<int>(i)));
+            g_signal_connect(
+                    ico, "draw",
+                    G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                        const int ti = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "tab-idx"));
+                        const double ww = gtk_widget_get_allocated_width(w);
+                        const double hh = gtk_widget_get_allocated_height(w);
+                        const double sc = std::min(ww, hh) / 24.0;
+                        GtkStyleContext* ctx = gtk_widget_get_style_context(w);
+                        GdkRGBA col{};
+                        gtk_style_context_get_color(ctx, gtk_widget_get_state_flags(w), &col);
+                        cairo_save(cr);
+                        cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
+                        cairo_scale(cr, sc, sc);
+                        cairo_set_source_rgba(cr, col.red, col.green, col.blue, col.alpha);
+                        cairo_set_line_width(cr, 1.7);
+                        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                        if (ti == 0) {
+                            // Directory / TOC lines with bullets
+                            cairo_move_to(cr, 9, 6);
+                            cairo_line_to(cr, 20, 6);
+                            cairo_move_to(cr, 9, 12);
+                            cairo_line_to(cr, 20, 12);
+                            cairo_move_to(cr, 9, 18);
+                            cairo_line_to(cr, 20, 18);
+                            cairo_stroke(cr);
+                            cairo_arc(cr, 4.5, 6, 1.3, 0, 2 * M_PI);
+                            cairo_arc(cr, 4.5, 12, 1.3, 0, 2 * M_PI);
+                            cairo_arc(cr, 4.5, 18, 1.3, 0, 2 * M_PI);
+                            cairo_fill(cr);
+                        } else if (ti == 1) {
+                            // Matches Studio-Tools-SVG line/pages.svg
+                            cairo_rectangle(cr, 5, 3, 14, 18);
+                            cairo_move_to(cr, 9, 8);
+                            cairo_line_to(cr, 15, 8);
+                            cairo_move_to(cr, 9, 12);
+                            cairo_line_to(cr, 15, 12);
+                            cairo_move_to(cr, 9, 16);
+                            cairo_line_to(cr, 12, 16);
+                            cairo_stroke(cr);
+                        } else {
+                            // Matches Studio-Tools-SVG line/note.svg
+                            cairo_move_to(cr, 5, 4);
+                            cairo_line_to(cr, 19, 4);
+                            cairo_curve_to(cr, 20.5, 4, 21, 4.8, 21, 6);
+                            cairo_line_to(cr, 21, 15);
+                            cairo_curve_to(cr, 21, 16.5, 20.2, 17, 19, 17);
+                            cairo_line_to(cr, 11, 17);
+                            cairo_line_to(cr, 6, 21);
+                            cairo_line_to(cr, 6, 17);
+                            cairo_line_to(cr, 5, 17);
+                            cairo_curve_to(cr, 3.5, 17, 3, 16.2, 3, 15);
+                            cairo_line_to(cr, 3, 6);
+                            cairo_curve_to(cr, 3, 4.5, 3.8, 4, 5, 4);
+                            cairo_move_to(cr, 7, 9);
+                            cairo_line_to(cr, 17, 9);
+                            cairo_move_to(cr, 7, 13);
+                            cairo_line_to(cr, 13, 13);
+                            cairo_stroke(cr);
+                        }
+                        cairo_restore(cr);
+                        return FALSE;
+                    }),
+                    nullptr);
+            GtkWidget* lbl = gtk_label_new(lblTxt);
+            gtk_box_pack_start(GTK_BOX(hb), ico, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(hb), lbl, FALSE, FALSE, 0);
+            gtk_container_add(GTK_CONTAINER(btn), hb);
+            gtk_widget_show_all(hb);
         } else {
             gtk_button_set_icon_name(GTK_BUTTON(btn), p->getIconName().c_str());
         }
@@ -137,6 +212,43 @@ void Sidebar::refreshAnnotationsTab() {
         if (auto* ap = dynamic_cast<SidebarAnnotationsPage*>(p.get())) {
             ap->rebuildList();
         }
+    }
+}
+
+void Sidebar::showDockedTranslation(GtkWidget* panel) {
+    if (!panel || !this->sidebarContents) {
+        return;
+    }
+    this->dockedTranslationWidget = panel;
+    this->dockedTranslationActive = true;
+    if (gtk_widget_get_parent(panel) == nullptr) {
+        gtk_box_pack_start(GTK_BOX(this->sidebarContents), panel, TRUE, TRUE, 0);
+    }
+    if (this->tbSelectTab) {
+        if (GtkWidget* hdrBar = gtk_widget_get_parent(GTK_WIDGET(this->tbSelectTab))) {
+            gtk_widget_hide(hdrBar);
+        }
+        gtk_widget_hide(GTK_WIDGET(this->tbSelectTab));
+    }
+    if (this->sidebarStack) {
+        gtk_widget_hide(this->sidebarStack);
+    }
+    gtk_widget_show_all(panel);
+}
+
+void Sidebar::hideDockedTranslation() {
+    this->dockedTranslationActive = false;
+    if (this->dockedTranslationWidget) {
+        gtk_widget_hide(this->dockedTranslationWidget);
+    }
+    if (this->tbSelectTab) {
+        if (GtkWidget* hdrBar = gtk_widget_get_parent(GTK_WIDGET(this->tbSelectTab))) {
+            gtk_widget_show(hdrBar);
+        }
+        gtk_widget_show(GTK_WIDGET(this->tbSelectTab));
+    }
+    if (this->sidebarStack) {
+        gtk_widget_show(this->sidebarStack);
     }
 }
 
@@ -210,7 +322,7 @@ void Sidebar::updateVisibleTabs() {
     }
 
     if (this->lbSidebarTitle) {
-        gtk_widget_set_visible(this->lbSidebarTitle, !showSwitcher);
+        gtk_widget_set_visible(this->lbSidebarTitle, false);
     }
     if (this->tbSelectTab) {
         gtk_widget_set_visible(GTK_WIDGET(this->tbSelectTab), showSwitcher);
@@ -322,29 +434,31 @@ gboolean Sidebar::onSegDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     if (self->segHasCurrent && self->segCurrW > 1.0 && self->segCurrH > 1.0) {
         GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
         const bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+        const int totalH = gtk_widget_get_allocated_height(widget);
 
         cairo_save(cr);
-        // Soft drop shadow beneath active segmented thumb in light mode
-        if (!dark) {
-            drawRoundedRect(cr, self->segCurrX, self->segCurrY + 1.0, self->segCurrW, self->segCurrH, SEG_PILL_RADIUS);
-            cairo_set_source_rgba(cr, 0.059, 0.090, 0.165, 0.07);
-            cairo_fill(cr);
-        }
-
-        drawRoundedRect(cr, self->segCurrX, self->segCurrY, self->segCurrW, self->segCurrH, SEG_PILL_RADIUS);
+        // Subtle 1px bottom hairline divider across the tab bar
+        const int totalW = gtk_widget_get_allocated_width(widget);
         if (dark) {
-            cairo_set_source_rgba(cr, 0.176, 0.200, 0.251, 1.0);  // #2D3340 warm graphite thumb
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
+            cairo_set_source_rgb(cr, 0x36 / 255.0, 0x3E / 255.0, 0x4C / 255.0);
         } else {
-            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);  // #FFFFFF clean paper thumb
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, 0.059, 0.090, 0.165, 0.06);
-            cairo_set_line_width(cr, 1.0);
-            cairo_stroke(cr);
+            cairo_set_source_rgb(cr, 0xDC / 255.0, 0xE3 / 255.0, 0xEC / 255.0);
         }
+        cairo_rectangle(cr, 0, std::max(0, totalH - 1), totalW, 1.0);
+        cairo_fill(cr);
+
+        // Scholarly 2px brand-blue bottom underline indicator sliding smoothly under active tab
+        const double lineH = 2.2;
+        const double lineW = std::max(28.0, self->segCurrW - 14.0);
+        const double lineX = self->segCurrX + (self->segCurrW - lineW) * 0.5;
+        const double lineY = std::max(0.0, static_cast<double>(totalH) - lineH);
+        drawRoundedRect(cr, lineX, lineY, lineW, lineH, 1.1);
+        if (dark) {
+            cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 0xFF / 255.0);
+        } else {
+            cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+        }
+        cairo_fill(cr);
         cairo_restore(cr);
     }
 

@@ -793,6 +793,10 @@ const char* lookupEnAcademicPhraseGloss(const std::string& lowerPhrase) {
     static const std::unordered_map<std::string, const char*> kPhrases = {
             {"no significant differences were found", "未发现显著差异"},
             {"no significant difference was found", "未发现显著差异"},
+            {"no effect was found", "未发现效应"},
+            {"no effects were found", "未发现效应"},
+            {"no significant effect was found", "未发现显著效应"},
+            {"no significant effects were found", "未发现显著效应"},
             {"between the two groups", "在两组之间"},
             {"was sampled at", "采样于"},
             {"were sampled at", "采样于"},
@@ -835,6 +839,9 @@ const char* lookupEnFunctionGloss(const std::string& lowerWord) {
             {"proposed", "所提出的"}, {"outperform", "优于"}, {"outperforms", "优于"}, {"outperformed", "优于"},
             {"dose", "剂量"},   {"voltage", "电压"}, {"frequency", "频率"}, {"time", "时间"},
             {"group", "组"},    {"groups", "组"},    {"two", "两"},      {"amplitude", "幅值"},
+            {"effect", "效应"},  {"effects", "效应"}, {"value", "数值"},  {"values", "数值"},
+            {"result", "结果"},  {"results", "结果"}, {"latency", "潜伏期"}, {"mean", "平均"},
+            {"decreased", "降低了"}, {"increased", "增加了"}, {"reduced", "降低了"},
             {"robust", "稳健的"}, {"fault-tolerant", "容错"}, {"superconducting", "超导"},
             {"qubit", "量子比特"}, {"qubits", "量子比特"}, {"coherence", "相干性"},
             {"decoherence", "退相干"}, {"computation", "计算"}, {"topological", "拓扑"},
@@ -857,8 +864,11 @@ const char* lookupZhConnectorEn(const std::string& zhSlice) {
             {"导致", "causes"},  {"影响", "affects"}, {"提高", "improves"}, {"降低", "reduces"},
             {"是", "is"},        {"在", "in"},
             {"脑电信号", "EEG signal"}, {"脑电图", "EEG"}, {"脑电", "EEG"}, {"信号", "signal"},
+            {"平均幅值", "mean amplitude"}, {"平均振幅", "mean amplitude"}, {"平均潜伏期", "mean latency"},
+            {"平均功率", "mean power"}, {"平均频率", "mean frequency"}, {"平均值", "mean value"},
+            {"平均", "mean"}, {"潜伏期", "latency"}, {"振幅", "amplitude"},
             {"采样频率", "sampling frequency"}, {"采样率", "sampling rate"},
-            {"幅值", "amplitude"}, {"功率", "power"}, {"伪迹", "artifact"},
+            {"幅值", "amplitude"}, {"功率", "power"}, {"频率", "frequency"}, {"伪迹", "artifact"},
             {"被试", "subject"}, {"试次", "trial"}, {"数据段", "epoch"},
             {"量子逻辑门", "quantum logic gate"},
             {"逻辑门", "logic gate"}, {"量子比特", "qubit"}, {"超导量子比特", "superconducting qubit"},
@@ -941,28 +951,47 @@ bool isUnitByteChar(const std::string& s, size_t pos, size_t& outLen) {
     return false;
 }
 
-/// Scans a numeric literal (optional leading +/-, decimals, thousands commas, sci notation, %/‰).
+/// Scans a numeric literal (optional leading +/-, decimals including leading-dot .001/-.43/+.5,
+/// thousands commas, sci notation, %/‰). Rejects bare '.', '+', '-'.
 size_t scanNumericLiteral(const std::string& s, size_t pos, bool allowSign) {
     size_t i = pos;
     if (i >= s.size()) return pos;
-    if (allowSign && (s[i] == '+' || s[i] == '-') && i + 1 < s.size() &&
-        std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
-        ++i;
+    if (allowSign && (s[i] == '+' || s[i] == '-')) {
+        if (i + 1 < s.size() && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+            ++i;
+        } else if (i + 2 < s.size() && s[i + 1] == '.' && std::isdigit(static_cast<unsigned char>(s[i + 2]))) {
+            ++i;
+        } else {
+            return pos;
+        }
     }
-    if (i >= s.size() || !std::isdigit(static_cast<unsigned char>(s[i]))) {
+    if (i >= s.size()) return pos;
+    bool hasIntDigits = false;
+    bool hasFracDigits = false;
+    if (std::isdigit(static_cast<unsigned char>(s[i]))) {
+        hasIntDigits = true;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+        // Thousands comma followed by digits
+        while (i + 1 < s.size() && s[i] == ',' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+            ++i;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+        }
+        if (i + 1 < s.size() && s[i] == '.' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+            hasFracDigits = true;
+            ++i;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+        }
+    } else if (s[i] == '.' && i + 1 < s.size() && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+        hasFracDigits = true;
+        ++i;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    } else {
         return pos;
     }
-    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
-    // Thousands comma or decimal dot followed by digits
-    while (i + 1 < s.size() && s[i] == ',' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
-        ++i;
-        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+    if (!hasIntDigits && !hasFracDigits) {
+        return pos;
     }
-    if (i + 1 < s.size() && s[i] == '.' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
-        ++i;
-        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
-    }
-    // Scientific notation e.g. 1e-3, 2.5E+4
+    // Scientific notation e.g. 1e-3, 2.5E+4, .5e-2
     if (i + 1 < s.size() && (s[i] == 'e' || s[i] == 'E')) {
         size_t ePos = i + 1;
         if (s[ePos] == '+' || s[ePos] == '-') ++ePos;
@@ -1687,15 +1716,41 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
                 ++idx;
                 continue;
             }
+            if (ch == "\xef\xbc\x88") {  // （
+                emitPiece("(", false);
+                ++idx;
+                continue;
+            }
+            if (ch == "\xef\xbc\x89") {  // ）
+                draft << ")";
+                needSpace = true;
+                ++idx;
+                continue;
+            }
             if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") {
                 ++idx;
                 continue;
             }
-            // Protect contiguous ASCII numeric/unit spans (e.g. "500 Hz", "0.05 mV", "2.5 mg/kg")
-            if (ch.size() == 1 && (std::isdigit(static_cast<unsigned char>(ch[0])) ||
-                                   ((ch[0] == '+' || ch[0] == '-') && idx + 1 < chars.size() &&
-                                    chars[idx + 1].size() == 1 &&
-                                    std::isdigit(static_cast<unsigned char>(chars[idx + 1][0]))))) {
+            // Protect statistical expressions inside Chinese text (e.g. p < 0.01, r = -.43)
+            if (ch.size() == 1 && (std::isalpha(static_cast<unsigned char>(ch[0])) || ch == "\xCE\xB1")) {
+                std::string rawRest;
+                for (size_t k = idx; k < chars.size() && k < idx + 28; ++k) {
+                    rawRest += chars[k];
+                }
+                const size_t sEnd = scanStatExprSpan(rawRest, 0);
+                if (sEnd > 0) {
+                    emitPiece(rawRest.substr(0, sEnd), true);
+                    size_t consumedBytes = 0;
+                    while (idx < chars.size() && consumedBytes < sEnd) {
+                        consumedBytes += chars[idx].size();
+                        ++idx;
+                    }
+                    continue;
+                }
+            }
+            // Protect contiguous ASCII numeric/unit spans (e.g. "500 Hz", ".05 mV", "+.5 ms", "2.5 mg/kg")
+            if (ch.size() == 1 && (std::isdigit(static_cast<unsigned char>(ch[0])) || ch[0] == '.' ||
+                                   ch[0] == '+' || ch[0] == '-')) {
                 std::string rawRest;
                 for (size_t k = idx; k < chars.size() && k < idx + 28; ++k) {
                     rawRest += chars[k];
@@ -1753,8 +1808,45 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             }
         }
 
+        std::string draftStr = draft.str();
+        // Lightweight clause reorder: "X of Y is Z" -> "the Y of X is Z" for simple "X的Y为/是Z" clauses.
+        auto reorderOfIs = [](const std::string& input) -> std::string {
+            std::string res = input;
+            size_t searchPos = 0;
+            while (searchPos < res.size()) {
+                const size_t ofPos = res.find(" of ", searchPos);
+                if (ofPos == std::string::npos) break;
+                const size_t isPos = res.find(" is ", ofPos + 4);
+                if (isPos == std::string::npos) break;
+                // Find clause start (after sentence boundary / comma / semicolon / start)
+                size_t clauseStart = 0;
+                for (size_t p = ofPos; p > 0; --p) {
+                    const char c = res[p - 1];
+                    if (c == '.' || c == ',' || c == ';' || c == ':' || c == '(') {
+                        clauseStart = p;
+                        while (clauseStart < ofPos && res[clauseStart] == ' ') ++clauseStart;
+                        break;
+                    }
+                }
+                if (clauseStart < ofPos && (isPos - (ofPos + 4)) > 0 && (isPos - (ofPos + 4)) < 48 &&
+                    (ofPos - clauseStart) < 48) {
+                    const std::string xPart = res.substr(clauseStart, ofPos - clauseStart);
+                    const std::string yPart = res.substr(ofPos + 4, isPos - (ofPos + 4));
+                    if (xPart.find(" of ") == std::string::npos && yPart.find(" of ") == std::string::npos &&
+                        yPart.find(',') == std::string::npos && yPart.find('.') == std::string::npos &&
+                        xPart.find("the ") != 0) {
+                        const std::string repl = "the " + yPart + " of " + xPart;
+                        res.replace(clauseStart, isPos - clauseStart, repl);
+                        searchPos = clauseStart + repl.size() + 4;
+                        continue;
+                    }
+                }
+                searchPos = ofPos + 4;
+            }
+            return res;
+        };
+        draftStr = reorderOfIs(draftStr);
         std::ostringstream out;
-        const std::string draftStr = draft.str();
         if (!draftStr.empty()) {
             out << draftStr << "\n";
         }
@@ -1794,8 +1886,9 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             i = statEnd;
             continue;
         }
-        // 2. Protect numbers + SI/scientific/compound units (e.g. 0.05 mV, 2.5 mA, 20 ms, 2.5 mg/kg, 95.5%, 50 μV)
-        const bool allowSign = toks.empty() || (!toks.back().isWord && !toks.back().isProtected);
+        // 2. Protect numbers + SI/scientific/compound units (e.g. .05 mV, +.5 ms, r = -.43, 2.5 mg/kg, 95.5%)
+        const bool prevWasProtectedNum = !toks.empty() && toks.back().isProtected;
+        const bool allowSign = !prevWasProtectedNum || (i > 0 && std::isspace(static_cast<unsigned char>(text[i - 1])));
         std::string normQty;
         if (const size_t qEnd = scanQuantitySpan(text, i, allowSign, &normQty); qEnd > i) {
             toks.push_back({normQty, "", false, true});
@@ -1847,6 +1940,40 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             else draftLine += p;
             ++tIdx;
             continue;
+        }
+        // Generic clause pattern: "no <1..3 words> was/were found" -> "未发现<...>"
+        if (toks[tIdx].low == "no") {
+            bool matchedNoFound = false;
+            for (size_t span = 3; span <= 6 && tIdx + span < toks.size(); ++span) {
+                const std::string& v1 = toks[tIdx + span - 1].low;
+                const std::string& v2 = toks[tIdx + span].low;
+                if ((v1 == "was" || v1 == "were") && v2 == "found") {
+                    std::string nounZh;
+                    bool allOk = true;
+                    for (size_t m = tIdx + 1; m < tIdx + span - 1; ++m) {
+                        if (!toks[m].isWord || toks[m].isProtected) {
+                            allOk = false;
+                            break;
+                        }
+                        if (const char* fn = lookupEnFunctionGloss(toks[m].low)) {
+                            nounZh += fn;
+                        } else if (auto entry = lookupDictionaryEntry(toks[m].low, effDomain)) {
+                            nounZh += compactFirstChineseGloss(entry->meaning);
+                        } else {
+                            nounZh += toks[m].raw;
+                        }
+                    }
+                    if (allOk && !nounZh.empty()) {
+                        draftLine += "未发现" + nounZh;
+                        tIdx += span + 1;
+                        matchedNoFound = true;
+                        break;
+                    }
+                }
+            }
+            if (matchedNoFound) {
+                continue;
+            }
         }
         bool hit = false;
         const size_t maxN = std::min<size_t>(5, toks.size() - tIdx);

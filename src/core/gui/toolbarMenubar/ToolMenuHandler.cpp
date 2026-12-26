@@ -248,7 +248,7 @@ public:
         gtk_box_pack_start(GTK_BOX(capRow), btnRound, TRUE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(root), capRow, FALSE, FALSE, 0);
 
-        // Header row: title + live percentage value
+        // Header row: title + live percentage value + close button
         GtkWidget* header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         GtkWidget* title = gtk_label_new("荧光笔不透明度");
         gtk_style_context_add_class(gtk_widget_get_style_context(title), "hl-opacity-title");
@@ -258,7 +258,14 @@ public:
         gtk_style_context_add_class(gtk_widget_get_style_context(valLabel), "hl-opacity-value");
         gtk_widget_set_halign(valLabel, GTK_ALIGN_END);
 
+        GtkWidget* closeBtn = gtk_button_new_with_label("×");
+        gtk_button_set_relief(GTK_BUTTON(closeBtn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(closeBtn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(closeBtn), "hl-opacity-chip");
+        g_signal_connect_swapped(closeBtn, "clicked", G_CALLBACK(gtk_popover_popdown), popover);
+
         gtk_box_pack_start(GTK_BOX(header), title, TRUE, TRUE, 0);
+        gtk_box_pack_end(GTK_BOX(header), closeBtn, FALSE, FALSE, 0);
         gtk_box_pack_end(GTK_BOX(header), valLabel, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(root), header, FALSE, FALSE, 0);
 
@@ -377,10 +384,11 @@ public:
                     cairo_set_line_width(cr, 1.0);
                     cairo_stroke(cr);
 
-                    // Draw two sample lines: formula + Chinese text
-                    auto drawSampleLine = [&](const char* txt, double cy, double fontPt, double bandW) {
+                    // Draw two sample lines: Georgia Italic formula + Chinese latency copy
+                    auto drawSampleLine = [&](const char* txt, const char* fontStr, double cy, double fontPt,
+                                              double bandW) {
                         PangoLayout* layout = pango_cairo_create_layout(cr);
-                        PangoFontDescription* fd = pango_font_description_from_string("Microsoft YaHei UI");
+                        PangoFontDescription* fd = pango_font_description_from_string(fontStr);
                         pango_font_description_set_absolute_size(fd, fontPt * PANGO_SCALE);
                         pango_layout_set_font_description(layout, fd);
                         pango_font_description_free(fd);
@@ -390,7 +398,7 @@ public:
                         pango_layout_get_pixel_size(layout, &tw, &th);
                         const double tx = (pw - tw) * 0.5;
                         const double ty = cy - th * 0.5;
-                        cairo_set_source_rgb(cr, 0.08, 0.10, 0.13);
+                        cairo_set_source_rgb(cr, 0x20 / 255.0, 0x32 / 255.0, 0x4A / 255.0);
                         cairo_move_to(cr, tx, ty);
                         pango_cairo_show_layout(cr, layout);
                         g_object_unref(layout);
@@ -417,8 +425,8 @@ public:
                         cairo_restore(cr);
                     };
 
-                    drawSampleLine("重点公式  f(x) = x² + 1", ph * 0.33, 13.0, 15.0);
-                    drawSampleLine("脑电信号在 500 Hz 下采样", ph * 0.71, 11.5, 13.5);
+                    drawSampleLine("f(x) = x² + 1", "Georgia Italic, Times New Roman Italic", ph * 0.32, 13.5, 14.5);
+                    drawSampleLine("峰值潜伏期约为 300 ms", "Microsoft YaHei UI", ph * 0.72, 11.8, 13.5);
 
                     return FALSE;
                 }),

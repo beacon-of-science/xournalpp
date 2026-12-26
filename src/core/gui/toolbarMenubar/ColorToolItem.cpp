@@ -75,7 +75,7 @@ gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
     st->activeProgress += (targetActive - st->activeProgress) * factor;
     st->hoverProgress += (targetHover - st->hoverProgress) * factor;
     if (st->rippleProgress < 1.0) {
-        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.24);
+        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.14);
     }
 
     bool morphDone = true;

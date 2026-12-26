@@ -55,6 +55,15 @@ public:
     std::string getPageLabel() const override;
 
 private:
+    struct ColumnSelectionResult {
+        bool active = false;
+        std::string text;
+        std::vector<XojPdfRectangle> rects;
+        xoj::util::CairoRegionSPtr region;
+    };
+
+    ColumnSelectionResult computeColumnAwareLinearSelection(const XojPdfRectangle& selectRect);
+
     PopplerPage* page;
     PopplerDocument* document;
     std::shared_ptr<std::recursive_mutex> mutex;  ///< Document-wide lock: Poppler is not thread-safe across pages

@@ -104,7 +104,7 @@ void Settings::loadDefault() {
     this->fullscreenActive = false;
 
     this->showSidebar = true;
-    this->sidebarWidth = 290;
+    this->sidebarWidth = 266;
     this->sidebarNumberingStyle = SidebarNumberingStyle::DEFAULT;
 
     this->showToolbar = true;
@@ -170,6 +170,7 @@ void Settings::loadDefault() {
     this->readerPenBehavior = ReaderPenBehavior::SmartInk;
     this->hasReaderPenBehaviorAttr = false;
     this->highlighterFlatCap = true;
+    this->readingPaperTheme = 0;
     this->pdfTextMarkupColor = 0xFFFFDC33U;
     this->pdfToolboxHighlightFirst = true;
     resetFavoritePenDefaults();
@@ -227,7 +228,7 @@ void Settings::loadDefault() {
 
     this->recolorParameters = {false, false, Recolor(ColorU8{198, 208, 245}, ColorU8{48, 52, 70})};
 
-    this->backgroundColor = Color(0xFFEDF0F4U);
+    this->backgroundColor = Color(0xFFE9EEF4U);
 
     // clang-format off
 	this->pageTemplateSettings.parse("xoj/template\ncopyLastPageSettings=true\nsize=595.275591x841.889764\nbackgroundType=lined\nbackgroundColor=#ffffff\n");
@@ -565,6 +566,9 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         }
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlighterFlatCap")) == 0) {
         this->highlighterFlatCap = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("readingPaperTheme")) == 0) {
+        const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
+        this->readingPaperTheme = std::clamp(static_cast<int>(v), 0, 3);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("pdfTextMarkupColor")) == 0) {
         this->pdfTextMarkupColor =
                 static_cast<uint32_t>(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10));
@@ -1013,7 +1017,7 @@ auto Settings::load() -> bool {
         }
         this->menubarVisible = false;
         if (this->backgroundColor == Colors::xopp_gainsboro02) {
-            this->backgroundColor = Color(0xFFEDF0F4U);
+            this->backgroundColor = Color(0xFFE9EEF4U);
         }
         if (this->selectionBorderColor == Colors::red) {
             this->selectionBorderColor = Color(0xFF295FCFU);
@@ -1029,7 +1033,7 @@ auto Settings::load() -> bool {
             this->viewModes.at(PresetViewModeIds::VIEW_MODE_DEFAULT).showMenubar = false;
         }
         if (this->backgroundColor == Color(0xFFEEF1F6U) || this->backgroundColor == Colors::xopp_gainsboro02) {
-            this->backgroundColor = Color(0xFFEDF0F4U);
+            this->backgroundColor = Color(0xFFE9EEF4U);
         }
         this->selectionBorderColor = Color(0xFF295FCFU);
         std::error_code ec;
@@ -1092,6 +1096,21 @@ auto Settings::load() -> bool {
         }
         this->translateConfig.domainGlossary = "all_science";
         ms.setBool("studioV6LiveTranslateMigrated", true);
+        save();
+    }
+
+    // One-time v7 artistic polish migration: refined blue-grey canvas & 266px scholarly sidebar
+    bool v7ArtisticMigrated = false;
+    if (!ms.getBool("studioV7ArtisticMigrated", v7ArtisticMigrated) || !v7ArtisticMigrated) {
+        if (this->backgroundColor == Color(0xFFEDF0F4U) || this->backgroundColor == Color(0xFFEEF1F6U) ||
+            this->backgroundColor == Colors::xopp_gainsboro02) {
+            this->backgroundColor = Color(0xFFE9EEF4U);
+        }
+        if (this->sidebarWidth == 290) {
+            this->sidebarWidth = 266;
+        }
+        this->readingPaperTheme = 0;  // Default always preserves original PDF white
+        ms.setBool("studioV7ArtisticMigrated", true);
         save();
     }
 
@@ -1334,6 +1353,7 @@ void Settings::save() {
     SAVE_BOOL_PROP(lockReaderStylusWake);
     saveProperty("readerPenBehavior", std::to_string(static_cast<int>(this->readerPenBehavior)).c_str(), root);
     SAVE_BOOL_PROP(highlighterFlatCap);
+    saveProperty("readingPaperTheme", std::to_string(this->readingPaperTheme).c_str(), root);
     saveProperty("pdfTextMarkupColor", std::to_string(this->pdfTextMarkupColor).c_str(), root);
     SAVE_BOOL_PROP(pdfToolboxHighlightFirst);
     for (size_t i = 0; i < FAVORITE_PEN_COUNT; ++i) {
@@ -2376,6 +2396,16 @@ bool Settings::isHighlighterFlatCap() const { return this->highlighterFlatCap; }
 void Settings::setHighlighterFlatCap(bool flatCap) {
     if (this->highlighterFlatCap == flatCap) return;
     this->highlighterFlatCap = flatCap;
+    save();
+}
+
+int Settings::getReadingPaperTheme() const { return std::clamp(this->readingPaperTheme, 0, 3); }
+void Settings::setReadingPaperTheme(int theme) {
+    const int clamped = std::clamp(theme, 0, 3);
+    if (this->readingPaperTheme == clamped) {
+        return;
+    }
+    this->readingPaperTheme = clamped;
     save();
 }
 

@@ -4,20 +4,26 @@
  */
 
 @define-color studio_accent #295FCF;
-@define-color studio_accent_dark #7AA7FF;
+@define-color studio_accent_dark #99BCFF;
 @define-color studio_accent_soft #E7EFFF;
-@define-color studio_canvas_light #EDF0F4;
-@define-color studio_canvas_dark #1A1D24;
+@define-color studio_canvas_light #E9EEF4;
+@define-color studio_canvas_dark #161B23;
 @define-color studio_surface_light #FFFFFF;
-@define-color studio_surface_dark #242933;
-@define-color studio_sidebar_light #F8F9FB;
-@define-color studio_sidebar_dark #1F232C;
-@define-color studio_divider_light #DFE4EB;
-@define-color studio_divider_dark #303643;
-@define-color studio_text_light #24344A;
-@define-color studio_text_dark #E2E8F0;
-@define-color studio_muted_light #667586;
-@define-color studio_muted_dark #94A3B8;
+@define-color studio_surface_dark #2A3240;
+@define-color studio_sidebar_light #F8FAFC;
+@define-color studio_sidebar_dark #202631;
+@define-color studio_divider_light #DCE3EC;
+@define-color studio_divider_dark #363E4C;
+@define-color studio_text_light #20324A;
+@define-color studio_text_dark #EDF2FB;
+@define-color studio_muted_light #65768B;
+@define-color studio_muted_dark #A2B1C8;
+@define-color studio_icon_light #3F516A;
+@define-color studio_icon_dark #CCD5E3;
+@define-color studio_titlebar_light #DFE6F0;
+@define-color studio_titlebar_dark #252C38;
+@define-color studio_paper_strip_light #F2F4F8;
+@define-color studio_paper_strip_dark #E6EAF1;
 
 /* =========================================================
  * Base Window & Canvas Background
@@ -83,7 +89,7 @@ window.solid-csd decoration,
  * ========================================================= */
 
 .modern-header-bar {
-    background-color: #DCE2EC;
+    background-color: @studio_titlebar_light;
     border-bottom: none;
     padding: 0;
     min-height: 64px;
@@ -91,7 +97,7 @@ window.solid-csd decoration,
 }
 
 window.darkMode .modern-header-bar {
-    background-color: #2B313D;
+    background-color: @studio_titlebar_dark;
     border-bottom: none;
     box-shadow: none;
 }
@@ -783,48 +789,50 @@ window.darkMode .sidebar-header-bar {
 
 /* Sidebar Segmented Pill Switcher ([ 目录 | 页面 ]) — GoodNotes / Notability calm tone */
 .sidebar-segmented-control {
-    background-color: #EAEFF5;
-    border-radius: 9px;
-    padding: 2px;
+    background-color: transparent;
+    border-radius: 0;
+    padding: 0;
 }
 
 window.darkMode .sidebar-segmented-control {
-    background-color: #161920;
+    background-color: transparent;
 }
 
 #sidebar .sidebar-segmented-control button.sidebar-seg-btn {
-    min-width: 68px;
-    min-height: 38px;
-    padding: 4px 14px;
-    border-radius: 7px;
+    min-width: 0;
+    min-height: 42px;
+    padding: 4px 6px;
+    border-radius: 0;
     border: none;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    font-size: 17px;
-    font-weight: 600;
-    color: #64748B;
+    font-size: 15px;
+    font-weight: 500;
+    color: @studio_muted_light;
     transition: color 130ms ease;
 }
 
 #sidebar .sidebar-segmented-control button.sidebar-seg-btn:hover {
-    color: #334155;
+    color: @studio_text_light;
 }
 
 #sidebar .sidebar-segmented-control button.sidebar-seg-btn:checked {
-    color: #1E293B;
+    font-weight: 600;
+    color: @studio_accent;
 }
 
 window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn {
-    color: #8E9BAE;
+    color: @studio_muted_dark;
 }
 
 window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn:hover {
-    color: #CBD5E1;
+    color: @studio_text_dark;
 }
 
 window.darkMode #sidebar .sidebar-segmented-control button.sidebar-seg-btn:checked {
-    color: #F1F5F9;
+    font-weight: 600;
+    color: @studio_accent_dark;
 }
 
 /* Editorial PDF Outline / Table of Contents (GoodNotes / Notability / Drawboard inspired) */
@@ -1096,6 +1104,18 @@ window.darkMode #PreviewLayersToolbar {
     box-shadow: none;
     color: @studio_text_light;
     transition: background-color 140ms ease;
+}
+
+window.darkMode #sidebar .sidebar-footer-bar button:not(:disabled),
+window.darkMode #PreviewPagesToolbar button:not(:disabled),
+window.darkMode #PreviewLayersToolbar button:not(:disabled) {
+    color: @studio_text_dark;
+}
+
+#sidebar .sidebar-footer-bar button:disabled,
+#PreviewPagesToolbar button:disabled,
+#PreviewLayersToolbar button:disabled {
+    opacity: 0.35;
 }
 
 #sidebar .sidebar-footer-bar button:hover,
@@ -3103,24 +3123,38 @@ window.darkMode button.smart-eraser-mode-btn.active {
     padding-right: 4px;
 }
 
+.fav-pen-cluster.fav-paper-strip {
+    background-color: @studio_paper_strip_light;
+    border: 1px solid rgba(32, 50, 74, 0.06);
+    border-radius: 9px;
+    padding: 1px 5px;
+    margin-left: 4px;
+    margin-right: 4px;
+}
+
+window.darkMode .fav-pen-cluster.fav-paper-strip {
+    background-color: @studio_paper_strip_dark;
+    border-color: rgba(0, 0, 0, 0.14);
+}
+
 button.fav-pen-slot {
-    min-width: 32px;
-    min-height: 34px;
-    padding: 1px;
-    border-radius: 10px;
+    min-width: 30px;
+    min-height: 32px;
+    padding: 0;
+    border-radius: 7px;
     background-image: none;
     background-color: transparent;
-    border: 1.5px solid transparent;
+    border: none;
     box-shadow: none;
 }
 
 button.fav-pen-slot:hover {
-    background-color: rgba(36, 52, 74, 0.07);
+    background-color: rgba(32, 50, 74, 0.06);
 }
 
 button.fav-pen-slot.active {
-    background-color: #E7EFFF;
-    border-color: #295FCF;
+    background-color: transparent;
+    border-color: transparent;
 }
 
 .modern-pill-island.pill-size-md button.fav-pen-slot {
@@ -3394,4 +3428,444 @@ button.mini-ink-swatch-btn {
 button.mini-ink-swatch-btn:hover {
     background-color: rgba(36, 52, 74, 0.06);
 }
+
+/* =========================================================
+ * Studio v7 Artistic Polish: Stationery, Scholarly Annotations,
+ * 38px Bottom Status Bar & Sidebar-Docked Translation
+ * ========================================================= */
+
+button.stationery-tool-btn,
+button.linear-cmd-btn {
+    min-width: 36px;
+    min-height: 38px;
+    padding: 2px;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+button.stationery-tool-btn:checked,
+button.linear-cmd-btn:checked {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+.annot-scholarly-root {
+    background-color: @studio_sidebar_light;
+}
+
+window.darkMode .annot-scholarly-root {
+    background-color: @studio_sidebar_dark;
+}
+
+.sidebar-annot-single-filter-row {
+    padding: 2px 0;
+}
+
+button.sidebar-annot-pill {
+    min-height: 28px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 14.5px;
+    font-weight: 500;
+    color: @studio_muted_light;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.sidebar-annot-pill:hover {
+    background-color: rgba(32, 50, 74, 0.06);
+    color: @studio_text_light;
+}
+
+button.sidebar-annot-pill.active {
+    background-color: @studio_accent_soft;
+    color: @studio_accent;
+    font-weight: 600;
+}
+
+window.darkMode button.sidebar-annot-pill {
+    color: @studio_muted_dark;
+}
+
+window.darkMode button.sidebar-annot-pill:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: @studio_text_dark;
+}
+
+window.darkMode button.sidebar-annot-pill.active {
+    background-color: rgba(41, 95, 207, 0.28);
+    color: @studio_accent_dark;
+}
+
+button.sidebar-annot-filter-icon-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px;
+    border-radius: 9px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    color: @studio_icon_light;
+}
+
+button.sidebar-annot-filter-icon-btn:hover {
+    background-color: rgba(32, 50, 74, 0.07);
+}
+
+window.darkMode button.sidebar-annot-filter-icon-btn {
+    color: @studio_icon_dark;
+}
+
+.annot-page-divider {
+    margin-top: 10px;
+    margin-bottom: 4px;
+}
+
+.annot-page-label {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: @studio_muted_light;
+}
+
+window.darkMode .annot-page-label {
+    color: @studio_muted_dark;
+}
+
+separator.annot-page-rule {
+    background-color: @studio_divider_light;
+    min-height: 1px;
+}
+
+window.darkMode separator.annot-page-rule {
+    background-color: @studio_divider_dark;
+}
+
+.annot-card {
+    padding: 9px 10px;
+    margin-bottom: 2px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    border-bottom: 1px solid rgba(220, 227, 236, 0.65);
+    background-color: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+window.darkMode .annot-card {
+    border-bottom-color: rgba(54, 62, 76, 0.65);
+}
+
+.annot-card.hot {
+    background-color: @studio_surface_light;
+    border: 1px solid @studio_divider_light;
+    box-shadow: 0 2px 8px rgba(32, 50, 74, 0.06);
+}
+
+window.darkMode .annot-card.hot {
+    background-color: @studio_surface_dark;
+    border-color: @studio_divider_dark;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+}
+
+button.annot-jump-btn {
+    padding: 0;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+.annot-card-type {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: @studio_text_light;
+}
+
+window.darkMode .annot-card-type {
+    color: @studio_text_dark;
+}
+
+.annot-card-time {
+    font-size: 13px;
+    color: @studio_muted_light;
+}
+
+window.darkMode .annot-card-time {
+    color: @studio_muted_dark;
+}
+
+.annot-quote {
+    font-family: "Georgia", "Times New Roman", serif;
+    font-style: italic;
+    font-size: 15px;
+    color: @studio_muted_light;
+}
+
+window.darkMode .annot-quote {
+    color: @studio_muted_dark;
+}
+
+.annot-note-text {
+    font-size: 15px;
+    color: @studio_text_light;
+}
+
+window.darkMode .annot-note-text {
+    color: @studio_text_dark;
+}
+
+.annot-ink-thumb {
+    background-color: #FFFFFF;
+    border: 1px solid @studio_divider_light;
+    border-radius: 8px;
+    padding: 2px;
+}
+
+window.darkMode .annot-ink-thumb {
+    background-color: #F2F4F8;
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+.annot-footer-bar {
+    min-height: 44px;
+    padding: 0 10px;
+    border-top: 1px solid @studio_divider_light;
+    background-color: @studio_sidebar_light;
+}
+
+window.darkMode .annot-footer-bar {
+    border-top-color: @studio_divider_dark;
+    background-color: @studio_sidebar_dark;
+}
+
+button.annot-footer-btn {
+    min-height: 32px;
+    padding: 2px 8px;
+    border-radius: 8px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 14.5px;
+    color: #4A5D75;
+}
+
+button.annot-footer-btn:hover {
+    background-color: rgba(32, 50, 74, 0.06);
+    color: @studio_text_light;
+}
+
+window.darkMode button.annot-footer-btn {
+    color: #B8C5DA;
+}
+
+window.darkMode button.annot-footer-btn:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: @studio_text_dark;
+}
+
+/* 38px Independent Bottom Status Bar */
+#studioStatusBar.studio-status-bar {
+    min-height: 38px;
+    padding: 0 12px;
+    background-color: @studio_sidebar_light;
+    border-top: 1px solid @studio_divider_light;
+}
+
+window.darkMode #studioStatusBar.studio-status-bar {
+    background-color: @studio_sidebar_dark;
+    border-top-color: @studio_divider_dark;
+}
+
+button.status-bar-btn,
+button.status-bar-icon-btn {
+    min-height: 28px;
+    padding: 2px 8px;
+    border-radius: 7px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+button.status-bar-icon-btn {
+    min-width: 28px;
+    padding: 2px 5px;
+}
+
+button.status-bar-btn:hover,
+button.status-bar-icon-btn:hover {
+    background-color: rgba(32, 50, 74, 0.07);
+}
+
+window.darkMode button.status-bar-btn:hover,
+window.darkMode button.status-bar-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+}
+
+.status-bar-muted {
+    font-size: 14px;
+    color: @studio_muted_light;
+}
+
+window.darkMode .status-bar-muted {
+    color: @studio_muted_dark;
+}
+
+#studioStatusBar .hud-page-label,
+#studioStatusBar button.hud-zoom-btn,
+#studioStatusBar button.hud-zoom-btn label,
+#studioStatusBar button.hud-fit-btn,
+#studioStatusBar button.hud-fit-btn label,
+#studioStatusBar button.flat.hud-fit-btn,
+#studioStatusBar button.flat.hud-fit-btn label {
+    font-size: 14px;
+    font-weight: 500;
+    min-height: 26px;
+    padding: 1px 7px;
+    color: @studio_muted_light;
+    box-shadow: none;
+    background-image: none;
+}
+
+#studioStatusBar button.hud-page-jump-btn,
+#studioStatusBar button.hud-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 2px 4px;
+    border-radius: 6px;
+    box-shadow: none;
+    background-image: none;
+}
+
+#studioStatusBar button.hud-fit-btn:checked,
+#studioStatusBar button.flat.hud-fit-btn:checked {
+    color: @studio_accent;
+    background-color: @studio_accent_soft;
+}
+
+window.darkMode #studioStatusBar .hud-page-label,
+window.darkMode #studioStatusBar button.hud-zoom-btn,
+window.darkMode #studioStatusBar button.hud-zoom-btn label,
+window.darkMode #studioStatusBar button.hud-fit-btn,
+window.darkMode #studioStatusBar button.hud-fit-btn label,
+window.darkMode #studioStatusBar button.flat.hud-fit-btn,
+window.darkMode #studioStatusBar button.flat.hud-fit-btn label {
+    color: @studio_muted_dark;
+}
+
+window.darkMode #studioStatusBar button.hud-fit-btn:checked,
+window.darkMode #studioStatusBar button.flat.hud-fit-btn:checked {
+    color: @studio_accent_dark;
+    background-color: rgba(41, 95, 207, 0.28);
+}
+
+/* Left Sidebar-Docked Live Translation Panel */
+.docked-translate-panel {
+    padding: 12px;
+    background-color: @studio_sidebar_light;
+}
+
+window.darkMode .docked-translate-panel {
+    background-color: @studio_sidebar_dark;
+}
+
+.docked-translate-title {
+    font-size: 16.5px;
+    font-weight: 700;
+    color: @studio_text_light;
+}
+
+window.darkMode .docked-translate-title {
+    color: @studio_text_dark;
+}
+
+.docked-pin-badge {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: @studio_accent;
+    background-color: @studio_accent_soft;
+    border-radius: 999px;
+    padding: 1px 8px;
+}
+
+window.darkMode .docked-pin-badge {
+    color: @studio_accent_dark;
+    background-color: rgba(41, 95, 207, 0.28);
+}
+
+.docked-section-label {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: @studio_muted_light;
+}
+
+window.darkMode .docked-section-label {
+    color: @studio_muted_dark;
+}
+
+.docked-source-card {
+    background-color: @studio_surface_light;
+    border: 1px solid @studio_divider_light;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+window.darkMode .docked-source-card {
+    background-color: @studio_surface_dark;
+    border-color: @studio_divider_dark;
+}
+
+.docked-source-quote {
+    font-family: "Georgia", "Times New Roman", serif;
+    font-style: italic;
+    font-size: 15px;
+    color: @studio_text_light;
+}
+
+window.darkMode .docked-source-quote {
+    color: @studio_text_dark;
+}
+
+#sidebar .docked-translate-panel button.translate-primary-btn {
+    background-color: @studio_accent;
+    background-image: none;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 9px;
+    padding: 4px 14px;
+    min-height: 32px;
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+#sidebar .docked-translate-panel button.translate-primary-btn:hover {
+    background-color: #1E4FAE;
+}
+
+#sidebar .docked-translate-panel button.translate-footer-btn,
+#sidebar .docked-translate-panel button.translate-sel-btn {
+    background-color: rgba(32, 50, 74, 0.05);
+    background-image: none;
+    color: @studio_text_light;
+    border: none;
+    border-radius: 7px;
+    padding: 3px 9px;
+    min-height: 28px;
+    font-size: 13.5px;
+    box-shadow: none;
+}
+
+window.darkMode #sidebar .docked-translate-panel button.translate-footer-btn,
+window.darkMode #sidebar .docked-translate-panel button.translate-sel-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: @studio_text_dark;
+}
+
 
