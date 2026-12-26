@@ -26,7 +26,7 @@
 
 > **English Summary & Upstream Attribution**
 >
-> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking, bilingual academic paper reading, and seamless Windows PDF annotation workflows. Highlights in `v1.3.8-studio.3` include: a **zero-bloat cloud-API multimodal AI Academic Assistant** (full-document summary with clickable `[↗ P.x]` jump chips, page explanation with rendered fallback for scanned/handwritten pages, contextual selection Q&amp;A, and composite PDF + handwriting region capture via `Alt+drag` or single-shot capture across 6 OpenAI-compatible presets with Windows DPAPI key encryption), a dual **Handwriting / Reader** segmented workspace with SmartInk stylus quick-bar, **in-place bidirectional PDF `/Subtype /Ink` &amp; text-markup persistence** plus a unified Annotations Center, a zero-key **70,000+ entry offline science dictionary** with local SQLite cache and EN↔ZH contextual translation (Baidu / Youdao / OpenAI-compatible streaming LLM / Ollama), dual independent pen/highlighter palettes with **Multiply** compositing and selectable **Flat / Round highlighter tips**, a rewritten **single-stroke shape recognizer**, 4 eye-care reading paper themes, **high-refresh adaptive scroll pacing** with non-blocking PDF cache eviction, a 3-state floating HUD, dynamic `100%–250%+` DPI scaling, full non-ASCII/CJK install path support, and native Windows 10/11 Aero Snap &amp; Win11 Snap Layout flyout.
+> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking, bilingual academic paper reading, and seamless Windows PDF annotation workflows. Highlights in `v1.3.8-studio.4` include: **four first-class OCR entry points** (header `OCR` button / `Ctrl+Shift+O`, toolbar `+ Insert & Tools` menu, lasso selection `OCR` with `14pt` tight crop, and automatic `OCR Region` hint when searching scanned PDFs without a text layer) with **one-click Insert to Canvas** editable text boxes and zero-key PDF text-layer fallback; a **decluttered ergonomic toolbar & header** (5 core header icons, consolidated `+ Insert & Tools` popover, compact `Transform & Arrange` 2×2 selection popover, and unified theme controls with **auto mist-grey paper** under dark mode); **layer blend modes (`Normal / Multiply / Screen`), lock protection, opacity sliders (5%–100%) and smooth accordion reveal animations** with full `.xopp` and in-place PDF round-trip persistence; **4 pen pressure curves** with zoom-normalized exit tapering, **4 full-feel favorite pen slots (`1–4`)**, an **`11×11` pixel-grid canvas eyedropper (`I`)**, and `Space` pan across stylus/mouse; alongside the cloud-API **multimodal AI Academic Assistant**, dual **Handwriting / Reader** workspace with SmartInk bar, **70,000+ entry offline science dictionary**, dual pen/highlighter palettes with **Multiply** compositing, **single-stroke shape recognizer**, 4 eye-care paper themes, high-refresh scroll pacing, and native Windows 10/11 Snap Layout flyout.
 >
 > Huge thanks to the Xournal++ Core Team and original Xournal contributors. **Please do NOT report bugs or request features for this fork in the upstream `xournalpp/xournalpp` repository** — open issues [here](https://github.com/beacon-of-science/xournalpp/issues) instead.
 
@@ -117,11 +117,51 @@
 - **Windows 10/11 原生窗口与兼容性**：无边框窗口完整支持拖顶最大化、Aero Snap、**Win11 悬停最大化按钮 4 组 11 格分屏布局浮窗**（磨砂预览）与缩放动画；全屏/贴边自动去圆角；自动区分鼠标浏览平移与数位笔落笔即写，`E` 键（中文输入法安全）一键往返 `1:1` 圆形橡皮擦。
 - **中文路径与数学字体修复**：完整支持将便携版解压至任意中文/日文等非 ASCII 路径正常运行；内置 Poppler 未嵌入 `Symbol` 字体替代修复（解决数学讲义减号 `U+2212` 显示异常），完整随附 `libsqlite3-0.dll` 等全部传递运行时依赖。
 
+### 8. 四大显式 OCR 入口与「一键插入画布」闭环（v1.3.8-studio.4 新增）
+- **随手即达的四大入口**：
+  1. **顶栏常驻 `[⛶ OCR]` 按钮**（全局快捷键 `Ctrl+Shift+O`）：在任意工具或锁定图层下即可进入框选识别模式（`Esc` 取消）。
+  2. **主工具岛 `[⊕ 插入与工具]` 菜单**：与插入图片、LaTeX 公式、尺规、抓手统一收纳，按需唤出。
+  3. **套索选区悬浮条 `[⛶ OCR]`**：对已圈选的手写公式或图文混合区域采用 `14pt` 紧致裁切，显著提升识别准确率。
+  4. **扫描件搜索栏智能引导**：在无文本层的扫描版 PDF 中打开搜索栏时，自动浮现 **`[⛶ 框选 OCR]`** 胶囊提示。
+- **智能回退与原生编辑闭环**：若目标区域包含内嵌 PDF 文字层且未配置视觉大模型（或仅配置了纯文本模型），自动零配置直提原文；识别结果支持点击 **「插入画布」** 直接在当前页生成可编辑原生文本框（自适应深/浅纸面字色），完整纳入 `Ctrl+Z / Ctrl+Y` 撤销重做栈。
+
+### 9. 主界面科学减负与人体工学重排（v1.3.8-studio.4 新增）
+- **顶栏右侧精简为 5 枚核心高频图标**：`[⛶ OCR]` `[✦ AI/速查]` `[🔍 搜索]` `[⚙ 设置]` `[⤢ 专注]`。左键点击 `✦` 可自由开合双态助手面板，右键快速切换至学术词典与翻译速查。
+- **主工具岛低频收纳**：顶部第二行工具栏将图片、LaTeX 公式、框选 OCR、三角板、圆规与抓手整合进 **`[⊕ 插入与工具]`** 弹出菜单；浮动工具栏模式（`toolbarFloat1`）完整保留全部工具入口；核心画笔/工具继续支持右下角热区与长按唤出属性卡。
+- **套索悬浮条清爽重组**：将水平翻转、垂直翻转、置于顶层、置于底层收纳进 **`[变换与排列 ▾]`** 2×2 网格弹窗；右侧 AI 芯片收敛为 `[⛶ OCR]` `[∑ 公式]` `[✦ 批改]`。
+- **主题切换与深色护眼联动**：浅色 / 深色主题切换整合进顶栏 `⚙` 快捷设置（支持快捷键 `Ctrl+Shift+D`），内置 **「深色界面自动搭配柔和雾灰纸色」** 开关并持久化记忆原纸色，重启后切回浅色仍可无损恢复。
+
+### 10. 图层混合模式、手风琴动效与专业书写笔感升级（v1.3.8-studio.4 新增）
+- **图层混合、锁定与不透明度**：标注图层支持 **`正常 / 叠底 / 滤色`** 三段式胶囊切换、锁定防误触与 `5%～100%` 不透明度滑动调节（帧级重绘节流），展开/收起采用 `160ms` `GtkRevealer` 丝滑手风琴过渡，全部属性在 `.xopp` 与 PDF 原位保存中完整往返持久化。
+- **4 档压感响应曲线与自适应出锋**：提供轻柔出墨 / 标准线性 / 硬朗控笔 / 恒定细线 4 档压感曲线；收笔出锋按线宽与缩放归一化多段弧长采样（恒定细线自动关闭甩锋），并保护起笔图层在删层/锁定/隐藏时绝不误写至其他图层。
+- **4 组完整笔感收藏槽位（`1–4`）**：左键或数字键 `1–4`（仅在手写模式画布焦点下生效）一键恢复颜色、粗细、线型、压感曲线与防抖预设；右键或工具属性弹窗保存实时同步。
+- **全画布像素级取色器与快捷平移**：按 **`I`** 键开启 `11×11` 像素网格放大镜取色器（支持 `Esc` 取消、离开页面自动清空画面与 `#RRGGBB` 提示）；手写模式下按住 **`Space`** 随时进入临时抓手平移，阅读模式下保留 `Space / Shift+Space` 翻页与标准按钮激活。
+
+---
+
+## 常用快捷键速查
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl+Shift+O` | 启动 / 取消框选 OCR 提取文字 |
+| `Ctrl+J` | 打开 / 收起 AI 学术助手与双语速查面板 |
+| `Ctrl+Shift+D` | 切换浅色 / 深色主题（联动自动雾灰护眼纸色） |
+| `Ctrl+R` | 切换手写创作 / 沉浸阅读模式 |
+| `Ctrl+F` | 打开悬浮搜索栏（扫描 PDF 自动提示框选 OCR） |
+| `Ctrl+Shift+F` | 进入 / 退出专注全屏模式 |
+| `I` | 开启 / 关闭画布 `11×11` 像素放大镜取色器 |
+| `1` – `4` | 手写模式下快速切换收藏笔槽（含压感与防抖预设） |
+| `[` / `]` | 减小 / 增大当前画笔、荧光笔或橡皮擦粗细 |
+| `Space`（按住） | 手写模式下临时抓手平移（阅读模式下为翻页） |
+| `E` | 一键往返橡皮擦（中文输入法安全） |
+| `Q` / `T` | 阅读模式划词时快速发起 AI 提问 / 翻译 |
+| `Esc` | 优先退出输入法组词、吸管、框选模式、搜索栏或弹窗 |
+
 ---
 
 ## 下载与使用（Windows 10/11 x64）
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.3-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.4-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装、已随附全部 GTK3 / Poppler / QPDF / SQLite / Fontconfig 运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选始终使用。

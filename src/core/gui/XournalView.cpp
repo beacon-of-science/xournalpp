@@ -258,6 +258,9 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
     }
 
     if (keyval == GDK_KEY_space) {
+        if (auto* mw = control->getWindow(); mw && mw->isSpacePanHeld()) {
+            return true;
+        }
         GtkAllocation alloc = {0};
         gtk_widget_get_allocation(gtk_widget_get_parent(this->widget.get()), &alloc);
         int windowHeight = alloc.height - scrollKeySize;
@@ -822,6 +825,12 @@ void XournalView::deleteSelection(EditSelection* sel) {
     }
 
     if (sel) {
+        if (Layer* srcLayer = sel->getSourceLayer(); srcLayer && srcLayer->isLocked()) {
+            if (MainWindow* mw = control->getWindow()) {
+                mw->showQuickToolToast("来源图层已锁定，无法删除选区内容", Color{0xFFF59E0BU}, false);
+            }
+            return;
+        }
         auto undo = std::make_unique<DeleteUndoAction>(sel->getSourcePage(), false);
         sel->fillUndoItem(undo.get());
         control->getUndoRedoHandler()->addUndoAction(std::move(undo));

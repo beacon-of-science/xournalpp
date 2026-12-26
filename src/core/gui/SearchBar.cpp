@@ -171,6 +171,7 @@ SearchBar::SearchBar(Control* control): control(control) {
     GtkWidget* searchBar = win->get("searchBar");
     if (searchBar) {
         this->caseBtn = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(searchBar), "search-case-btn"));
+        this->ocrHintBtn = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(searchBar), "search-ocr-hint-btn"));
         this->resultsRevealer =
                 static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(searchBar), "search-results-revealer"));
         this->resultsList = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(searchBar), "search-results-list"));
@@ -202,6 +203,17 @@ SearchBar::SearchBar(Control* control): control(control) {
             }
         };
         g_signal_connect(this->caseBtn, "toggled", G_CALLBACK(handleCaseToggle), this);
+    }
+
+    if (this->ocrHintBtn) {
+        auto onOcrHintClicked = +[](GtkButton*, gpointer d) {
+            auto* self = static_cast<SearchBar*>(d);
+            self->showSearchBar(false);
+            if (self->control && self->control->getWindow()) {
+                self->control->getWindow()->startOcrRegionCaptureMode();
+            }
+        };
+        g_signal_connect(this->ocrHintBtn, "clicked", G_CALLBACK(onOcrHintClicked), this);
     }
 
     GtkWidget* searchTextField = win->get("searchTextField");
@@ -413,6 +425,7 @@ void SearchBar::updateMatchSummaryLabel() {
         if (stateCtx) gtk_style_context_remove_class(stateCtx, "search-no-match");
         if (entryCtx) gtk_style_context_remove_class(entryCtx, "search-no-match");
         if (lbSearchState) gtk_label_set_text(GTK_LABEL(lbSearchState), "");
+        if (this->ocrHintBtn) gtk_widget_hide(this->ocrHintBtn);
         return;
     }
 
@@ -425,21 +438,25 @@ void SearchBar::updateMatchSummaryLabel() {
             msg += " · " + std::to_string(this->allHits.size()) + " 处";
         }
         if (lbSearchState) gtk_label_set_text(GTK_LABEL(lbSearchState), msg.c_str());
+        if (this->ocrHintBtn) gtk_widget_hide(this->ocrHintBtn);
         return;
     }
 
     if (this->allHits.empty()) {
         if (stateCtx) gtk_style_context_add_class(stateCtx, "search-no-match");
         if (entryCtx) gtk_style_context_add_class(entryCtx, "search-no-match");
-        const char* emptyMsg = (this->scanTotalPages > 0 && !this->docHasAnyPdfText)
-                                       ? "无可检索文字层（可能为扫描件）"
+        const bool isScannedNoText = (this->scanTotalPages > 0 && !this->docHasAnyPdfText);
+        const char* emptyMsg = isScannedNoText
+                                       ? "无可检索文字层（扫描件）"
                                        : "未找到匹配";
         if (lbSearchState) gtk_label_set_text(GTK_LABEL(lbSearchState), emptyMsg);
+        if (this->ocrHintBtn) gtk_widget_set_visible(this->ocrHintBtn, isScannedNoText);
         return;
     }
 
     if (stateCtx) gtk_style_context_remove_class(stateCtx, "search-no-match");
     if (entryCtx) gtk_style_context_remove_class(entryCtx, "search-no-match");
+    if (this->ocrHintBtn) gtk_widget_hide(this->ocrHintBtn);
 
     std::string msg;
     if (this->activeGlobalIdx >= 0 && static_cast<size_t>(this->activeGlobalIdx) < this->allHits.size()) {

@@ -50,6 +50,8 @@ public:
      */
     void setVisibleCheckbox(bool enabled);
 
+    void setSelected(bool selected) override;
+
 protected:
     void mouseButtonPressCallback() override;
     void checkboxToggled();
@@ -70,7 +72,29 @@ private:
 
     /// Visibility checkbox
     GtkWidget* cbVisible = nullptr;
+    GtkWidget* opacityPctLabel = nullptr;
+    GtkWidget* controlsRevealer = nullptr;
+    GtkWidget* controlsContainer = nullptr;
+    GtkWidget* blendBtns[3]{};
+    Layer* layerRawPtr = nullptr;
     gulong callbackId = 0;
+
+    /// Accordion reveal animation & throttled opacity redraw state
+    guint revealTickId = 0;
+    gint64 revealStartUs = 0;
+    bool revealTarget = false;
+    guint opacityRedrawIdleId = 0;
+
+    /// Opacity drag/wheel undo aggregation state
+    bool opacityDragging = false;
+    bool hasPendingOpacityUndo = false;
+    double pendingOldOpacity = 1.0;
+    double pendingNewOpacity = 1.0;
+    guint opacityCommitTimerId = 0;
+    void commitPendingOpacityUndo();
+    void stopRevealTick();
+    void scheduleOpacityRedraw();
+    void syncBlendButtons(Layer::BlendMode mode);
 
     /// render as stacked
     bool stacked = false;

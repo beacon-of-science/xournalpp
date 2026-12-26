@@ -27,7 +27,7 @@ auto EllipseHandler::createShape(bool isAltDown, bool isShiftDown, bool isContro
 
 
     this->modShift = isShiftDown;
-    this->modControl = isControlDown || isAltDown;
+    this->modControl = isControlDown;
 
     Settings* settings = control->getSettings();
     if (settings->getDrawDirModsEnabled()) {

@@ -1,7 +1,11 @@
 #pragma once
 
+#include <atomic>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -33,6 +37,14 @@ struct DocSectionChunk {
     size_t analyzedPages = 0;
     std::vector<size_t> analyzedPages1Based;
     std::string text;
+};
+
+struct DeepSummaryChunksResult {
+    std::vector<DocSectionChunk> chunks;
+    size_t totalPages = 0;
+    size_t analyzedPages = 0;
+    std::string outlineText;
+    std::vector<size_t> analyzedPageList;
 };
 
 struct SymbolOccurrence {
@@ -91,6 +103,23 @@ public:
     /// Extracts text for a single page (0-based pageIdx); renders PNG base64 fallback for scanned/handwritten pages.
     std::string extractPageDigest(Document* doc, size_t pageIdx, std::string* outRenderedPngBase64 = nullptr);
 
+    /// Async helpers: multi-page PDF text extraction and large-surface PNG/Base64 encoding run on managed worker threads.
+    /// Callbacks run on the worker thread; callers updating GTK widgets must marshal via g_idle_add + weak alive guard.
+    void buildFastSummaryDigestAsync(Document* doc, std::function<void(DocSummaryDigest)> onDone);
+    void buildDeepSummaryChunksAsync(Document* doc, std::function<void(DeepSummaryChunksResult)> onDone);
+    void extractPageTextAsync(Document* doc, size_t pageIdx, std::function<void(std::string pageText)> onDone);
+    void traceSymbolGenealogyAsync(Document* doc, const std::string& rawSelection, size_t currentPageIdx,
+                                   std::function<void(SymbolGenealogyBundle)> onDone);
+
+    /// Runs Poppler rasterization + PNG/Base64 encoding fully on a managed worker thread (holding doc shared_lock).
+    void encodeVisionGridPngAsync(Document* doc, size_t maxPages,
+                                  std::function<void(std::string pngB64, std::vector<size_t> sampledPages1Based)> onDone);
+    /// Renders Cairo surface on the calling thread, then encodes PNG+Base64 on a worker thread.
+    void encodePageFallbackPngAsync(Document* doc, size_t pageIdx, std::function<void(std::string pngB64)> onDone);
+
+    /// Waits for all in-flight extraction/encoding tasks to finish (called before document teardown/shutdown).
+    void waitForPendingTasks();
+
     /// Records a user-pinned terminology translation for the current document session (max 24 entries).
     void pinTerm(const std::string& docKey, const std::string& term, const std::string& translation);
 
@@ -104,10 +133,21 @@ public:
 
 private:
     DocumentContextExtractor() = default;
+    ~DocumentContextExtractor();
+
+    void reapFinishedWorkers();
+    void spawnWorker(std::function<void()> fn);
 
     std::mutex mu;
     std::unordered_map<std::string, std::string> overviewCache;
     std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> glossaryCache;
+
+    struct WorkerSlot {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> finished;
+    };
+    std::mutex workersMu;
+    std::vector<WorkerSlot> workers;
 };
 
 }  // namespace AcademicTranslate

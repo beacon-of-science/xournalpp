@@ -46,6 +46,7 @@ class ObjectOutputStream;
 class XojFont;
 class Document;
 class EditSelection;
+class Image;
 
 namespace SelectionFactory {
 auto createFromFloatingElement(Control* ctrl, const PageRef& page, Layer* layer, XojPageView* view, ElementPtr e)
@@ -138,9 +139,19 @@ public:
     double getRotation() const;
 
     /**
-     * Mirror the selection horizontally or vertically around its center (records ScaleUndoAction).
+     * Mirror the selection horizontally or vertically around its center (single atomic UndoAction).
      */
     void flip(bool horizontal);
+
+    /**
+     * Synchronize selection rotation & repaint buffer when an atomic flip is undone/redone while active.
+     */
+    void onExternalFlipUndo(double targetRotation);
+
+    /**
+     * Scale width and pressure values of all selected strokes proportionally while keeping relative hierarchy.
+     */
+    UndoActionPtr scaleStrokeWidthsRelative(double factor);
 
     /**
      * Whether the selection currently contains at least one Image element.
@@ -153,9 +164,24 @@ public:
     double getImageOpacity() const;
 
     /**
+     * Snapshot (Image*, opacity) pairs inside the selection for undo aggregation.
+     */
+    std::vector<std::pair<Image*, double>> getImageOpacities() const;
+
+    /**
      * Set opacity of all Image elements inside the selection (0.05..1.0).
      */
     void setImageOpacity(double opacity);
+
+    /**
+     * Record a single atomic ImageOpacityUndoAction if opacities changed.
+     */
+    void commitImageOpacityUndo(const std::vector<std::pair<Image*, double>>& oldOpacities, double newOpacity);
+
+    /**
+     * Drop cached selection surface and request repaint after an external opacity undo/redo.
+     */
+    void repaintAfterOpacityChange();
 
     /**
      * Get the source page (where the selection was done)

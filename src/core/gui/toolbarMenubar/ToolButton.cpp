@@ -19,6 +19,60 @@
 namespace {
 constexpr gint64 THICKNESS_MORPH_US = 150000;
 constexpr gint64 STATIONERY_LIFT_US = 160000;
+constexpr guint TOOL_LONG_PRESS_MS = 320;
+constexpr double CORNER_HOTZONE_PX = 20.0;
+
+struct LongPressPopoverState {
+    GtkWidget* btn = nullptr;
+    guint timerId = 0;
+    bool triggered = false;
+    bool shapePressPending = false;
+};
+
+void cancelLongPressTimer(LongPressPopoverState* st) {
+    if (st && st->timerId != 0) {
+        g_source_remove(st->timerId);
+        st->timerId = 0;
+    }
+}
+
+bool toggleIntegratedPopover(GtkWidget* w) {
+    auto* pop = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(w), "integrated-tool-popover"));
+    if (pop && GTK_IS_POPOVER(pop)) {
+        if (gtk_widget_get_visible(pop)) {
+            gtk_popover_popdown(GTK_POPOVER(pop));
+        } else {
+            gtk_popover_popup(GTK_POPOVER(pop));
+        }
+        return true;
+    }
+    return false;
+}
+
+void scheduleLongPressPopover(GtkWidget* w) {
+    auto* st = static_cast<LongPressPopoverState*>(g_object_get_data(G_OBJECT(w), "tool-long-press-state"));
+    if (!st) {
+        return;
+    }
+    cancelLongPressTimer(st);
+    st->triggered = false;
+    st->timerId = g_timeout_add(
+            TOOL_LONG_PRESS_MS,
+            [](gpointer data) -> gboolean {
+                auto* s = static_cast<LongPressPopoverState*>(data);
+                s->timerId = 0;
+                if (!s->btn || !GTK_IS_WIDGET(s->btn) || gtk_widget_in_destruction(s->btn) ||
+                    !gtk_widget_get_mapped(s->btn)) {
+                    return G_SOURCE_REMOVE;
+                }
+                if (toggleIntegratedPopover(s->btn)) {
+                    s->triggered = true;
+                    s->shapePressPending = false;
+                }
+                return G_SOURCE_REMOVE;
+            },
+            st);
+}
 
 std::function<std::vector<double>()> g_activeDashProvider;
 std::function<ToolButton::ThicknessPreviewState()> g_thicknessPreviewProvider;
@@ -546,9 +600,8 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
 GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind, bool hasPopover, bool isShapePicker) {
     GtkWidget* area = gtk_drawing_area_new();
-    const bool isShape = isShapePicker || (kind == CustomToolIconKind::Shape);
-    const int reqSz = isStationeryKind(kind) ? 38 : (isShape ? 36 : 33);
-    gtk_widget_set_size_request(area, reqSz, reqSz);
+    // Safe floor preventing 0x0 collapse in legacy/customize grids while staying below .pill-size-sm responsive targets
+    gtk_widget_set_size_request(area, 20, 20);
 
     auto* d = new StationeryIconData{};
     d->area = area;
@@ -726,7 +779,7 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     // Eraser mode: draw crisp hollow circular size ring matching actual eraser diameter ladder
     if (d->isEraser) {
         cairo_save(cr);
-        const double rad = d->eraserDiameter * 0.5;
+        const double rad = std::min(d->eraserDiameter * 0.5, std::min(width, height) * 0.44);
         cairo_arc(cr, cx, cy, rad, 0.0, 2.0 * M_PI);
         if (dark) {
             cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xCC / 255.0, active ? 0xBC / 255.0 : 0xD5 / 255.0,
@@ -811,8 +864,9 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
         const double edgeFactor = (!dark && lum > 0.72) ? 0.72 : 0.86;
 
         cairo_save(cr);
+        const double bandSpan = std::min(20.0, std::max(12.0, width - 6.0));
         if (!d->flatHlCap) {
-            const double totalW = 20.0;
+            const double totalW = bandSpan;
             const double rad = d->hlHeight * 0.5;
             const double halfSpan = std::max(1.0, totalW * 0.5 - rad);
             auto traceCapsule = [&](double hs, double rr, double yMid) {
@@ -836,7 +890,7 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                 cairo_fill(cr);
             }
         } else {
-            const double bandW = 20.0;
+            const double bandW = bandSpan;
             const double rx = cx - bandW * 0.5;
             const double ry = cy - d->hlHeight * 0.5;
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
@@ -862,7 +916,8 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
 GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string& id) {
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, 34, 30);
+    // Safe floor preventing 0x0 collapse in legacy/customize grids while staying below .pill-size-sm responsive targets
+    gtk_widget_set_size_request(area, 20, 20);
 
     auto* data = new ThicknessGlyphData{};
     data->area = area;
@@ -972,6 +1027,61 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
             gtk_popover_set_position(GTK_POPOVER(integratedPopover), GTK_POS_BOTTOM);
             g_object_ref_sink(integratedPopover);
             g_object_set_data(G_OBJECT(btn), "integrated-tool-popover", integratedPopover);
+            auto* lpState = new LongPressPopoverState{btn, 0, false, false};
+            g_object_set_data_full(G_OBJECT(btn), "tool-long-press-state", lpState, [](gpointer p) {
+                auto* st = static_cast<LongPressPopoverState*>(p);
+                cancelLongPressTimer(st);
+                delete st;
+            });
+            g_signal_connect(btn, "button-release-event",
+                             G_CALLBACK(+[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
+                                 auto* st = static_cast<LongPressPopoverState*>(p);
+                                 if (!ev || ev->button != 1) {
+                                     return FALSE;
+                                 }
+                                 cancelLongPressTimer(st);
+                                 if (st->triggered) {
+                                     st->triggered = false;
+                                     st->shapePressPending = false;
+                                     return TRUE;
+                                 }
+                                 if (st->shapePressPending) {
+                                     st->shapePressPending = false;
+                                     const int curActive =
+                                             g_stationeryColorProvider ? g_stationeryColorProvider().activeDrawingType
+                                                                       : 0;
+                                     GtkWidget* toplevel = gtk_widget_get_toplevel(w);
+                                     if (GTK_IS_WINDOW(toplevel) && G_IS_ACTION_GROUP(toplevel)) {
+                                         const int targetDt = isSpecificShapeType(curActive) ? curActive
+                                                                                             : g_lastSelectedShapeType;
+                                         g_action_group_change_action_state(
+                                                 G_ACTION_GROUP(toplevel), bareDrawingActionNameForType(targetDt),
+                                                 g_variant_new_boolean(!isSpecificShapeType(curActive)));
+                                         return TRUE;
+                                     }
+                                     return toggleIntegratedPopover(w) ? TRUE : FALSE;
+                                 }
+                                 return FALSE;
+                             }),
+                             lpState);
+            g_signal_connect(btn, "leave-notify-event",
+                             G_CALLBACK(+[](GtkWidget*, GdkEventCrossing* ev, gpointer p) -> gboolean {
+                                 if (ev && ev->detail != GDK_NOTIFY_INFERIOR) {
+                                     auto* st = static_cast<LongPressPopoverState*>(p);
+                                     cancelLongPressTimer(st);
+                                     st->shapePressPending = false;
+                                 }
+                                 return FALSE;
+                             }),
+                             lpState);
+            g_signal_connect(btn, "grab-broken-event",
+                             G_CALLBACK(+[](GtkWidget*, GdkEventGrabBroken*, gpointer p) -> gboolean {
+                                 auto* st = static_cast<LongPressPopoverState*>(p);
+                                 cancelLongPressTimer(st);
+                                 st->shapePressPending = false;
+                                 return FALSE;
+                             }),
+                             lpState);
             g_signal_connect(btn, "destroy",
                              G_CALLBACK(+[](GtkWidget* b, gpointer) {
                                  if (auto* pop = static_cast<GtkWidget*>(
@@ -996,42 +1106,27 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                              if (!ev || (ev->button != 1 && ev->button != 3)) {
                                  return FALSE;
                              }
-                             GtkWidget* pop = static_cast<GtkWidget*>(
-                                     g_object_get_data(G_OBJECT(w), "integrated-tool-popover"));
-                             auto togglePop = [&]() -> gboolean {
-                                 if (pop && GTK_IS_POPOVER(pop)) {
-                                     if (gtk_widget_get_visible(pop)) {
-                                         gtk_popover_popdown(GTK_POPOVER(pop));
-                                     } else {
-                                         gtk_popover_popup(GTK_POPOVER(pop));
-                                     }
-                                     return TRUE;
-                                 }
-                                 return FALSE;
-                             };
                              if (ev->button == 3) {
-                                 return togglePop();
+                                 return toggleIntegratedPopover(w) ? TRUE : FALSE;
+                             }
+                             if (ev->type != GDK_BUTTON_PRESS) {
+                                 return FALSE;
                              }
                              GtkAllocation alloc{};
                              gtk_widget_get_allocation(w, &alloc);
-                             const bool hitCorner = (ev->x >= alloc.width - 14.0 && ev->y >= alloc.height - 14.0);
-                             const int curActive =
-                                     g_stationeryColorProvider ? g_stationeryColorProvider().activeDrawingType : 0;
+                             const bool hitCorner = (ev->x >= alloc.width - CORNER_HOTZONE_PX &&
+                                                     ev->y >= alloc.height - CORNER_HOTZONE_PX);
                              if (hitCorner || !isSpecificShapeType(g_lastSelectedShapeType)) {
-                                 return togglePop();
+                                 return toggleIntegratedPopover(w) ? TRUE : FALSE;
                              }
-                             // Main body click toggles the remembered shape ON/OFF cleanly (corner/right-click opens menu)
-                             GtkWidget* toplevel = gtk_widget_get_toplevel(w);
-                             if (GTK_IS_WINDOW(toplevel) && G_IS_ACTION_GROUP(toplevel)) {
-                                 const int targetDt =
-                                         isSpecificShapeType(curActive) ? curActive : g_lastSelectedShapeType;
-                                 g_action_group_change_action_state(
-                                         G_ACTION_GROUP(toplevel),
-                                         bareDrawingActionNameForType(targetDt),
-                                         g_variant_new_boolean(!isSpecificShapeType(curActive)));
+                             // Defer toggle to release so a 320ms long-press on the body opens the popover instead
+                             if (auto* st = static_cast<LongPressPopoverState*>(
+                                         g_object_get_data(G_OBJECT(w), "tool-long-press-state"))) {
+                                 st->shapePressPending = true;
+                                 scheduleLongPressPopover(w);
                                  return TRUE;
                              }
-                             return togglePop();
+                             return toggleIntegratedPopover(w) ? TRUE : FALSE;
                          }),
                          nullptr);
     } else if (toggle && (action == Action::SELECT_TOOL || integratePopoverOnToolBtn)) {
@@ -1040,30 +1135,23 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                 return FALSE;
             }
             GtkWidget* pop = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(w), "integrated-tool-popover"));
-            auto togglePop = [&]() -> gboolean {
-                if (pop && GTK_IS_POPOVER(pop)) {
-                    if (gtk_widget_get_visible(pop)) {
-                        gtk_popover_popdown(GTK_POPOVER(pop));
-                    } else {
-                        gtk_popover_popup(GTK_POPOVER(pop));
-                    }
-                    return TRUE;
-                }
-                return FALSE;
-            };
             if (ev->button == 3) {
-                return togglePop();
+                return toggleIntegratedPopover(w) ? TRUE : FALSE;
             }
-            if (ev->button != 1) {
+            if (ev->button != 1 || ev->type != GDK_BUTTON_PRESS) {
                 return FALSE;
             }
             // Clicking the corner indicator opens the popover immediately (even when inactive or drawing a shape)
             GtkAllocation alloc{};
             gtk_widget_get_allocation(w, &alloc);
-            if (pop && ev->x >= alloc.width - 14.0 && ev->y >= alloc.height - 14.0) {
-                return togglePop();
+            if (pop && ev->x >= alloc.width - CORNER_HOTZONE_PX && ev->y >= alloc.height - CORNER_HOTZONE_PX) {
+                return toggleIntegratedPopover(w) ? TRUE : FALSE;
             }
             if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w))) {
+                // Allow 320ms long-press on inactive tool body to peek/open its secondary settings popover
+                if (pop) {
+                    scheduleLongPressPopover(w);
+                }
                 return FALSE;
             }
             bool exitedShape = false;
@@ -1087,7 +1175,7 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                 }
             }
             if (!exitedShape && pop) {
-                return togglePop();
+                return toggleIntegratedPopover(w) ? TRUE : FALSE;
             }
             return FALSE;
         };

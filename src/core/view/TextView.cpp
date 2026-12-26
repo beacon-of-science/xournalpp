@@ -35,13 +35,18 @@ void TextView::draw(const Context& ctx) const {
 
     xoj::util::CairoSaveGuard saveGuard(ctx.cr);
 
+    Color displayColor = text->getColor();
+    if (ctx.screenRecolor.has_value()) {
+        displayColor = ctx.screenRecolor->convertColor(displayColor);
+    }
+
     // make elements without audio translucent when highlighting elements with audio
     if (ctx.fadeOutNonAudio && text->getAudioFilename().empty()) {
         cairo_set_operator(ctx.cr, CAIRO_OPERATOR_OVER);
-        Util::cairo_set_source_rgbi(ctx.cr, text->getColor(), OPACITY_NO_AUDIO);
+        Util::cairo_set_source_rgbi(ctx.cr, displayColor, OPACITY_NO_AUDIO);
     } else {
         cairo_set_operator(ctx.cr, CAIRO_OPERATOR_SOURCE);
-        Util::cairo_set_source_rgbi(ctx.cr, text->getColor());
+        Util::cairo_set_source_rgbi(ctx.cr, displayColor);
     }
 
     text->getTransformation().transformCairo(ctx.cr);

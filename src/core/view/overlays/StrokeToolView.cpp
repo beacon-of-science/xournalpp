@@ -142,7 +142,7 @@ void StrokeToolView::on(StrokeToolView::StrokeReplacementRequest, const Stroke& 
     this->dashOffset = 0;
     const double oldW = this->strokeWidth;
     this->strokeWidth = newStroke.getWidth();
-    xoj_assert(this->strokeColor == strokeColorWithAlpha(newStroke));
+    xoj_assert(this->strokeColor == strokeColorWithAlpha(newStroke, this->screenRecolor));
     xoj_assert(this->lineStyle == newStroke.getLineStyle());
 
     Range newRg(newStroke.getBoundingBox());
@@ -168,6 +168,12 @@ auto StrokeToolView::getRepaintRange(const Point& lastPoint, const Point& addedP
 
 void StrokeToolView::drawDot(cairo_t* cr, const Point& p) const {
     const double w = p.z == Point::NO_PRESSURE ? this->strokeWidth : p.z;
+    if (this->isFlatNib) {
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+        StrokeViewHelper::addFlatNibRibbonToCairo(cr, {p}, w);
+        cairo_fill(cr);
+        return;
+    }
     cairo_set_line_width(cr, w);
     if (this->capStyle == StrokeCapStyle::BUTT) {
         const double halfTap = std::max(1.5, w * 0.35);

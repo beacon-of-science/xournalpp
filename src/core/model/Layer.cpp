@@ -26,6 +26,7 @@ auto Layer::clone() const -> Layer* {
     layer->setVisible(this->visible);
     layer->setLocked(this->locked);
     layer->setOpacity(this->opacity);
+    layer->setBlendMode(this->blendMode);
 
     for (auto const& e: this->elements) {
         layer->addElement(e->clone());
@@ -133,6 +134,10 @@ auto Layer::isVisible() const -> bool { return visible; }
  * @return true if the layer is visible
  */
 void Layer::setVisible(bool visible) { this->visible = visible; }
+
+Layer::BlendMode Layer::getBlendMode() const { return this->blendMode; }
+
+void Layer::setBlendMode(BlendMode mode) { this->blendMode = mode; }
 
 auto Layer::getElements() -> std::vector<ElementPtr>& { return this->elements; }
 

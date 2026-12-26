@@ -12,8 +12,11 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <gtk/gtk.h>
+
+#include "util/Recolor.h"
 
 class Element;
 
@@ -31,6 +34,7 @@ public:
     EditionTreatment showCurrentEdition;
     ColorTreatment noColor;
     cairo_operator_t highlighterOperator = CAIRO_OPERATOR_MULTIPLY;
+    std::optional<Recolor> screenRecolor = std::nullopt;
 
     static Context createDefault(cairo_t* cr) { return {cr, NORMAL_NON_AUDIO, HIDE_CURRENT_EDITING, NORMAL_COLOR}; }
     static Context createColorBlind(cairo_t* cr) { return {cr, NORMAL_NON_AUDIO, HIDE_CURRENT_EDITING, COLORBLIND}; }

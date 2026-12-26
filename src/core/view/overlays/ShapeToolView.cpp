@@ -28,9 +28,15 @@ void ShapeToolView::draw(cairo_t* cr) const {
 
     cairo_t* effCr = this->prepareContext(cr);
 
-    StrokeViewHelper::pathToCairo(effCr, pts);
-
-    this->commitDrawing(cr);
+    if (this->isFlatNib) {
+        if (this->fillingAlpha != 0.0) {
+            StrokeViewHelper::pathToCairo(effCr, pts);
+        }
+        this->commitFlatNibDrawing(cr, pts);
+    } else {
+        StrokeViewHelper::pathToCairo(effCr, pts);
+        this->commitDrawing(cr);
+    }
 }
 
 bool ShapeToolView::isViewOf(const OverlayBase* overlay) const { return overlay == this->toolHandler; }

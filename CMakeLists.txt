@@ -27,7 +27,7 @@ project(xournalpp
         LANGUAGES CXX C)
 # according to https://cmake.org/cmake/help/latest/command/project.html we must fix the suffix:
 # And https://gitlab.kitware.com/cmake/cmake/-/issues/16716 is still open:
-set(VERSION_SUFFIX "-studio.3")
+set(VERSION_SUFFIX "-studio.4")
 set(PROJECT_VERSION "${PROJECT_VERSION}${VERSION_SUFFIX}")
 set(xournalpp_VERSION ${PROJECT_VERSION})
 set(CMAKE_PROJECT_VERSION ${PROJECT_VERSION})
@@ -160,6 +160,18 @@ pkg_check_modules(ExternalModules REQUIRED IMPORTED_TARGET ${pkg-module-spec})
 
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
+
+find_package(SQLite3)
+if (SQLite3_FOUND)
+    if (NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
+        add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+    endif ()
+    message(STATUS "Found SQLite3: ${SQLite3_VERSION}")
+else ()
+    pkg_check_modules(SQLite3 REQUIRED IMPORTED_TARGET "sqlite3")
+    add_library(SQLite3::SQLite3 ALIAS PkgConfig::SQLite3)
+    message(STATUS "Found SQLite3 via pkg-config: ${SQLite3_VERSION}")
+endif ()
 
 option(ENABLE_AUDIO "Compile with Audio recording/playing support" ON)
 if (ENABLE_AUDIO)

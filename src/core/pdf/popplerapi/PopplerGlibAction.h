@@ -12,6 +12,7 @@
 #pragma once
 
 #include <memory>  // for shared_ptr
+#include <mutex>   // for recursive_mutex
 #include <string>  // for string
 
 #include <poppler.h>  // for PopplerAction, PopplerDocument
@@ -24,7 +25,8 @@ class LinkDestination;
 
 class PopplerGlibAction: public XojPdfAction {
 public:
-    PopplerGlibAction(PopplerAction* action, PopplerDocument* document);
+    PopplerGlibAction(PopplerAction* action, PopplerDocument* document,
+                      std::shared_ptr<std::recursive_mutex> mutex = nullptr);
     ~PopplerGlibAction() override;
 
 public:
@@ -37,6 +39,7 @@ private:
 
 private:
     xoj::util::raii::GObjectSPtr<PopplerDocument> document;
+    std::shared_ptr<std::recursive_mutex> mutex;
     std::shared_ptr<const LinkDestination> destination;
     std::string title;
 };

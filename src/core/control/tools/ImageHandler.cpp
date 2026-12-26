@@ -22,6 +22,7 @@
 #include "model/XojPage.h"          // for XojPage
 #include "undo/InsertUndoAction.h"  // for InsertUndoAction
 #include "undo/UndoRedoHandler.h"   // for UndoRedoHandler
+#include "util/Color.h"             // for Color
 #include "util/XojMsgBox.h"         // for XojMsgBox
 #include "util/i18n.h"              // for _
 #include "util/raii/GObjectSPtr.h"  // for GObjectSPtr.h
@@ -83,7 +84,20 @@ auto ImageHandler::createImageFromFile(const fs::path& p) -> std::unique_ptr<Ima
 }
 
 bool ImageHandler::addImageToDocument(std::unique_ptr<Image> img, PageRef page, Control* control, bool addUndoAction) {
+    if (!page || !control) {
+        return false;
+    }
     Layer* layer = page->getSelectedLayer();
+    const auto layerId = page->getSelectedLayerId();
+    if (!page->isLayerVisible(layerId) || (layer && layer->isLocked())) {
+        if (auto* win = control->getWindow()) {
+            const bool isLock = layer && layer->isLocked() && page->isLayerVisible(layerId);
+            win->showQuickToolToast(
+                    isLock ? "当前图层已锁定，无法插入图片" : "当前图层已隐藏，无法插入图片",
+                    Color(0xFFF59E0BU), false);
+        }
+        return false;
+    }
 
     if (addUndoAction) {
         control->getUndoRedoHandler()->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, img.get()));

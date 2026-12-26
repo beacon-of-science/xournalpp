@@ -2,7 +2,9 @@
 
 #include <algorithm>  // for max
 #include <cmath>      // for NAN
+#include <mutex>      // for shared_lock
 #include <optional>   // for optional
+#include <shared_mutex>
 #include <vector>     // for vector
 
 #include <cairo.h>    // for cairo_restore, cairo_save
@@ -20,6 +22,7 @@
 #include "gui/XournalView.h"                // for XournalView
 #include "gui/inputdevices/InputContext.h"  // for InputContext
 #include "gui/scroll/ScrollHandling.h"      // for ScrollHandling
+#include "model/Document.h"
 #include "model/Element.h"
 #include "model/Layer.h"
 #include "model/PageType.h"
@@ -416,85 +419,9 @@ static auto gtk_xournal_draw(GtkWidget* widget, cairo_t* cr) -> gboolean {
         cairo_restore(cr);
     }
 
-    // Clip page recoloring strictly to non-image page regions excluding inserted images so photos never invert
-    std::optional<Recolor> recolor = settings->getRecolorParameters().recolorizeMainView ?
-                                             std::make_optional(settings->getRecolorParameters().recolor) :
-                                             std::nullopt;
-    if (recolor) {
-        struct RecolorRect {
-            double x1, y1, x2, y2;
-        };
-        auto subtractRect = [](const std::vector<RecolorRect>& input, const RecolorRect& hole) {
-            std::vector<RecolorRect> out;
-            out.reserve(input.size() + 3);
-            for (const auto& r: input) {
-                if (hole.x2 <= r.x1 || hole.x1 >= r.x2 || hole.y2 <= r.y1 || hole.y1 >= r.y2) {
-                    out.push_back(r);
-                    continue;
-                }
-                if (hole.y1 > r.y1) {
-                    out.push_back({r.x1, r.y1, r.x2, hole.y1});
-                }
-                if (hole.y2 < r.y2) {
-                    out.push_back({r.x1, hole.y2, r.x2, r.y2});
-                }
-                const double midY1 = std::max(r.y1, hole.y1);
-                const double midY2 = std::min(r.y2, hole.y2);
-                if (hole.x1 > r.x1) {
-                    out.push_back({r.x1, midY1, hole.x1, midY2});
-                }
-                if (hole.x2 < r.x2) {
-                    out.push_back({hole.x2, midY1, r.x2, midY2});
-                }
-            }
-            return out;
-        };
-
-        const double zoom = xournal->view->getZoom();
-        std::vector<RecolorRect> clipRects;
-        for (auto [index, pos]: pages) {
-            const auto& pv = views[index];
-            ConstPageRef page = pv->getPage();
-            if (!page || page->getBackgroundType().format == PageTypeFormat::Image) {
-                continue;
-            }
-            const double px = static_cast<double>(pos.x);
-            const double py = static_cast<double>(pos.y);
-            std::vector<RecolorRect> pageRects;
-            pageRects.push_back({px, py, px + pv->getDisplayWidth(), py + pv->getDisplayHeight()});
-            for (const Layer* layer: page->getLayersView()) {
-                if (!layer->isVisible()) {
-                    continue;
-                }
-                for (const auto& elem: layer->getElementsView()) {
-                    if (elem->getType() == ELEMENT_IMAGE) {
-                        const auto bb = elem->getBoundingBox();
-                        const double ix1 = px + bb.x * zoom;
-                        const double iy1 = py + bb.y * zoom;
-                        const double ix2 = ix1 + bb.width * zoom;
-                        const double iy2 = iy1 + bb.height * zoom;
-                        pageRects = subtractRect(pageRects, {ix1, iy1, ix2, iy2});
-                        if (pageRects.empty()) {
-                            break;
-                        }
-                    }
-                }
-                if (pageRects.empty()) {
-                    break;
-                }
-            }
-            clipRects.insert(clipRects.end(), pageRects.begin(), pageRects.end());
-        }
-        if (!clipRects.empty()) {
-            cairo_save(cr);
-            for (const auto& r: clipRects) {
-                cairo_rectangle(cr, r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
-            }
-            cairo_clip(cr);
-            recolor->recolorCurrentCairoRegion(cr);
-            cairo_restore(cr);
-        }
-    }
+    // Screen recoloring is now applied per-element during page rendering (RenderJob/DocumentView::setScreenRecolor)
+    // so inserted photos stay un-inverted without post-hoc subtractRect holes.
+    (void)settings;
 
     const gint64 drawEndUs = g_get_monotonic_time();
     const gint64 drawCostUs = drawEndUs - drawStartUs;

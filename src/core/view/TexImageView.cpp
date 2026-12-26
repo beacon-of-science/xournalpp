@@ -7,6 +7,7 @@
 #include <poppler.h>  // for PopplerPage, PopplerDocument, g_clear_...
 
 #include "model/TexImage.h"  // for TexImage
+#include "util/Color.h"      // for cairo_set_source_rgbi, Colors
 #include "util/Matrix.h"     // for Matrix
 #include "util/raii/CairoWrappers.h"
 #include "view/View.h"  // for Context, OPACITY_NO_AUDIO, view
@@ -42,7 +43,17 @@ void TexImageView::draw(const Context& ctx) const {
                         poppler_page_render;
 
         // Make TeX images translucent when highlighting audio strokes as they can not have audio
-        if (ctx.fadeOutNonAudio) {
+        if (ctx.screenRecolor.has_value()) {
+            // Render vector LaTeX into an alpha mask and tint with the recolored ink color so
+            // dark-mode formulas stay crisp and transparent with zero white box halo.
+            cairo_push_group_with_content(cr, CAIRO_CONTENT_ALPHA);
+            pageRenderFunction(page, cr);
+            cairo_pattern_t* pat = cairo_pop_group(cr);
+            const Color fg = ctx.screenRecolor->convertColor(Colors::black);
+            Util::cairo_set_source_rgbi(cr, fg, ctx.fadeOutNonAudio ? OPACITY_NO_AUDIO : 1.0);
+            cairo_mask(cr, pat);
+            cairo_pattern_destroy(pat);
+        } else if (ctx.fadeOutNonAudio) {
             /**
              * Switch to a temporary surface, render the page, then switch back.
              * This sets the current pattern to the temporary surface.
@@ -59,13 +70,19 @@ void TexImageView::draw(const Context& ctx) const {
 
         g_clear_object(&page);
     } else if (cairo_surface_t* img = texImage->getImage(); img != nullptr) {
-        cairo_set_source_surface(cr, img, 0, 0);
-
-        // Make TeX images translucent when highlighting audio strokes as they can not have audio
-        if (ctx.fadeOutNonAudio) {
-            cairo_paint_with_alpha(cr, OPACITY_NO_AUDIO);
+        if (ctx.screenRecolor.has_value()) {
+            const Color fg = ctx.screenRecolor->convertColor(Colors::black);
+            Util::cairo_set_source_rgbi(cr, fg, ctx.fadeOutNonAudio ? OPACITY_NO_AUDIO : 1.0);
+            cairo_mask_surface(cr, img, 0, 0);
         } else {
-            cairo_paint(cr);
+            cairo_set_source_surface(cr, img, 0, 0);
+
+            // Make TeX images translucent when highlighting audio strokes as they can not have audio
+            if (ctx.fadeOutNonAudio) {
+                cairo_paint_with_alpha(cr, OPACITY_NO_AUDIO);
+            } else {
+                cairo_paint(cr);
+            }
         }
     }
 }

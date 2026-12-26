@@ -21,6 +21,9 @@ namespace xoj::xml_attrs {
 constexpr auto CREATOR_STR = u8"creator";
 constexpr auto VERSION_STR = u8"version";  // also in MrWriter
 constexpr auto FILEVERSION_STR = u8"fileversion";
+constexpr auto AUTOSAVE_SOURCE_STR = u8"autosave_source";
+constexpr auto AUTOSAVE_PAGES_STR = u8"autosave_pages";
+constexpr auto AUTOSAVE_MTIME_STR = u8"autosave_mtime";
 
 // page
 constexpr auto WIDTH_STR = u8"width";  // also in stroke
@@ -73,6 +76,24 @@ constexpr auto URL_STR = u8"url";
 
 // attachment
 constexpr auto PATH_STR = u8"path";
+
+// stickynote & textmarkup
+constexpr auto ID_STR = u8"id";
+constexpr auto AX1_STR = u8"ax1";
+constexpr auto AY1_STR = u8"ay1";
+constexpr auto AX2_STR = u8"ax2";
+constexpr auto AY2_STR = u8"ay2";
+constexpr auto AUTHOR_STR = u8"author";
+constexpr auto MOD_STR = u8"mod";
+constexpr auto EXT_STR = u8"ext";
+constexpr auto TR_STR = u8"tr";
+constexpr auto DIRTY_STR = u8"dirty";
+constexpr auto KEY_STR = u8"key";
+constexpr auto KIND_STR = u8"kind";
+constexpr auto OPACITY_STR = u8"opacity";
+constexpr auto VISIBLE_STR = u8"visible";
+constexpr auto BLEND_STR = u8"blend";
+constexpr auto QUADS_STR = u8"quads";
 
 
 class Domain {

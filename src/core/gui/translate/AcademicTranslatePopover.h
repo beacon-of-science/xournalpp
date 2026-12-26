@@ -40,10 +40,10 @@ public:
                             const XojPdfRectangle& anchorRect, int widgetX, int widgetY,
                             bool autoSendDefault = true);
 
-    /// Handles Alt+drag or single-shot region snapshot (PDF + handwriting overlay) for multimodal AI Q&A.
+    /// Handles Alt+drag or single-shot region snapshot (PDF + handwriting overlay) for multimodal AI Q&A / OCR.
     void showVisionSelection(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
                              const std::string& fallbackText, const XojPdfRectangle& anchorRect,
-                             int widgetX, int widgetY, bool autoSendDefault = false);
+                             int widgetX, int widgetY, bool autoSendDefault = false, bool autoOcr = false);
 
     /// Opens the compact quick-lookup panel (search box + local/online toggle + auto-translate switch).
     void showSettingsOnly();
@@ -127,6 +127,12 @@ private:
     size_t getCurrentDocPageCount() const;
     void updateAiThumbPixbuf(const std::string& pngBase64);
     void renderFormattedAiTranscript(GtkTextBuffer* buffer, bool streaming);
+    void beginAiStreamingTranscript(GtkTextBuffer* buffer);
+    void appendAiStreamingDelta(GtkTextBuffer* buffer, const std::string& delta, bool forceFormat = false);
+    void finalizeAiStreamingTranscript(GtkTextBuffer* buffer, const std::string& finalAssistantText);
+    void cancelAiStreamFormatTimer();
+    void scheduleAiStreamFormatFlush();
+    void scrollTranscriptToEndIfPinned(GtkWidget* scroll, GtkWidget* view, GtkTextBuffer* buffer);
     void refreshAiPageJumpChips(const std::string& latestText);
     void refreshAiStreamingControls();
     void resetAiConversation(bool keepContext);
@@ -146,6 +152,7 @@ private:
     static gboolean onCardDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
     void saveTextToStickyNote(const std::string& noteBody, const std::string& quoteOverride,
                               const std::string& undoLabel, bool isTranslation);
+    void insertTextToCanvas(const std::string& bodyText);
     void jumpToDocumentPage(size_t page1Based);
 
     static gboolean onOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc, gpointer userData);
@@ -191,6 +198,9 @@ private:
     std::string aiPendingImageB64;
     std::string aiLastResponseText;
     std::string aiStreamingDraft;
+    gint64 lastAiStreamFormatUs = 0;
+    guint aiStreamFormatTimerId = 0;
+    bool aiStreamBufferPrimed = false;
     std::string lastTracedSymbol;
     std::set<size_t> aiAnalyzedPages1Based;
     std::vector<AcademicTranslate::AiChatTurn> aiHistory;
@@ -290,6 +300,7 @@ private:
     GtkWidget* aiFooterBox = nullptr;
     GtkWidget* aiCopyBtn = nullptr;
     GtkWidget* aiClearBtn = nullptr;
+    GtkWidget* aiInsertCanvasBtn = nullptr;
     GtkWidget* aiSaveNoteBtn = nullptr;
 
     // --- Docked left-sidebar panel (supports both Translate & AI modes) ---

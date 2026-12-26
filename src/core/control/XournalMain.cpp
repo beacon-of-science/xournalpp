@@ -49,7 +49,91 @@
 #include "config.h"        // for GETTEXT_PACKAGE, ENABLE_NLS
 #include "filesystem.h"    // for path, operator/, exists
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifdef DELETE
+#undef DELETE
+#endif
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 namespace {
+
+/// Cross-process exclusive lock guarding `emergencysave.xopp` so a newly launched
+/// instance never steals or deletes a backup belonging to another running instance.
+class EmergencySaveLock {
+public:
+    EmergencySaveLock() = default;
+    ~EmergencySaveLock() { release(); }
+    EmergencySaveLock(const EmergencySaveLock&) = delete;
+    EmergencySaveLock& operator=(const EmergencySaveLock&) = delete;
+
+    bool tryAcquire(const fs::path& lockPath) {
+        if (acquired) {
+            return true;
+        }
+        if (lockPath.has_parent_path()) {
+            Util::ensureFolderExists(lockPath.parent_path());
+        }
+#ifdef _WIN32
+        HANDLE h = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0 /* exclusive */, nullptr, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        handle = h;
+        acquired = true;
+        return true;
+#else
+        int fd = ::open(lockPath.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd < 0) {
+            return false;
+        }
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            ::close(fd);
+            return false;
+        }
+        this->fd = fd;
+        acquired = true;
+        return true;
+#endif
+    }
+
+    bool isHeld() const { return acquired; }
+
+    void release() noexcept {
+        if (!acquired) {
+            return;
+        }
+#ifdef _WIN32
+        if (handle != nullptr) {
+            CloseHandle(static_cast<HANDLE>(handle));
+            handle = nullptr;
+        }
+#else
+        if (fd >= 0) {
+            ::flock(fd, LOCK_UN);
+            ::close(fd);
+            fd = -1;
+        }
+#endif
+        acquired = false;
+    }
+
+private:
+#ifdef _WIN32
+    void* handle = nullptr;
+#else
+    int fd = -1;
+#endif
+    bool acquired = false;
+};
 
 constexpr auto APP_FLAGS =
         GApplicationFlags(G_APPLICATION_SEND_ENVIRONMENT | G_APPLICATION_NON_UNIQUE | G_APPLICATION_HANDLES_OPEN);
@@ -114,7 +198,12 @@ void deleteFile(const fs::path& file, GtkWindow* win) {
     }
 }
 
-void checkForEmergencySave(Control* control) {
+void checkForEmergencySave(Control* control, EmergencySaveLock& emergencyLock, std::weak_ptr<bool> aliveToken) {
+    if (!emergencyLock.isHeld()) {
+        // Another live Xournal++ instance owns the emergency save slot; never steal or delete its backup.
+        return;
+    }
+
     auto file = Util::getConfigFile("emergencysave.xopp");
 
     if (!fs::exists(file)) {
@@ -126,17 +215,26 @@ void checkForEmergencySave(Control* control) {
     XojMsgBox::askQuestion(
             control->getGtkWindow(), _("Recovery file detected"), msg,
             {{_("Delete file"), DELETE_FILE}, {_("Restore file"), RESTORE_FILE}},
-            [file = std::move(file), ctrl = control](int response) mutable {
+            [file = std::move(file), ctrl = control, aliveToken = std::move(aliveToken)](int response) mutable {
+                auto alive = aliveToken.lock();
+                if (!alive || !*alive) {
+                    return;
+                }
                 if (response == DELETE_FILE) {
                     deleteFile(file, ctrl->getGtkWindow());
                 } else if (response == RESTORE_FILE) {
-                    ctrl->openFileWithoutSavingTheCurrentDocument(file, false, -1, [ctrl, file](bool) {
-                        ctrl->getDocument()->setFilepath("");
+                    ctrl->openFileWithoutSavingTheCurrentDocument(
+                            file, false, -1, [ctrl, file, aliveToken](bool) {
+                                auto stillAlive = aliveToken.lock();
+                                if (!stillAlive || !*stillAlive) {
+                                    return;
+                                }
+                                ctrl->getDocument()->setFilepath("");
 
-                        // Todo Make sure the document is changed + ask for saving
-                        ctrl->getUndoRedoHandler()->addUndoAction(std::make_unique<EmergencySaveRestore>());
-                        deleteFile(file, ctrl->getGtkWindow());
-                    });
+                                // Todo Make sure the document is changed + ask for saving
+                                ctrl->getUndoRedoHandler()->addUndoAction(std::make_unique<EmergencySaveRestore>());
+                                deleteFile(file, ctrl->getGtkWindow());
+                            });
                 }
             });
 }
@@ -263,6 +361,9 @@ struct XournalMainPrivate {
     auto operator=(XournalMainPrivate const&) -> XournalMainPrivate = delete;
 
     ~XournalMainPrivate() {
+        if (alive) {
+            *alive = false;
+        }
         g_strfreev(optFilename);
         g_free(pdfFilename);
         g_free(imgFilename);
@@ -286,6 +387,8 @@ struct XournalMainPrivate {
     gboolean disableAudio = false;
     gboolean attachMode = false;
     gchar* exportPdfBackend{};
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    EmergencySaveLock emergencySaveLock;
     std::unique_ptr<GladeSearchpath> gladePath;
     std::unique_ptr<Control> control;
     std::unique_ptr<MainWindow> win;
@@ -399,6 +502,8 @@ bool ensureWindow(GApplication* application, XMPtr app_data) {
 
         app_data->win->show(nullptr);
 
+        app_data->emergencySaveLock.tryAcquire(Util::getConfigFile("emergencysave.lock"));
+
         if (migrateResult.status != MigrateStatus::NotNeeded) {
             XojMsgBox::showErrorToUser(app_data->control->getGtkWindow(), migrateResult.message);
         }
@@ -432,9 +537,16 @@ void tryOpeningFile(XMPtr app_data, fs::path p) {
 
 /// The first time we open a file
 void openFirstFile(XMPtr app_data, fs::path p) {
+    std::weak_ptr<bool> aliveToken = app_data->alive;
     app_data->control->openFileWithoutSavingTheCurrentDocument(
             std::move(p), app_data->attachMode, app_data->openAtPageNumber - 1,
-            [ctrl = app_data->control.get()](bool) { checkForEmergencySave(ctrl); });
+            [app_data, aliveToken = std::move(aliveToken)](bool) {
+                auto alive = aliveToken.lock();
+                if (!alive || !*alive || !app_data->control) {
+                    return;
+                }
+                checkForEmergencySave(app_data->control.get(), app_data->emergencySaveLock, aliveToken);
+            });
 }
 
 void on_activate(GApplication* application, XMPtr app_data) {
@@ -598,6 +710,9 @@ auto on_handle_local_options(GApplication* app, GVariantDict*, XMPtr app_data) -
 }
 
 void on_shutdown(GApplication*, XMPtr app_data) {
+    if (app_data->alive) {
+        *app_data->alive = false;
+    }
     if (app_data->win) {
         xoj_assert(app_data->control);
         app_data->control->saveSettings();

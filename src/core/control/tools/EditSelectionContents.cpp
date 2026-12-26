@@ -11,6 +11,7 @@
 
 #include "control/Control.h"                      // for Control
 #include "control/settings/Settings.h"            // for Settings
+#include "control/settings/ViewModes.h"
 #include "control/tools/CursorSelectionType.h"    // for CURSOR_SELECTION_TO...
 #include "gui/PageView.h"                         // for XojPageView
 #include "gui/XournalView.h"                      // for XournalView
@@ -37,6 +38,7 @@
 #include "util/safe_casts.h"                      // for as_signed
 #include "util/serializing/ObjectInputStream.h"   // for ObjectInputStream
 #include "util/serializing/ObjectOutputStream.h"  // for ObjectOutputStream
+#include "view/DocumentView.h"
 #include "view/ElementContainerView.h"            // for ElementContainerView
 #include "view/View.h"                            // for Context
 
@@ -94,6 +96,8 @@ auto EditSelectionContents::stealInsertionOrder() -> InsertionOrder { return std
 auto EditSelectionContents::getElementsView() const -> xoj::util::PointerContainerView<std::vector<Element*>> {
     return this->selected;
 }
+
+auto EditSelectionContents::getMutableElements() -> std::vector<Element*>& { return this->selected; }
 
 void EditSelectionContents::forEachElement(std::function<void(const Element*)> f) const {
     for (auto const& e: this->selected) {
@@ -300,6 +304,47 @@ bool EditSelectionContents::setImageOpacity(double opacity) {
     return changed;
 }
 
+auto EditSelectionContents::scaleStrokeWidthsRelative(double factor) -> UndoActionPtr {
+    if (!std::isfinite(factor) || factor <= 0.05) {
+        return nullptr;
+    }
+    auto undo = std::make_unique<SizeUndoAction>(this->sourcePage, this->sourceLayer);
+    bool found = false;
+    for (Element* e: this->selected) {
+        if (e && e->getType() == ELEMENT_STROKE) {
+            auto* s = static_cast<Stroke*>(e);
+            const double origWidth = s->getWidth();
+            const size_t pointCount = s->getPointCount();
+            auto origPressure = SizeUndoAction::getPressure(s);
+            const double nextWidth = std::clamp(origWidth * factor, 0.25, 120.0);
+            s->setWidth(nextWidth);
+            if (origWidth > 1e-6) {
+                s->scalePressure(nextWidth / origWidth);
+            }
+            auto newPressure = SizeUndoAction::getPressure(s);
+            undo->addStroke(s, origWidth, nextWidth, origPressure, newPressure, pointCount);
+            found = true;
+        }
+    }
+    if (found) {
+        this->deleteViewBuffer();
+        this->sourceView->getXournal()->repaintSelection();
+        return undo;
+    }
+    return nullptr;
+}
+
+std::vector<std::pair<Image*, double>> EditSelectionContents::getImageOpacities() const {
+    std::vector<std::pair<Image*, double>> out;
+    for (Element* e: this->selected) {
+        if (e && e->getType() == ELEMENT_IMAGE) {
+            auto* img = static_cast<Image*>(e);
+            out.emplace_back(img, img->getOpacity());
+        }
+    }
+    return out;
+}
+
 /**
  * Fills the undo item if the selection is deleted
  * the selection is cleared after
@@ -380,6 +425,15 @@ auto EditSelectionContents::getOriginalY() const -> double { return this->origin
 
 auto EditSelectionContents::getOriginalBounds() const -> Rectangle<double> {
     return Rectangle<double>{this->originalBounds};
+}
+
+auto EditSelectionContents::getOriginalSnappedBounds() const -> Rectangle<double> {
+    return Rectangle<double>{this->originalSnappedBounds};
+}
+
+void EditSelectionContents::negateLastRotation() {
+    this->lastRotation = -this->lastRotation;
+    this->rotation = -this->rotation;
 }
 
 auto EditSelectionContents::getSourceView() -> XojPageView* { return this->sourceView; }
@@ -494,6 +548,13 @@ void EditSelectionContents::paint(cairo_t* cr, double x, double y, double rotati
         auto drawCtx = xoj::view::Context::createDefault(cr2);
         if (this->sourcePage) {
             drawCtx.highlighterOperator = this->sourcePage->getHighlighterOperator();
+        }
+        if (this->sourceView && this->sourceView->getXournal() && this->sourceView->getXournal()->getControl()) {
+            if (Settings* settings = this->sourceView->getXournal()->getControl()->getSettings()) {
+                if (settings->getRecolorParameters().recolorizeMainView) {
+                    drawCtx.screenRecolor = settings->getRecolorParameters().recolor;
+                }
+            }
         }
         view.draw(drawCtx);
 

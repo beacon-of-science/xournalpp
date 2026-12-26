@@ -11,11 +11,14 @@
 
 #pragma once
 
+#include <optional>
+
 #include <cairo.h>
 
 #include "model/LineStyle.h"
 #include "model/Stroke.h"
 #include "util/Color.h"
+#include "util/Recolor.h"
 #include "view/overlays/OverlayView.h"
 
 class Stroke;
@@ -25,6 +28,13 @@ class Mask;
 class Repaintable;
 
 class BaseStrokeToolView: public ToolView {
+public:
+    /**
+     * @brief Apply screen-only recoloring (e.g. dark mode) to live overlay drawing so
+     * pen-down preview matches committed StrokeView output with zero color shift.
+     */
+    void applyScreenRecolor(const Recolor& recolor);
+
 protected:
     BaseStrokeToolView(Repaintable* parent, const Stroke& stroke);
     ~BaseStrokeToolView() noexcept override;
@@ -39,16 +49,19 @@ protected:
     /**
      * @brief Helper function to get a color whose alpha value depends on the tool's properties
      */
-    static Color strokeColorWithAlpha(const Stroke& s);
+    static Color strokeColorWithAlpha(const Stroke& s, const std::optional<Recolor>& recolor = std::nullopt);
 
     /**
      * @brief All that's required to draw a stroke in cairo
      */
-    const cairo_operator_t cairoOp;
-    const Color strokeColor;
+    const bool isHighlighter;
+    cairo_operator_t cairoOp;
+    Color strokeColor;
     const LineStyle lineStyle;
     const StrokeCapStyle capStyle;
+    const bool isFlatNib;
     const bool isFlatHighlighter;
+    std::optional<Recolor> screenRecolor = std::nullopt;
     double strokeWidth;
 };
 };  // namespace xoj::view

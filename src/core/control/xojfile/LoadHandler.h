@@ -26,6 +26,7 @@
 #include "model/DocumentHandler.h"                     // for DocumentHandler
 #include "model/PageRef.h"                             // for PageRef
 #include "model/Stroke.h"                              // for Stroke, StrokeTool,...
+#include "model/XojPage.h"                             // for PdfStickyNote, PdfTextMarkup
 #include "util/Color.h"                                // for Color
 #include "util/Rectangle.h"                            // for Rectangle
 #include "util/Size.h"                                 // for Size
@@ -90,9 +91,24 @@ public:
     /** @return The version of the loaded file */
     int getFileVersion() const;
 
+    struct AutosaveMetadata {
+        bool present = false;
+        fs::path sourcePath;
+        size_t sourcePages = 0;
+        long long sourceMtime = 0;
+    };
+
+    const AutosaveMetadata& getAutosaveMetadata() const;
+
+    /**
+     * Lightweight read of only the autosave verification metadata stored on the root `<xournal>` tag.
+     */
+    static AutosaveMetadata readAutosaveMetadata(const fs::path& filepath);
+
 private:
     // interface for XmlParser
     void addDocument(std::u8string creator, int fileVersion) override;
+    void setAutosaveMetadata(fs::path sourcePath, size_t sourcePages, long long sourceMtime) override;
     void finalizeDocument() override;
     void addPage(double width, double height) override;
     void finalizePage() override;
@@ -106,6 +122,8 @@ private:
     void addLayer(const std::optional<std::string_view>& name) override;
     void setLayerOpacity(double opacity) override;
     void setLayerLocked(bool locked) override;
+    void setLayerVisible(bool visible) override;
+    void setLayerBlendMode(int mode) override;
     void finalizeLayer() override;
     void addStroke(StrokeTool tool, Color color, double width, int fill, StrokeCapStyle capStyle,
                    const LineStyle& lineStyle, fs::path filename, size_t timestamp) override;
@@ -133,6 +151,20 @@ private:
                  std::string url) override;
     void setLinkContent(std::string contents) override;
     void finalizeLink() override;
+
+    void addStickyNote(std::string id, double x, double y, double anchorX1, double anchorY1, double anchorX2,
+                       double anchorY2, Color color, std::string author, std::string modDate, bool fromExternalPdf,
+                       bool isTranslationNote, bool dirty, std::string origPdfKey) override;
+    void appendStickyNoteQuote(std::string_view quote) override;
+    void appendStickyNoteText(std::string_view note) override;
+    void finalizeStickyNote() override;
+
+    void addTextMarkup(std::string id, int kind, Color color, double opacity, std::vector<double> quadCoords,
+                       std::string author, std::string modDate, bool fromExternalPdf, bool dirty,
+                       std::string origPdfKey) override;
+    void appendTextMarkupQuote(std::string_view quote) override;
+    void appendTextMarkupText(std::string_view note) override;
+    void finalizeTextMarkup() override;
 
     void logError(const std::string& error) override;
 
@@ -220,6 +252,9 @@ private:
     std::unique_ptr<Image> image;
     std::unique_ptr<TexImage> teximage;
     std::unique_ptr<Link> link;
+    std::optional<PdfStickyNote> stickyNote;
+    std::optional<PdfTextMarkup> textMarkup;
+    AutosaveMetadata autosaveMeta;
 
     /// File format version <= 4 stores Image/TexImage's position as a rectangle to put the image into
     std::optional<xoj::util::Rectangle<double>> currentElementFrameLegacy;

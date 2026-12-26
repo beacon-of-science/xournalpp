@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iterator>
 #include <locale>
+#include <memory>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -359,14 +360,15 @@ void buildMarkupAppearanceStream(QPDF& pdf, QPDFObjectHandle& annot, const PdfTe
     annot.replaceKey("/AP", apContainer);
 }
 
-QPDFObjectHandle createTextMarkupAnnot(QPDF& pdf, QPDFObjectHandle pageDict, const PdfTextMarkup& m,
-                                       const PdfPageTransform& tf, const std::string& modDate) {
-    if (m.quads.empty()) {
-        return QPDFObjectHandle::newNull();
-    }
-    std::vector<std::array<double, 4>> pdfRects;
-    QPDFObjectHandle quadArr = QPDFObjectHandle::newArray();
-    double rx1 = 1e30, ry1 = 1e30, rx2 = -1e30, ry2 = -1e30;
+void convertMarkupQuadsToPdf(const PdfTextMarkup& m, const PdfPageTransform& tf,
+                             std::vector<std::array<double, 4>>& outPdfRects, QPDFObjectHandle& outQuadArr,
+                             double& outRx1, double& outRy1, double& outRx2, double& outRy2) {
+    outPdfRects.clear();
+    outQuadArr = QPDFObjectHandle::newArray();
+    outRx1 = 1e30;
+    outRy1 = 1e30;
+    outRx2 = -1e30;
+    outRy2 = -1e30;
 
     for (const auto& q: m.quads) {
         const auto p1 = tf.toPdf(q.x1, q.y1);
@@ -378,21 +380,40 @@ QPDFObjectHandle createTextMarkupAnnot(QPDF& pdf, QPDFObjectHandle pageDict, con
         if (x2 - x1 < 0.2 || y2 - y1 < 0.2) {
             continue;
         }
-        pdfRects.push_back({x1, y1, x2, y2});
-        rx1 = std::min(rx1, x1);
-        ry1 = std::min(ry1, y1);
-        rx2 = std::max(rx2, x2);
-        ry2 = std::max(ry2, y2);
+        outPdfRects.push_back({x1, y1, x2, y2});
+        outRx1 = std::min(outRx1, x1);
+        outRy1 = std::min(outRy1, y1);
+        outRx2 = std::max(outRx2, x2);
+        outRy2 = std::max(outRy2, y2);
         // PDF 1.7 /QuadPoints order: top-left, top-right, bottom-left, bottom-right
-        quadArr.appendItem(QPDFObjectHandle::newReal(x1, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(y2, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(x2, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(y2, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(x1, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(y1, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(x2, 3));
-        quadArr.appendItem(QPDFObjectHandle::newReal(y1, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(x1, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(y2, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(x2, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(y2, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(x1, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(y1, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(x2, 3));
+        outQuadArr.appendItem(QPDFObjectHandle::newReal(y1, 3));
     }
+
+    if (!outPdfRects.empty()) {
+        const double pad = (m.kind == PdfMarkupKind::Highlight) ? 1.0 : 1.5;
+        outRx1 -= pad;
+        outRy1 -= pad;
+        outRx2 += pad;
+        outRy2 += pad;
+    }
+}
+
+QPDFObjectHandle createTextMarkupAnnot(QPDF& pdf, QPDFObjectHandle pageDict, const PdfTextMarkup& m,
+                                       const PdfPageTransform& tf, const std::string& modDate) {
+    if (m.quads.empty()) {
+        return QPDFObjectHandle::newNull();
+    }
+    std::vector<std::array<double, 4>> pdfRects;
+    QPDFObjectHandle quadArr;
+    double rx1 = 0.0, ry1 = 0.0, rx2 = 0.0, ry2 = 0.0;
+    convertMarkupQuadsToPdf(m, tf, pdfRects, quadArr, rx1, ry1, rx2, ry2);
     if (pdfRects.empty()) {
         return QPDFObjectHandle::newNull();
     }
@@ -400,11 +421,6 @@ QPDFObjectHandle createTextMarkupAnnot(QPDF& pdf, QPDFObjectHandle pageDict, con
     const char* subtype = (m.kind == PdfMarkupKind::Highlight) ? "/Highlight"
                           : (m.kind == PdfMarkupKind::Underline) ? "/Underline"
                                                                  : "/StrikeOut";
-    const double pad = (m.kind == PdfMarkupKind::Highlight) ? 1.0 : 1.5;
-    rx1 -= pad;
-    ry1 -= pad;
-    rx2 += pad;
-    ry2 += pad;
 
     QPDFObjectHandle annot = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary());
     annot.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
@@ -1038,7 +1054,44 @@ void syncNativeInkIntoDocument(Document* doc, const std::vector<PageInkSnapshot>
             }
         }
 
-        // Match Xournal++ strokes in the exact same traversal order used during save
+        // Match Xournal++ strokes in the exact same traversal order used during save (including hidden layers).
+        // First pass: validate that surviving external xopp-ink-* seqs align cleanly with unbaked visible strokes.
+        std::unordered_set<size_t> visibleUnbakedSeqs;
+        size_t totalDocStrokes = 0;
+        for (size_t i = 0; i < doc->getPageCount(); i++) {
+            PageRef p = doc->getPage(i);
+            for (const Layer* layer: p->getLayersView()) {
+                const bool visible = layer->isVisible();
+                for (const auto& elemPtr: layer->getElementsView()) {
+                    if (elemPtr->getType() != ELEMENT_STROKE) {
+                        continue;
+                    }
+                    const auto* stroke = static_cast<const Stroke*>(elemPtr);
+                    if (stroke->getPointCount() < 2) {
+                        continue;
+                    }
+                    const size_t mySeq = totalDocStrokes++;
+                    if (visible && bakedSeqs.count(mySeq) == 0) {
+                        visibleUnbakedSeqs.insert(mySeq);
+                    }
+                }
+            }
+        }
+
+        bool canInferDeletion = true;
+        for (const auto& [extSeq, _]: survivingBySeq) {
+            if (visibleUnbakedSeqs.count(extSeq) == 0) {
+                // Sequence drifted onto a hidden/baked stroke or out of bounds (e.g. legacy file without layer visible flag).
+                g_warning("InplacePdfPersistence: Detected Ink seq mismatch (seq=%zu, totalStrokes=%zu, visibleUnbaked=%zu); skipping deletion inference.",
+                          extSeq, totalDocStrokes, visibleUnbakedSeqs.size());
+                canInferDeletion = false;
+                break;
+            }
+        }
+        if (canInferDeletion && survivingBySeq.size() > visibleUnbakedSeqs.size()) {
+            canInferDeletion = false;
+        }
+
         size_t seq = 0;
         for (size_t i = 0; i < doc->getPageCount(); i++) {
             PageRef p = doc->getPage(i);
@@ -1050,9 +1103,7 @@ void syncNativeInkIntoDocument(Document* doc, const std::vector<PageInkSnapshot>
                                                 PdfPageTransform{};
 
             for (Layer* layer: p->getLayers()) {
-                if (!layer->isVisible()) {
-                    continue;
-                }
+                const bool layerVisible = layer->isVisible();
                 std::vector<const Element*> toRemove;
                 std::vector<std::unique_ptr<Stroke>> toAdd;
 
@@ -1066,14 +1117,16 @@ void syncNativeInkIntoDocument(Document* doc, const std::vector<PageInkSnapshot>
                     }
 
                     const size_t mySeq = seq++;
-                    if (bakedSeqs.count(mySeq) != 0) {
-                        // Intentionally baked into /XoppFx* for true Z-order under images/text
+                    if (!layerVisible || bakedSeqs.count(mySeq) != 0) {
+                        // Hidden layer or intentionally baked into /XoppFx* for Z-order / opacity / blend fidelity.
                         continue;
                     }
                     auto it = survivingBySeq.find(mySeq);
                     if (it == survivingBySeq.end()) {
-                        // Deleted in an external PDF reader!
-                        toRemove.push_back(stroke);
+                        if (canInferDeletion) {
+                            // Deleted in an external PDF reader!
+                            toRemove.push_back(stroke);
+                        }
                         continue;
                     }
 
@@ -1270,32 +1323,129 @@ void syncTextMarkupsIntoDocument(Document* doc, const std::vector<PageInkSnapsho
     doc->unlock();
 }
 
-struct LastNonStrokePos {
-    size_t layerIdx = npos;
-    size_t elemIdx = npos;
-    bool valid() const { return layerIdx != npos && elemIdx != npos; }
+struct PageOverlayPlan {
+    bool hasNonStroke = false;
+    bool hasBlendModeLayer = false;
+    std::unordered_set<const Stroke*> bakedStrokes;
+    std::vector<size_t> bakedSeqs;
+    std::vector<size_t> hiddenSeqs;
 };
 
-LastNonStrokePos findLastNonStrokeElementPos(ConstPageRef p) {
-    LastNonStrokePos last;
-    size_t li = 0;
-    for (const Layer* layer: p->getLayersView()) {
-        if (layer->isVisible()) {
-            size_t ei = 0;
-            for (const auto& elem: layer->getElementsView()) {
-                if (elem->getType() != ELEMENT_STROKE) {
-                    last.layerIdx = li;
-                    last.elemIdx = ei;
-                }
-                ++ei;
-            }
-        }
-        ++li;
-    }
-    return last;
+bool rectsIntersectPadded(const xoj::util::Rectangle<double>& a, const xoj::util::Rectangle<double>& b,
+                          double pad = 0.5) {
+    return (a.x - pad) < (b.x + b.width + pad) && (a.x + a.width + pad) > (b.x - pad) &&
+           (a.y - pad) < (b.y + b.height + pad) && (a.y + a.height + pad) > (b.y - pad);
 }
 
-bool pageHasNonStrokeOverlayContent(ConstPageRef p) {
+PageOverlayPlan computePageOverlayPlan(ConstPageRef p, size_t& ioGlobalSeq) {
+    struct OrderedElem {
+        size_t order = 0;
+        const Stroke* stroke = nullptr;
+        size_t seq = npos;
+        xoj::util::Rectangle<double> bbox{};
+        bool baked = false;
+    };
+
+    PageOverlayPlan plan;
+    std::vector<OrderedElem> elems;
+    std::vector<size_t> nonStrokeIndices;
+    std::vector<size_t> strokeIndices;
+
+    size_t order = 0;
+    for (const Layer* layer: p->getLayersView()) {
+        const bool visible = layer->isVisible();
+        const bool forceBakeLayer =
+                visible && (layer->getOpacity() < 0.999 || layer->getBlendMode() != Layer::BlendMode::Normal);
+        if (visible && layer->getBlendMode() != Layer::BlendMode::Normal) {
+            plan.hasBlendModeLayer = true;
+        }
+        for (const auto& elem: layer->getElementsView()) {
+            if (elem->getType() == ELEMENT_STROKE) {
+                const auto* s = static_cast<const Stroke*>(elem);
+                if (s->getPointCount() < 2) {
+                    continue;
+                }
+                const size_t mySeq = ioGlobalSeq++;
+                if (!visible) {
+                    // Hidden layers keep global seq alignment without entering the overlay or /Annots.
+                    plan.hiddenSeqs.push_back(mySeq);
+                    continue;
+                }
+                OrderedElem rec;
+                rec.order = order++;
+                rec.bbox = elem->getBoundingBox();
+                rec.stroke = s;
+                rec.seq = mySeq;
+                rec.baked = forceBakeLayer;
+                strokeIndices.push_back(elems.size());
+                elems.push_back(rec);
+            } else {
+                if (!visible) {
+                    continue;
+                }
+                OrderedElem rec;
+                rec.order = order++;
+                rec.bbox = elem->getBoundingBox();
+                plan.hasNonStroke = true;
+                nonStrokeIndices.push_back(elems.size());
+                elems.push_back(rec);
+            }
+        }
+    }
+
+    if (strokeIndices.empty()) {
+        return plan;
+    }
+
+    // Seed: strokes below an overlapping non-stroke element, or already force-baked by translucent/blend layers.
+    bool changed = false;
+    for (size_t si: strokeIndices) {
+        auto& sRec = elems[si];
+        if (sRec.baked) {
+            changed = true;
+            continue;
+        }
+        for (size_t ni: nonStrokeIndices) {
+            const auto& nRec = elems[ni];
+            if (nRec.order > sRec.order && rectsIntersectPadded(sRec.bbox, nRec.bbox)) {
+                sRec.baked = true;
+                changed = true;
+                break;
+            }
+        }
+    }
+
+    // Transitive closure to fixed point: strokes below a baked stroke whose bboxes intersect
+    // must also be baked so /Annots never renders above content already baked into /XoppFx*.
+    while (changed) {
+        changed = false;
+        for (size_t si: strokeIndices) {
+            auto& sRec = elems[si];
+            if (sRec.baked) {
+                continue;
+            }
+            for (size_t bi: strokeIndices) {
+                const auto& bRec = elems[bi];
+                if (bRec.baked && bRec.order > sRec.order && rectsIntersectPadded(sRec.bbox, bRec.bbox)) {
+                    sRec.baked = true;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (size_t si: strokeIndices) {
+        const auto& sRec = elems[si];
+        if (sRec.baked) {
+            plan.bakedStrokes.insert(sRec.stroke);
+            plan.bakedSeqs.push_back(sRec.seq);
+        }
+    }
+    return plan;
+}
+
+bool pageNeedsOverlay(ConstPageRef p, const PageOverlayPlan& plan) {
     const size_t bgNo = p->getPdfPageNr();
     if (bgNo == npos) {
         return true;
@@ -1304,43 +1454,19 @@ bool pageHasNonStrokeOverlayContent(ConstPageRef p) {
     if (fmt != PageTypeFormat::Pdf && fmt != PageTypeFormat::Plain) {
         return true;
     }
-    return findLastNonStrokeElementPos(p).valid();
-}
-
-std::unordered_set<size_t> collectBakedStrokeSeqs(const Document* doc) {
-    std::unordered_set<size_t> baked;
-    size_t seq = 0;
-    for (size_t i = 0; i < doc->getPageCount(); ++i) {
-        ConstPageRef p = doc->getPage(i);
-        const LastNonStrokePos last = findLastNonStrokeElementPos(p);
-        size_t li = 0;
-        for (const Layer* layer: p->getLayersView()) {
-            if (layer->isVisible()) {
-                size_t ei = 0;
-                for (const auto& elem: layer->getElementsView()) {
-                    if (elem->getType() == ELEMENT_STROKE) {
-                        const auto* stroke = static_cast<const Stroke*>(elem);
-                        if (stroke->getPointCount() >= 2) {
-                            const size_t mySeq = seq++;
-                            const bool isBeforeOrAtLast =
-                                    last.valid() && (li < last.layerIdx || (li == last.layerIdx && ei <= last.elemIdx));
-                            if (isBeforeOrAtLast) {
-                                baked.insert(mySeq);
-                            }
-                        }
-                    }
-                    ++ei;
-                }
-            }
-            ++li;
-        }
-    }
-    return baked;
+    return plan.hasNonStroke || !plan.bakedStrokes.empty();
 }
 
 struct PageRenderEntry {
     bool hasOverlay = false;
     size_t pdfBgPageNr = npos;
+};
+
+struct OverlaySliceMeta {
+    size_t docPageIdx = 0;
+    size_t pdfBgPageNr = npos;
+    Layer::BlendMode blendMode = Layer::BlendMode::Normal;
+    double opacity = 1.0;  // Applied via ExtGState /ca /CA when blendMode != Normal
 };
 
 static cairo_status_t writeToStringStream(void* closure, const unsigned char* data, unsigned int length) {
@@ -1354,7 +1480,8 @@ public:
     MemoryCairoPdfExport(const Document* doc, ProgressListener* progressListener):
             XojCairoPdfExport(doc, progressListener) {}
 
-    bool renderNonStrokeOverlayStream(std::stringstream& outStream, std::vector<PageRenderEntry>& outEntries) {
+    bool renderNonStrokeOverlayStream(std::stringstream& outStream, std::vector<OverlaySliceMeta>& outSlices,
+                                      std::unordered_set<size_t>& outBakedSeqs) {
         this->surface = cairo_pdf_surface_create_for_stream(writeToStringStream, &outStream, 0, 0);
         this->cr = cairo_create(this->surface);
         configureCairoFontOptions();
@@ -1364,20 +1491,34 @@ public:
         }
 
         const size_t pageCount = doc->getPageCount();
-        outEntries.clear();
-        outEntries.reserve(pageCount);
+        outSlices.clear();
+        outSlices.reserve(pageCount);
+        outBakedSeqs.clear();
         bool renderedAny = false;
+        size_t globalSeq = 0;
 
         for (size_t i = 0; i < pageCount; i++) {
             PageRef p = doc->getPage(i);
             const size_t bgNo = p->getPdfPageNr();
-            if (pageHasNonStrokeOverlayContent(p)) {
-                exportNonStrokePage(p, bgNo == npos);
-                outEntries.push_back({true, bgNo});
-                renderedAny = true;
-            } else {
-                outEntries.push_back({false, bgNo});
+            const PageOverlayPlan plan = computePageOverlayPlan(p, globalSeq);
+            for (size_t seq: plan.bakedSeqs) {
+                outBakedSeqs.insert(seq);
             }
+            for (size_t seq: plan.hiddenSeqs) {
+                // Hidden strokes are omitted from /Annots, so mark them as non-exported to prevent deletion inference.
+                outBakedSeqs.insert(seq);
+            }
+            if (!pageNeedsOverlay(p, plan)) {
+                continue;
+            }
+            if (bgNo != npos && plan.hasBlendModeLayer) {
+                // Preserve exact painter's order across Normal and Multiply/Screen layers over the base PDF.
+                exportSplitSlicesForPdfBgPage(i, bgNo, p, plan, outSlices);
+            } else {
+                exportNonStrokePage(p, plan, bgNo == npos);
+                outSlices.push_back({i, bgNo, Layer::BlendMode::Normal, 1.0});
+            }
+            renderedAny = true;
         }
 
         if (!endPdf()) {
@@ -1391,7 +1532,124 @@ public:
     }
 
 private:
-    void exportNonStrokePage(ConstPageRef p, bool forcePaperColor) {
+    static std::vector<const Element*> collectLayerDrawList(const Layer* layer, const PageOverlayPlan& plan) {
+        std::vector<const Element*> toDraw;
+        for (const auto& elem: layer->getElementsView()) {
+            if (elem->getType() != ELEMENT_STROKE) {
+                toDraw.push_back(elem);
+            } else {
+                const auto* s = static_cast<const Stroke*>(elem);
+                if (plan.bakedStrokes.count(s) != 0) {
+                    toDraw.push_back(elem);
+                }
+            }
+        }
+        return toDraw;
+    }
+
+    static cairo_operator_t toCairoOperator(Layer::BlendMode mode) {
+        if (mode == Layer::BlendMode::Multiply) {
+            return CAIRO_OPERATOR_MULTIPLY;
+        }
+        if (mode == Layer::BlendMode::Screen) {
+            return CAIRO_OPERATOR_SCREEN;
+        }
+        return CAIRO_OPERATOR_OVER;
+    }
+
+    void drawLayerSlice(const Layer* layer, const std::vector<const Element*>& toDraw, xoj::view::Context& ctx,
+                        bool applyBlendAndOpacity) {
+        const double layerOpacity = std::clamp(layer->getOpacity(), 0.05, 1.0);
+        const Layer::BlendMode blendMode = layer->getBlendMode();
+        const bool useLayerGroup =
+                applyBlendAndOpacity && (layerOpacity < 0.999 || blendMode != Layer::BlendMode::Normal);
+        if (useLayerGroup) {
+            cairo_save(this->cr);
+            cairo_push_group(this->cr);
+        }
+        for (const Element* elem: toDraw) {
+            auto elemView = xoj::view::ElementView::createFromElement(elem);
+            if (elemView) {
+                elemView->draw(ctx);
+            }
+        }
+        if (useLayerGroup) {
+            cairo_pop_group_to_source(this->cr);
+            cairo_set_operator(this->cr, toCairoOperator(blendMode));
+            cairo_paint_with_alpha(this->cr, layerOpacity);
+            cairo_restore(this->cr);
+        }
+    }
+
+    void exportSplitSlicesForPdfBgPage(size_t docPageIdx, size_t bgNo, ConstPageRef p, const PageOverlayPlan& plan,
+                                       std::vector<OverlaySliceMeta>& outSlices) {
+        auto flushNormalBatch = [&](const std::vector<std::pair<const Layer*, std::vector<const Element*>>>& batch,
+                                    bool includeBg) {
+            if (batch.empty() && !includeBg) {
+                return;
+            }
+            cairo_pdf_surface_set_size(this->surface, p->getWidth(), p->getHeight());
+            DocumentView view;
+            cairo_save(this->cr);
+            view.initDrawing(p, this->cr, true);
+            if (includeBg) {
+                xoj::view::BackgroundFlags flags;
+                flags.showPDF = xoj::view::HIDE_PDF_BACKGROUND;
+                flags.showImage = xoj::view::SHOW_IMAGE_BACKGROUND;
+                flags.showRuling = xoj::view::SHOW_RULING_BACKGROUND;
+                flags.forceBackgroundColor = xoj::view::DONT_FORCE_BACKGROUND_COLOR;
+                view.drawBackground(flags);
+            }
+            xoj::view::Context ctx{this->cr, xoj::view::NORMAL_NON_AUDIO, xoj::view::HIDE_CURRENT_EDITING,
+                                   xoj::view::NORMAL_COLOR, p->getHighlighterOperator()};
+            for (const auto& [layer, toDraw]: batch) {
+                drawLayerSlice(layer, toDraw, ctx, true);
+            }
+            view.finializeDrawing();
+            cairo_show_page(this->cr);
+            cairo_restore(this->cr);
+            outSlices.push_back({docPageIdx, bgNo, Layer::BlendMode::Normal, 1.0});
+        };
+
+        std::vector<std::pair<const Layer*, std::vector<const Element*>>> pendingNormal;
+        const PageTypeFormat fmt = p->getBackgroundType().format;
+        bool needBg = (fmt != PageTypeFormat::Pdf && fmt != PageTypeFormat::Plain);
+
+        for (const Layer* layer: p->getLayersView()) {
+            if (!layer->isVisible()) {
+                continue;
+            }
+            auto toDraw = collectLayerDrawList(layer, plan);
+            if (toDraw.empty()) {
+                continue;
+            }
+            const Layer::BlendMode mode = layer->getBlendMode();
+            if (mode == Layer::BlendMode::Normal) {
+                pendingNormal.emplace_back(layer, std::move(toDraw));
+                continue;
+            }
+            flushNormalBatch(pendingNormal, needBg);
+            pendingNormal.clear();
+            needBg = false;
+
+            // Emit blend-mode layer into its own Isolated Form XObject; outer /ExtGState applies /BM and /ca /CA.
+            cairo_pdf_surface_set_size(this->surface, p->getWidth(), p->getHeight());
+            DocumentView view;
+            cairo_save(this->cr);
+            view.initDrawing(p, this->cr, true);
+            xoj::view::Context ctx{this->cr, xoj::view::NORMAL_NON_AUDIO, xoj::view::HIDE_CURRENT_EDITING,
+                                   xoj::view::NORMAL_COLOR, p->getHighlighterOperator()};
+            drawLayerSlice(layer, toDraw, ctx, false);
+            view.finializeDrawing();
+            cairo_show_page(this->cr);
+            cairo_restore(this->cr);
+            outSlices.push_back({docPageIdx, bgNo, mode, std::clamp(layer->getOpacity(), 0.05, 1.0)});
+        }
+
+        flushNormalBatch(pendingNormal, needBg);
+    }
+
+    void exportNonStrokePage(ConstPageRef p, const PageOverlayPlan& plan, bool forcePaperColor) {
         cairo_pdf_surface_set_size(this->surface, p->getWidth(), p->getHeight());
 
         DocumentView view;
@@ -1408,41 +1666,16 @@ private:
 
         xoj::view::Context ctx{this->cr, xoj::view::NORMAL_NON_AUDIO, xoj::view::HIDE_CURRENT_EDITING,
                                xoj::view::NORMAL_COLOR, p->getHighlighterOperator()};
-        const LastNonStrokePos last = findLastNonStrokeElementPos(p);
-        if (last.valid()) {
-            size_t li = 0;
+        if (plan.hasNonStroke || !plan.bakedStrokes.empty()) {
             for (const Layer* layer: p->getLayersView()) {
                 if (!layer->isVisible()) {
-                    ++li;
                     continue;
                 }
-                if (li > last.layerIdx) {
-                    break;
+                auto toDraw = collectLayerDrawList(layer, plan);
+                if (toDraw.empty()) {
+                    continue;
                 }
-                const double layerOpacity = std::clamp(layer->getOpacity(), 0.05, 1.0);
-                const bool useLayerGroup = (layerOpacity < 0.999);
-                if (useLayerGroup) {
-                    cairo_save(this->cr);
-                    cairo_push_group(this->cr);
-                }
-                size_t ei = 0;
-                for (const auto& elem: layer->getElementsView()) {
-                    if (li == last.layerIdx && ei > last.elemIdx) {
-                        break;
-                    }
-                    auto elemView = xoj::view::ElementView::createFromElement(elem);
-                    if (elemView) {
-                        elemView->draw(ctx);
-                    }
-                    ++ei;
-                }
-                if (useLayerGroup) {
-                    cairo_pop_group_to_source(this->cr);
-                    cairo_set_operator(this->cr, CAIRO_OPERATOR_OVER);
-                    cairo_paint_with_alpha(this->cr, layerOpacity);
-                    cairo_restore(this->cr);
-                }
-                ++li;
+                drawLayerSlice(layer, toDraw, ctx, true);
             }
         }
 
@@ -1962,6 +2195,77 @@ bool openEditablePdf(Control* control, const fs::path& pdfPath, std::unique_ptr<
     return true;
 }
 
+bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, const fs::path& autosaveXoppPath,
+                                    std::unique_ptr<Document>& outDoc, std::string& outError) {
+    std::string rawBytes;
+    if (!readFileBytes(pdfPath, rawBytes, outError)) {
+        return false;
+    }
+
+    std::string cleanBytes;
+#ifdef ENABLE_QPDF
+    try {
+        QPDF qpdf;
+        qpdf.processMemoryFile("input-pdf", rawBytes.data(), rawBytes.size());
+
+        std::vector<PageInkSnapshot> pageInks;
+        std::unordered_set<size_t> bakedSeqs;
+        bool hasAnyInk = false;
+        bool hasAnyNotes = false;
+        bool hasAnyMarkups = false;
+        bool hasCleanPages = false;
+        inspectAndStripPdfArtifacts(qpdf, true, pageInks, bakedSeqs, hasAnyInk, hasAnyNotes, hasAnyMarkups,
+                                    hasCleanPages);
+        if (hasCleanPages) {
+            cleanBytes = writeQpdfToMemory(qpdf);
+        }
+    } catch (const std::exception& e) {
+        g_warning("InplacePdfPersistence: Failed stripping PDF baseline during autosave restore (%s); falling back to raw bytes.",
+                  e.what());
+        cleanBytes.clear();
+    }
+#endif
+
+    try {
+        LoadHandler loader;
+        auto restored = loader.loadDocument(autosaveXoppPath);
+        if (!restored) {
+            outError = "Failed to load autosave document.";
+            return false;
+        }
+
+        const std::string& baseBytes = cleanBytes.empty() ? rawBytes : cleanBytes;
+        if (!baseBytes.empty()) {
+            if (!restored->readPdf(pdfPath, /*initPages=*/false, /*attachToDocument=*/false,
+                                   std::make_unique<std::string>(baseBytes))) {
+                outError = restored->getLastErrorMsg();
+                return false;
+            }
+            const size_t bgCount = restored->getPdfPageCount();
+            for (size_t i = 0; i < restored->getPageCount(); ++i) {
+                PageRef p = restored->getPage(i);
+                const size_t bgNo = p->getPdfPageNr();
+                if (bgNo != npos && bgNo >= bgCount) {
+                    g_warning("InplacePdfPersistence: Autosave page %zu references out-of-range PDF page %zu (count=%zu); converting to plain page.",
+                              i, bgNo, bgCount);
+                    p->setBackgroundType(PageType{PageTypeFormat::Plain});
+                }
+            }
+        }
+
+        restored->setCleanBasePdfData(std::move(cleanBytes));
+        restored->setOriginalPdfData(std::move(rawBytes));
+        restored->setFilepath(pdfPath);
+        restored->setCreateBackupOnSave(false);
+        (void)control;
+        outDoc = std::move(restored);
+        return true;
+    } catch (const std::exception& e) {
+        outError = e.what();
+        return false;
+    }
+}
+
 bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::string& outError) {
 #ifndef ENABLE_QPDF
     (void)control;
@@ -1972,34 +2276,44 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
     Document* doc = control->getDocument();
 
     try {
-        // Step 1: Collect base PDF bytes and render only non-Stroke overlays (text, images, inserted pages)
-        std::string baseBytes;
+        // Step 1: Borrow read-only base PDF bytes (no multi-hundred-MB copy) and render only non-Stroke/occluded overlays
+        std::string diskBaseBytes;
+        const std::string* baseBytesPtr = nullptr;
         std::string xmlStr;
         std::stringstream overlayStream;
+        std::vector<OverlaySliceMeta> overlaySlices;
         std::vector<PageRenderEntry> entries;
+        std::unordered_set<size_t> bakedSeqs;
         bool hasAnyPdfBgPage = false;
         bool pagesReorderedOrFiltered = false;
 
         doc->lock_shared();
         const size_t pageCount = doc->getPageCount();
+        entries.reserve(pageCount);
         for (size_t i = 0; i < pageCount; i++) {
             const size_t bgNo = doc->getPage(i)->getPdfPageNr();
+            entries.push_back({false, bgNo});
             if (bgNo != npos) {
                 hasAnyPdfBgPage = true;
             }
         }
 
         if (hasAnyPdfBgPage) {
-            baseBytes = doc->getCleanBasePdfData();
-            if (baseBytes.empty()) {
+            const std::string& cachedBase = doc->getCleanBasePdfData();
+            if (!cachedBase.empty()) {
+                baseBytesPtr = &cachedBase;
+            } else {
                 fs::path srcPdf = doc->getPdfFilepath();
                 if (!srcPdf.empty() && fs::exists(srcPdf)) {
-                    readFileBytes(srcPdf, baseBytes, outError);
+                    readFileBytes(srcPdf, diskBaseBytes, outError);
+                    if (!diskBaseBytes.empty()) {
+                        baseBytesPtr = &diskBaseBytes;
+                    }
                 }
             }
         }
 
-        if (hasAnyPdfBgPage && !baseBytes.empty()) {
+        if (hasAnyPdfBgPage && baseBytesPtr && !baseBytesPtr->empty()) {
             size_t expected = 0;
             for (size_t i = 0; i < pageCount; i++) {
                 const size_t bgNo = doc->getPage(i)->getPdfPageNr();
@@ -2017,7 +2331,7 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
         }
 
         MemoryCairoPdfExport exporter(doc, control->getProgressListener());
-        if (!exporter.renderNonStrokeOverlayStream(overlayStream, entries)) {
+        if (!exporter.renderNonStrokeOverlayStream(overlayStream, overlaySlices, bakedSeqs)) {
             outError = exporter.getLastError();
             doc->unlock_shared();
             return false;
@@ -2025,13 +2339,18 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
         doc->unlock_shared();
 
         // Step 2: Build clean aligned base QPDF in memory
-        QPDF background;
+        auto backgroundHolder = std::make_unique<QPDF>();
         std::string updatedCleanBaseBytes;
-        if (hasAnyPdfBgPage && !baseBytes.empty()) {
-            background.processMemoryFile("base-pdf", baseBytes.data(), baseBytes.size());
+        if (hasAnyPdfBgPage && baseBytesPtr && !baseBytesPtr->empty()) {
+            backgroundHolder->processMemoryFile("base-pdf", baseBytesPtr->data(), baseBytesPtr->size());
             if (pagesReorderedOrFiltered) {
-                reorderOrBuildBackgroundPages(background, entries);
-                updatedCleanBaseBytes = writeQpdfToMemory(background);
+                reorderOrBuildBackgroundPages(*backgroundHolder, entries);
+                updatedCleanBaseBytes = writeQpdfToMemory(*backgroundHolder);
+
+                // Detach QPDF from old cachedBase buffer before doc->setCleanBasePdfData() replaces it.
+                backgroundHolder = std::make_unique<QPDF>();
+                backgroundHolder->processMemoryFile("reordered-base-pdf", updatedCleanBaseBytes.data(),
+                                                    updatedCleanBaseBytes.size());
 
                 doc->lock();
                 size_t newIdx = 0;
@@ -2048,8 +2367,9 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                 doc->unlock();
             }
         } else {
-            background.emptyPDF();
+            backgroundHolder->emptyPDF();
         }
+        QPDF& background = *backgroundHolder;
 
         // Serialize XML project state AFTER any page index normalization above
         doc->lock_shared();
@@ -2078,53 +2398,115 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
             for (auto& p: overlayPages) {
                 auto xobj = p.getFormXObjectForPage();
                 QPDFObjectHandle xobjDict = xobj.getDict();
-                if (xobjDict.hasKey("/Group") && xobjDict.getKey("/Group").isDictionary()) {
-                    xobjDict.getKey("/Group").removeKey("/I");
-                }
+                // Use an Isolated Transparency Group so translucent layers/highlighters composite cleanly over PDF content.
+                QPDFObjectHandle groupDict = QPDFObjectHandle::newDictionary();
+                groupDict.replaceKey("/S", QPDFObjectHandle::newName("/Transparency"));
+                groupDict.replaceKey("/I", QPDFObjectHandle::newBool(true));
+                groupDict.replaceKey("/CS", QPDFObjectHandle::newName("/DeviceRGB"));
+                xobjDict.replaceKey("/Group", groupDict);
                 overlayXObjects.push_back(xobj);
             }
 
-            size_t overlayIdx = 0;
+            // Track original PDF page indices before any inserted blank pages shift getAllPages().
+            const auto basePdfPages = background.getAllPages();
+            std::vector<QPDFObjectHandle> docPageTargets(pageCount, QPDFObjectHandle::newNull());
+            {
+                size_t bgCursor = 0;
+                for (size_t i = 0; i < pageCount; ++i) {
+                    if (entries[i].pdfBgPageNr != npos && bgCursor < basePdfPages.size()) {
+                        docPageTargets[i] = basePdfPages[bgCursor++];
+                    }
+                }
+            }
+
             QPDFPageDocumentHelper bgHelper(background);
-            for (size_t n = 0; n < entries.size(); n++) {
-                const auto& entry = entries[n];
-                if (!entry.hasOverlay) {
+            std::vector<QPDFObjectHandle> finalDocPages(pageCount, QPDFObjectHandle::newNull());
+            for (size_t i = 0; i < pageCount; ++i) {
+                finalDocPages[i] = docPageTargets[i];
+            }
+
+            // First pass: insert any new non-PDF pages in document order.
+            for (size_t sliceIdx = 0; sliceIdx < overlaySlices.size() && sliceIdx < overlayXObjects.size(); ++sliceIdx) {
+                const auto& slice = overlaySlices[sliceIdx];
+                if (slice.pdfBgPageNr != npos) {
                     continue;
                 }
-                if (entry.pdfBgPageNr != npos) {
-                    auto allPages = background.getAllPages();
-                    QPDFPageObjectHelper page(allPages[n]);
-
-                    QPDFObjectHandle resources = page.getAttribute("/Resources", true);
-                    int minSuffix = 1;
-                    std::string xobjName = resources.getUniqueResourceName("/XoppFx", minSuffix);
-                    auto localXObj = background.copyForeignObject(overlayXObjects[overlayIdx]);
-
-                    QPDFMatrix m;
-                    std::string content =
-                            page.placeFormXObject(localXObj, xobjName, page.getCropBox().getArrayAsRectangle(), m);
-                    if (!content.empty()) {
-                        resources.mergeResources("<< /XObject << >> >>"_qpdf);
-                        resources.getKey("/XObject").replaceKey(xobjName, localXObj);
-
-                        QPDFObjectHandle preStream = background.newStream("q\n");
-                        preStream.getDict().replaceKey(KEY_OVERLAY_TAG, QPDFObjectHandle::newBool(true));
-                        QPDFObjectHandle postStream = background.newStream("\nQ\n" + content);
-                        postStream.getDict().replaceKey(KEY_OVERLAY_TAG, QPDFObjectHandle::newBool(true));
-
-                        page.addPageContents(preStream, true);
-                        page.addPageContents(postStream, false);
-                    }
+                const size_t n = slice.docPageIdx;
+                QPDFPageObjectHelper inserted = overlayPages[sliceIdx];
+                inserted.getObjectHandle().replaceKey(KEY_INSERTED_PAGE_TAG, QPDFObjectHandle::newBool(true));
+                if (n == 0) {
+                    bgHelper.addPage(inserted, true);
                 } else {
-                    QPDFPageObjectHelper inserted = overlayPages[overlayIdx];
-                    inserted.getObjectHandle().replaceKey(KEY_INSERTED_PAGE_TAG, QPDFObjectHandle::newBool(true));
-                    if (n == 0) {
-                        bgHelper.addPage(inserted, true);
+                    QPDFObjectHandle prevObj = QPDFObjectHandle::newNull();
+                    for (size_t prev = n; prev > 0; --prev) {
+                        if (!finalDocPages[prev - 1].isNull()) {
+                            prevObj = finalDocPages[prev - 1];
+                            break;
+                        }
+                    }
+                    if (!prevObj.isNull()) {
+                        bgHelper.addPageAt(inserted, false, QPDFPageObjectHelper(prevObj));
                     } else {
-                        bgHelper.addPageAt(inserted, false, background.getAllPages()[n - 1]);
+                        bgHelper.addPage(inserted, true);
                     }
                 }
-                overlayIdx++;
+                finalDocPages[n] = inserted.getObjectHandle();
+            }
+
+            // Second pass: overlay Normal and BlendMode Form XObjects onto their PDF background pages in exact order.
+            std::unordered_set<size_t> wrappedPreStreamPages;
+            for (size_t sliceIdx = 0; sliceIdx < overlaySlices.size() && sliceIdx < overlayXObjects.size(); ++sliceIdx) {
+                const auto& slice = overlaySlices[sliceIdx];
+                if (slice.pdfBgPageNr == npos) {
+                    continue;
+                }
+                const size_t n = slice.docPageIdx;
+                if (n >= finalDocPages.size() || finalDocPages[n].isNull()) {
+                    continue;
+                }
+                QPDFPageObjectHelper page(finalDocPages[n]);
+                QPDFObjectHandle resources = page.getAttribute("/Resources", true);
+                int minSuffix = 1;
+                std::string xobjName = resources.getUniqueResourceName("/XoppFx", minSuffix);
+                auto localXObj = background.copyForeignObject(overlayXObjects[sliceIdx]);
+
+                QPDFMatrix m;
+                std::string content =
+                        page.placeFormXObject(localXObj, xobjName, page.getCropBox().getArrayAsRectangle(), m);
+                if (content.empty()) {
+                    continue;
+                }
+
+                resources.mergeResources("<< /XObject << >> >>"_qpdf);
+                resources.getKey("/XObject").replaceKey(xobjName, localXObj);
+
+                if (slice.blendMode != Layer::BlendMode::Normal) {
+                    resources.mergeResources("<< /ExtGState << >> >>"_qpdf);
+                    int gsSuffix = 1;
+                    std::string gsName = resources.getUniqueResourceName("/XoppGS", gsSuffix);
+                    QPDFObjectHandle gsDict = QPDFObjectHandle::newDictionary();
+                    gsDict.replaceKey("/Type", QPDFObjectHandle::newName("/ExtGState"));
+                    gsDict.replaceKey("/BM", QPDFObjectHandle::newName(
+                                                     slice.blendMode == Layer::BlendMode::Multiply ? "/Multiply" :
+                                                                                                     "/Screen"));
+                    gsDict.replaceKey("/ca", QPDFObjectHandle::newReal(slice.opacity, 3));
+                    gsDict.replaceKey("/CA", QPDFObjectHandle::newReal(slice.opacity, 3));
+                    resources.getKey("/ExtGState").replaceKey(gsName, gsDict);
+                    content = "q\n" + gsName + " gs\n" + content + "\nQ\n";
+                }
+
+                if (wrappedPreStreamPages.insert(n).second) {
+                    QPDFObjectHandle preStream = background.newStream("q\n");
+                    preStream.getDict().replaceKey(KEY_OVERLAY_TAG, QPDFObjectHandle::newBool(true));
+                    QPDFObjectHandle postStream = background.newStream("\nQ\n" + content);
+                    postStream.getDict().replaceKey(KEY_OVERLAY_TAG, QPDFObjectHandle::newBool(true));
+                    page.addPageContents(preStream, true);
+                    page.addPageContents(postStream, false);
+                } else {
+                    QPDFObjectHandle postStream = background.newStream("\n" + content);
+                    postStream.getDict().replaceKey(KEY_OVERLAY_TAG, QPDFObjectHandle::newBool(true));
+                    page.addPageContents(postStream, false);
+                }
             }
         }
 
@@ -2175,10 +2557,8 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                 }
             }
         }
-        std::unordered_set<size_t> bakedSeqs;
         {
             doc->lock_shared();
-            bakedSeqs = collectBakedStrokeSeqs(doc);
             auto finalPages = background.getAllPages();
             size_t seq = 0;
             const size_t totalPages = std::min(doc->getPageCount(), finalPages.size());
@@ -2212,9 +2592,7 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
 
                 bool addedAny = false;
                 for (const Layer* layer: p->getLayersView()) {
-                    if (!layer->isVisible()) {
-                        continue;
-                    }
+                    const bool layerVisible = layer->isVisible();
                     for (const auto& elem: layer->getElementsView()) {
                         if (elem->getType() != ELEMENT_STROKE) {
                             continue;
@@ -2224,7 +2602,7 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                             continue;
                         }
                         const size_t mySeq = seq++;
-                        if (bakedSeqs.count(mySeq) != 0) {
+                        if (!layerVisible || bakedSeqs.count(mySeq) != 0) {
                             continue;
                         }
                         QPDFObjectHandle annotRef =
@@ -2257,6 +2635,7 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                                                           QPDFObjectHandle::newReal(mk.color.red / 255.0, 4),
                                                           QPDFObjectHandle::newReal(mk.color.green / 255.0, 4),
                                                           QPDFObjectHandle::newReal(mk.color.blue / 255.0, 4)}));
+                                copied.replaceKey("/CA", QPDFObjectHandle::newReal(std::clamp(mk.opacity, 0.18, 1.0), 3));
                                 if (!mk.noteText.empty()) {
                                     copied.replaceKey("/Contents",
                                                       QPDFObjectHandle::newString(encodePdfUtf16BeBom(mk.noteText)));
@@ -2267,22 +2646,20 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                                     copied.replaceKey("/M", QPDFObjectHandle::newString(modDate));
                                 }
                                 std::vector<std::array<double, 4>> pdfRects;
-                                double rx1 = 1e30, ry1 = 1e30, rx2 = -1e30, ry2 = -1e30;
-                                for (const auto& q: mk.quads) {
-                                    const auto p1 = tf.toPdf(q.x1, q.y1);
-                                    const auto p2 = tf.toPdf(q.x2, q.y2);
-                                    const double x1 = std::min(p1.first, p2.first);
-                                    const double y1 = std::min(p1.second, p2.second);
-                                    const double x2 = std::max(p1.first, p2.first);
-                                    const double y2 = std::max(p1.second, p2.second);
-                                    pdfRects.push_back({x1, y1, x2, y2});
-                                    rx1 = std::min(rx1, x1);
-                                    ry1 = std::min(ry1, y1);
-                                    rx2 = std::max(rx2, x2);
-                                    ry2 = std::max(ry2, y2);
-                                }
+                                QPDFObjectHandle quadArr;
+                                double rx1 = 0.0, ry1 = 0.0, rx2 = 0.0, ry2 = 0.0;
+                                convertMarkupQuadsToPdf(mk, tf, pdfRects, quadArr, rx1, ry1, rx2, ry2);
                                 if (!pdfRects.empty()) {
+                                    copied.replaceKey("/Rect",
+                                                      QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
+                                                              QPDFObjectHandle::newReal(rx1, 2),
+                                                              QPDFObjectHandle::newReal(ry1, 2),
+                                                              QPDFObjectHandle::newReal(rx2, 2),
+                                                              QPDFObjectHandle::newReal(ry2, 2)}));
+                                    copied.replaceKey("/QuadPoints", quadArr);
                                     buildMarkupAppearanceStream(background, copied, mk, pdfRects, rx1, ry1, rx2, ry2);
+                                } else if (copied.hasKey("/AP")) {
+                                    copied.removeKey("/AP");
                                 }
                             }
                             addedAny = true;
@@ -2312,6 +2689,27 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                                 copyExternalAnnotCleanly(background, pageDict, itOrig->second, annotsList);
                         if (!copied.isNull()) {
                             if (note.dirty) {
+                                const auto p1 = tf.toPdf(note.x, note.y);
+                                const auto p2 = tf.toPdf(note.x + 20.0, note.y + 20.0);
+                                const double rx1 = std::min(p1.first, p2.first);
+                                const double ry1 = std::min(p1.second, p2.second);
+                                const double rx2 = std::max(p1.first, p2.first);
+                                const double ry2 = std::max(p1.second, p2.second);
+                                copied.replaceKey("/Rect",
+                                                  QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
+                                                          QPDFObjectHandle::newReal(rx1, 2),
+                                                          QPDFObjectHandle::newReal(ry1, 2),
+                                                          QPDFObjectHandle::newReal(rx2, 2),
+                                                          QPDFObjectHandle::newReal(ry2, 2)}));
+                                if (copied.hasKey("/Popup") && copied.getKey("/Popup").isDictionary()) {
+                                    QPDFObjectHandle popup = copied.getKey("/Popup");
+                                    popup.replaceKey("/Rect",
+                                                     QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
+                                                             QPDFObjectHandle::newReal(rx2 + 8.0, 2),
+                                                             QPDFObjectHandle::newReal(ry1 - 120.0, 2),
+                                                             QPDFObjectHandle::newReal(rx2 + 248.0, 2),
+                                                             QPDFObjectHandle::newReal(ry2 + 12.0, 2)}));
+                                }
                                 copied.replaceKey("/Contents",
                                                   QPDFObjectHandle::newString(encodePdfUtf16BeBom(note.noteText)));
                                 copied.replaceKey("/C",

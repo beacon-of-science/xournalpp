@@ -41,6 +41,7 @@ public:
     virtual ~DocumentBuilderInterface() = default;
 
     virtual void addDocument(std::u8string creator, int fileVersion) = 0;
+    virtual void setAutosaveMetadata(fs::path /*sourcePath*/, size_t /*sourcePages*/, long long /*sourceMtime*/) {}
     virtual void finalizeDocument() = 0;
     virtual void addPage(double width, double height) = 0;
     virtual void finalizePage() = 0;
@@ -54,6 +55,8 @@ public:
     virtual void addLayer(const std::optional<std::string_view>& name) = 0;
     virtual void setLayerOpacity(double) {}
     virtual void setLayerLocked(bool) {}
+    virtual void setLayerVisible(bool) {}
+    virtual void setLayerBlendMode(int) {}
     virtual void finalizeLayer() = 0;
     virtual void addStroke(StrokeTool tool, Color color, double width, int fill, StrokeCapStyle capStyle,
                            const LineStyle& lineStyle, fs::path filename, size_t timestamp) = 0;
@@ -81,6 +84,21 @@ public:
                          std::string url) = 0;
     virtual void setLinkContent(std::string contents) = 0;
     virtual void finalizeLink() = 0;
+
+    virtual void addStickyNote(std::string /*id*/, double /*x*/, double /*y*/, double /*anchorX1*/, double /*anchorY1*/,
+                               double /*anchorX2*/, double /*anchorY2*/, Color /*color*/, std::string /*author*/,
+                               std::string /*modDate*/, bool /*fromExternalPdf*/, bool /*isTranslationNote*/,
+                               bool /*dirty*/, std::string /*origPdfKey*/) {}
+    virtual void appendStickyNoteQuote(std::string_view /*quote*/) {}
+    virtual void appendStickyNoteText(std::string_view /*note*/) {}
+    virtual void finalizeStickyNote() {}
+
+    virtual void addTextMarkup(std::string /*id*/, int /*kind*/, Color /*color*/, double /*opacity*/,
+                               std::vector<double> /*quadCoords*/, std::string /*author*/, std::string /*modDate*/,
+                               bool /*fromExternalPdf*/, bool /*dirty*/, std::string /*origPdfKey*/) {}
+    virtual void appendTextMarkupQuote(std::string_view /*quote*/) {}
+    virtual void appendTextMarkupText(std::string_view /*note*/) {}
+    virtual void finalizeTextMarkup() {}
 
     /**
      * Store an error for retrieval through `getErrorMessages()` and print it

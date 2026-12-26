@@ -1,5 +1,6 @@
 #include "StrokeContour.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
@@ -110,7 +111,8 @@ static inline std::vector<ReturnOp> addSideToCairo(cairo_t* cr, It begin, It end
 template <bool forward>
 static inline void contourStrokeEnd(cairo_t* cr, const Point& endPoint, const Point& adjacentPoint) {
     double a = MathVect2(endPoint, adjacentPoint).argument();
-    cairo_arc(cr, endPoint.x, endPoint.y, .5 * (forward ? endPoint.z : adjacentPoint.z), a + M_PI_2, a - M_PI_2);
+    cairo_arc(cr, endPoint.x, endPoint.y, .5 * std::max(0.0, forward ? endPoint.z : adjacentPoint.z), a + M_PI_2,
+              a - M_PI_2);
 }
 
 void xoj::view::StrokeContour::addToCairo(cairo_t* cr) const {
@@ -279,7 +281,7 @@ double xoj::view::StrokeContourDashes::addToCairo(cairo_t* cr, double globalDash
     globalDashOffset += norm;
     dashSegment(cr, ops, dashoffset, dashIt, dashPattern, p1, p2, norm, a, on);
     if (on) {
-        cairo_arc(cr, p2.x, p2.y, .5 * p1.z, a + M_PI_2, a - M_PI_2);
+        cairo_arc(cr, p2.x, p2.y, .5 * std::max(0.0, p1.z), a + M_PI_2, a - M_PI_2);
         for (auto it = ops.rbegin(); it < ops.rend(); it++) {
             (*it)(cr);
         }
@@ -345,7 +347,7 @@ void xoj::view::StrokeContourDashes::drawDebug(cairo_t* cr) const {
     double a = v.argument();
     dashSegment<xtraFun>(cr, ops, dashoffset, dashIt, dashPattern, p1, p2, v.norm(), a, on);
     if (on) {
-        cairo_arc(cr, p2.x, p2.y, .5 * p1.z, a + M_PI_2, a - M_PI_2);
+        cairo_arc(cr, p2.x, p2.y, .5 * std::max(0.0, p1.z), a + M_PI_2, a - M_PI_2);
         for (auto it = ops.rbegin(); it < ops.rend(); it++) {
             (*it)(cr);
         }

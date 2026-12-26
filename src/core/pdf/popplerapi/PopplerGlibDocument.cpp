@@ -326,5 +326,5 @@ auto PopplerGlibDocument::getContentsIter() const -> XojPdfBookmarkIterator* {
         return nullptr;
     }
 
-    return new PopplerGlibPageBookmarkIterator(iter, document);
+    return new PopplerGlibPageBookmarkIterator(iter, document, mutex);
 }

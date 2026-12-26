@@ -48,7 +48,17 @@ void StrokeView::draw(const Context& ctx) const {
     const bool highlighter = s->getToolType() == StrokeTool::HIGHLIGHTER;
     const bool filledHighlighter = highlighter && s->getFill() != -1;
     const bool drawTranslucent = ctx.fadeOutNonAudio && s->getAudioFilename().empty();
-    const bool isSvgTarget = (cairo_surface_get_type(cairo_get_target(ctx.cr)) == CAIRO_SURFACE_TYPE_SVG);
+    Color displayColor = s->getColor();
+    if (ctx.screenRecolor.has_value()) {
+        const uint8_t origAlpha = displayColor.alpha;
+        displayColor = ctx.screenRecolor->convertColor(displayColor);
+        displayColor.alpha = origAlpha;
+    }
+    const cairo_operator_t effectiveHighlighterOp =
+            ctx.screenRecolor.has_value() ? CAIRO_OPERATOR_OVER : ctx.highlighterOperator;
+    const auto surfaceType = cairo_surface_get_type(cairo_get_target(ctx.cr));
+    const bool isSvgTarget = (surfaceType == CAIRO_SURFACE_TYPE_SVG);
+    const bool isVectorTarget = (surfaceType == CAIRO_SURFACE_TYPE_SVG || surfaceType == CAIRO_SURFACE_TYPE_PDF);
     cairo_matrix_t curMat;
     cairo_get_matrix(ctx.cr, &curMat);
     const bool positiveUniformAxisAligned =
@@ -56,9 +66,9 @@ void StrokeView::draw(const Context& ctx) const {
              std::abs(curMat.xx - curMat.yy) <= 1e-4 * std::max(curMat.xx, curMat.yy));
     const bool needAlphaGroup =
             !ctx.noColor && (((highlighter && s->getErasable() == nullptr) || filledHighlighter) || drawTranslucent);
-    const bool useMask = needAlphaGroup && !isSvgTarget && positiveUniformAxisAligned;
-    const bool useCairoGroup = needAlphaGroup && !useMask && !isSvgTarget;
-    const bool useSvgVectorGroup = needAlphaGroup && isSvgTarget;
+    const bool useMask = needAlphaGroup && !isVectorTarget && positiveUniformAxisAligned;
+    const bool useCairoGroup = needAlphaGroup && !useMask && !isVectorTarget;
+    const bool useVectorGroup = needAlphaGroup && isVectorTarget;
 
     if (ctx.showCurrentEdition && filledHighlighter && s->getErasable() != nullptr) {
         // Currently being erased filled highlighter strokes need a special treatment
@@ -68,13 +78,13 @@ void StrokeView::draw(const Context& ctx) const {
     }
 
     // The mask/group will be colorblind
-    const bool noColor = ctx.noColor || useMask || useCairoGroup || useSvgVectorGroup;
+    const bool noColor = ctx.noColor || useMask || useCairoGroup || useVectorGroup;
 
     xoj::util::CairoSaveGuard saveGuard(ctx.cr);
 
     Mask mask;
     bool pushedCairoGroup = false;
-    bool pushedSvgGroup = false;
+    bool pushedVectorGroup = false;
 
     // If not using a mask, draw directly onto the given cairo context
     cairo_t* cr = ctx.cr;
@@ -103,10 +113,15 @@ void StrokeView::draw(const Context& ctx) const {
         cairo_push_group_with_content(ctx.cr, CAIRO_CONTENT_ALPHA);
         pushedCairoGroup = true;
         cr = ctx.cr;
-    } else if (useSvgVectorGroup) {
-        // Keep SVG exports 100% vector: avoid alpha Mask rasterization and MULTIPLY fallback.
+    } else if (useVectorGroup) {
+        // Keep PDF and SVG exports 100% vector while clipping the transparency group to the stroke bbox (+2pt AA).
+        cairo_save(ctx.cr);
+        const auto bb = s->getBoundingBox();
+        const double pad = 2.0;
+        cairo_rectangle(ctx.cr, bb.x - pad, bb.y - pad, bb.width + 2.0 * pad, bb.height + 2.0 * pad);
+        cairo_clip(ctx.cr);
         cairo_push_group(ctx.cr);
-        pushedSvgGroup = true;
+        pushedVectorGroup = true;
         cr = ctx.cr;
     }
 
@@ -118,11 +133,11 @@ void StrokeView::draw(const Context& ctx) const {
          * Paint the filling
          */
         if (noColor) {
-            if (useSvgVectorGroup) {
+            if (useVectorGroup) {
                 if (filledHighlighter) {
-                    Util::cairo_set_source_rgbi(cr, s->getColor(), 1.0);
+                    Util::cairo_set_source_rgbi(cr, displayColor, 1.0);
                 } else {
-                    Util::cairo_set_source_rgbi(cr, s->getColor(), static_cast<double>(fill) / 255.0);
+                    Util::cairo_set_source_rgbi(cr, displayColor, static_cast<double>(fill) / 255.0);
                 }
             } else {
                 // Painting on an Alpha-only mask. No need for colors.
@@ -133,7 +148,7 @@ void StrokeView::draw(const Context& ctx) const {
                 }
             }
         } else {
-            Util::cairo_set_source_rgbi(cr, s->getColor(), static_cast<double>(fill) / 255.0);
+            Util::cairo_set_source_rgbi(cr, displayColor, static_cast<double>(fill) / 255.0);
         }
         cairo_set_operator(cr, (useMask || useCairoGroup) ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
 
@@ -151,8 +166,8 @@ void StrokeView::draw(const Context& ctx) const {
      * Picking the colors and alpha values, and the operator
      */
     if (noColor) {
-        if (useSvgVectorGroup) {
-            Util::cairo_set_source_rgbi(cr, s->getColor(), 1.0);
+        if (useVectorGroup) {
+            Util::cairo_set_source_rgbi(cr, displayColor, 1.0);
             cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
         } else {
             /**
@@ -165,13 +180,13 @@ void StrokeView::draw(const Context& ctx) const {
         /**
          * Highlighter without filling.
          */
-        Util::cairo_set_source_rgbi(cr, s->getColor(), getEffectiveHighlighterAlpha(s));
-        cairo_set_operator(cr, ctx.highlighterOperator);
+        Util::cairo_set_source_rgbi(cr, displayColor, getEffectiveHighlighterAlpha(s));
+        cairo_set_operator(cr, effectiveHighlighterOp);
     } else {
         /**
          * Normal pen
          */
-        Util::cairo_set_source_rgbi(cr, s->getColor());
+        Util::cairo_set_source_rgbi(cr, displayColor);
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     }
 
@@ -179,8 +194,9 @@ void StrokeView::draw(const Context& ctx) const {
         // don't render erasable for previews
         ErasableStrokeView erasableStrokeView(*erasable);
         erasableStrokeView.draw(cr);
-    } else if (highlighter && s->getStrokeCapStyle() == StrokeCapStyle::BUTT && !s->getLineStyle().hasDashes()) {
+    } else if (s->isFlatHighlighterNib()) {
         // True fixed upright chisel-nib Minkowski ribbon sweep (wide horizontal, narrow vertical)
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
         StrokeViewHelper::addFlatNibRibbonToCairo(cr, s->getPointVector(), s->getWidth());
         cairo_fill(cr);
     } else if (s->hasPressure() && !highlighter) {
@@ -189,7 +205,7 @@ void StrokeView::draw(const Context& ctx) const {
         StrokeViewHelper::drawNoPressure(cr, s->getPointVector(), s->getWidth(), s->getLineStyle());
     }
 
-    if (useMask || pushedCairoGroup || pushedSvgGroup) {
+    if (useMask || pushedCairoGroup || pushedVectorGroup) {
         /**
          * Opacity for the mask/group's content: the base value depends on the tool:
          * Pen                     : 1
@@ -205,20 +221,24 @@ void StrokeView::draw(const Context& ctx) const {
         }
 
         if (useMask) {
-            cairo_set_operator(ctx.cr, highlighter ? ctx.highlighterOperator : CAIRO_OPERATOR_OVER);
-            Util::cairo_set_source_rgbi(ctx.cr, s->getColor(), groupAlpha);
+            cairo_set_operator(ctx.cr, highlighter ? effectiveHighlighterOp : CAIRO_OPERATOR_OVER);
+            Util::cairo_set_source_rgbi(ctx.cr, displayColor, groupAlpha);
             mask.blitTo(ctx.cr);
         } else if (pushedCairoGroup) {
             cairo_pattern_t* pat = cairo_pop_group(ctx.cr);
             cairo_restore(ctx.cr);
-            cairo_set_operator(ctx.cr, highlighter ? ctx.highlighterOperator : CAIRO_OPERATOR_OVER);
-            Util::cairo_set_source_rgbi(ctx.cr, s->getColor(), groupAlpha);
+            cairo_set_operator(ctx.cr, highlighter ? effectiveHighlighterOp : CAIRO_OPERATOR_OVER);
+            Util::cairo_set_source_rgbi(ctx.cr, displayColor, groupAlpha);
             cairo_mask(ctx.cr, pat);
             cairo_pattern_destroy(pat);
-        } else if (pushedSvgGroup) {
-            cairo_pop_group_to_source(ctx.cr);
-            cairo_set_operator(ctx.cr, CAIRO_OPERATOR_OVER);
+        } else if (pushedVectorGroup) {
+            cairo_pattern_t* pat = cairo_pop_group(ctx.cr);
+            cairo_restore(ctx.cr);
+            cairo_set_source(ctx.cr, pat);
+            // Keep SVG on OVER to avoid Cairo SVG MULTIPLY rasterization; PDF supports native vector blend modes.
+            cairo_set_operator(ctx.cr, (!isSvgTarget && highlighter) ? effectiveHighlighterOp : CAIRO_OPERATOR_OVER);
             cairo_paint_with_alpha(ctx.cr, groupAlpha);
+            cairo_pattern_destroy(pat);
         }
     }
 }

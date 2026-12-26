@@ -839,7 +839,11 @@ void FloatingHud::buildPaperPopover(GtkWidget* relativeBtn) {
                 G_CALLBACK(+[](GtkButton*, gpointer cp) {
                     auto* c = static_cast<PaperClickCtx*>(cp);
                     if (c->self->control && c->self->control->getSettings()) {
-                        c->self->control->getSettings()->setReadingPaperTheme(c->theme);
+                        auto* st = c->self->control->getSettings();
+                        st->transactionStart();
+                        st->setDarkAutoAppliedPaper(false);
+                        st->setReadingPaperTheme(c->theme);
+                        st->transactionEnd();
                     }
                     if (c->self->mainWindow && c->self->mainWindow->getXournal()) {
                         auto* xoj = c->self->mainWindow->getXournal();

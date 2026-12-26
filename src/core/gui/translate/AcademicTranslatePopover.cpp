@@ -22,11 +22,15 @@
 #include "gui/scroll/ScrollHandling.h"
 #include "gui/sidebar/Sidebar.h"
 #include "model/Document.h"
+#include "model/Font.h"
+#include "model/Layer.h"
+#include "model/Text.h"
 #include "model/XojPage.h"
 #include "pdf/base/XojPdfDocument.h"
 #include "translate/DocumentContextExtractor.h"
 #include "translate/LocalAcademicStore.h"
 #include "translate/Win32DpapiSecret.h"
+#include "undo/InsertUndoAction.h"
 #include "undo/StickyNoteUndoAction.h"
 #include "undo/UndoRedoHandler.h"
 
@@ -649,11 +653,13 @@ AcademicTranslatePopover::AcademicTranslatePopover(MainWindow* mainWindow, GtkOv
 void AcademicTranslatePopover::prepareForShutdown() {
     *this->aliveToken = false;
     stopCardRevealAnim();
+    cancelAiStreamFormatTimer();
     if (this->lookupDebounceId != 0) {
         g_source_remove(this->lookupDebounceId);
         this->lookupDebounceId = 0;
     }
     this->engine.cancel();
+    AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     disconnectScrollListeners();
     if (this->card && GTK_IS_WIDGET(this->card) && !gtk_widget_in_destruction(this->card)) {
         if (GtkWidget* p = gtk_widget_get_parent(this->card)) {
@@ -989,7 +995,8 @@ void AcademicTranslatePopover::setAiFontScaleTierForTest(int tier) {
     this->aiFontScaleTier = std::clamp(tier, 0, 2);
     ensureAiTextTags(this->aiTranscriptBuffer);
     ensureAiTextTags(this->dockedAiBuffer);
-    renderFormattedAiTranscript(this->aiTranscriptBuffer, this->aiStreaming);
+    renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
+                                      this->aiStreaming);
     if (this->btnFontScale) {
         static const char* kTips[3] = {"字号：标准（点击切换大字）", "字号：大字（点击切换特大）", "字号：特大（点击恢复标准）"};
         static const char* kLbls[3] = {"Aa", "Aa+", "Aa++"};
@@ -1435,46 +1442,53 @@ void AcademicTranslatePopover::buildUi() {
                          self->executeCurrentTranslation();
                      }),
                      this);
-    g_signal_connect(this->lookupEntry, "changed",
-                     G_CALLBACK(+[](GtkEditable* ed, gpointer selfPtr) {
-                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
-                         if (self->syncingUi || !self->visible) return;
-                         if (self->lookupDebounceId != 0) {
-                             g_source_remove(self->lookupDebounceId);
-                             self->lookupDebounceId = 0;
-                         }
-                         const char* raw = gtk_entry_get_text(GTK_ENTRY(ed));
-                         if (!raw || !*raw) {
-                             self->engine.cancel();
-                             self->currentCleanedText.clear();
-                             self->currentRawText.clear();
-                             self->setResultText("");
-                             gtk_widget_hide(self->resultScroll);
-                             gtk_widget_hide(self->footerBox);
-                             self->setHeaderBadge("", false, false);
-                             self->updateOverlayPlacement();
-                             return;
-                         }
-                         self->lookupDebounceId = g_timeout_add(
-                                 360,
-                                 +[](gpointer sp) -> gboolean {
-                                     auto* s = static_cast<AcademicTranslatePopover*>(sp);
-                                     s->lookupDebounceId = 0;
-                                     if (!s->visible || !s->lookupEntry) return G_SOURCE_REMOVE;
-                                     const char* curRaw = gtk_entry_get_text(GTK_ENTRY(s->lookupEntry));
-                                     if (!curRaw || !*curRaw) return G_SOURCE_REMOVE;
-                                     auto cleaned = AcademicTranslate::cleanAcademicText(curRaw);
-                                     if (!cleaned.cleanedText.empty()) {
-                                         s->currentRawText = curRaw;
-                                         s->currentCleanedText = cleaned.cleanedText;
-                                         s->currentGranularity = cleaned.granularity;
-                                         s->executeCurrentTranslation();
-                                     }
-                                     return G_SOURCE_REMOVE;
-                                 },
-                                 self);
-                     }),
-                     this);
+    auto onLookupChanged = +[](GtkEditable* ed, gpointer selfPtr) {
+        auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+        if (self->syncingUi || !self->visible) return;
+        if (self->lookupDebounceId != 0) {
+            g_source_remove(self->lookupDebounceId);
+            self->lookupDebounceId = 0;
+        }
+        const char* raw = gtk_entry_get_text(GTK_ENTRY(ed));
+        if (!raw || !*raw) {
+            self->engine.cancel();
+            self->currentCleanedText.clear();
+            self->currentRawText.clear();
+            self->setResultText("");
+            gtk_widget_hide(self->resultScroll);
+            gtk_widget_hide(self->footerBox);
+            self->setHeaderBadge("", false, false);
+            self->updateOverlayPlacement();
+            return;
+        }
+        struct DebounceCtx {
+            AcademicTranslatePopover* self;
+            std::weak_ptr<bool> weakAlive;
+        };
+        auto* dctx = new DebounceCtx{self, self->aliveToken};
+        self->lookupDebounceId = g_timeout_add_full(
+                G_PRIORITY_DEFAULT, 360,
+                +[](gpointer ptr) -> gboolean {
+                    auto* c = static_cast<DebounceCtx*>(ptr);
+                    auto alive = c->weakAlive.lock();
+                    if (!alive || !*alive) return G_SOURCE_REMOVE;
+                    auto* s = c->self;
+                    s->lookupDebounceId = 0;
+                    if (!s->visible || !s->lookupEntry) return G_SOURCE_REMOVE;
+                    const char* curRaw = gtk_entry_get_text(GTK_ENTRY(s->lookupEntry));
+                    if (!curRaw || !*curRaw) return G_SOURCE_REMOVE;
+                    auto cleaned = AcademicTranslate::cleanAcademicText(curRaw);
+                    if (!cleaned.cleanedText.empty()) {
+                        s->currentRawText = curRaw;
+                        s->currentCleanedText = cleaned.cleanedText;
+                        s->currentGranularity = cleaned.granularity;
+                        s->executeCurrentTranslation();
+                    }
+                    return G_SOURCE_REMOVE;
+                },
+                dctx, +[](gpointer ptr) { delete static_cast<DebounceCtx*>(ptr); });
+    };
+    g_signal_connect(this->lookupEntry, "changed", G_CALLBACK(onLookupChanged), this);
 
     this->chkAutoTranslate = gtk_check_button_new_with_label("阅读模式下划词松手即翻");
     gtk_widget_set_can_focus(this->chkAutoTranslate, FALSE);
@@ -2260,34 +2274,49 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     this->aiVisionChipsBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4, refWin));
     gtk_box_pack_start(
             GTK_BOX(this->aiVisionChipsBox),
-            makeChip("∑ 解析公式", false,
+            makeChip("⛶ OCR", true,
                      G_CALLBACK(+[](GtkButton*, gpointer sp) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         std::string pendingImg = self->aiPendingImageB64;
+                         self->sendAiUserPrompt(
+                                 "请忠实提取截图中的全部印刷与手写文字，保持原始段落换行，不要添加任何开场白或多余解释。",
+                                 AcademicTranslate::AiTaskKind::VisionOcr, pendingImg, "OCR 提取文字");
+                     }),
+                     this),
+            TRUE, TRUE, 0);
+    gtk_box_pack_start(
+            GTK_BOX(this->aiVisionChipsBox),
+            makeChip("∑ 公式", false,
+                     G_CALLBACK(+[](GtkButton*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         std::string pendingImg = self->aiPendingImageB64;
                          self->sendAiUserPrompt("请清晰解析截图中的公式或图表，说明各项含义与核心结论。",
-                                                AcademicTranslate::AiTaskKind::VisionAsk, self->aiPendingImageB64,
+                                                AcademicTranslate::AiTaskKind::VisionAsk, pendingImg,
                                                 "解析截图中的公式与图表");
                      }),
                      this),
             TRUE, TRUE, 0);
     gtk_box_pack_start(
             GTK_BOX(this->aiVisionChipsBox),
-            makeChip("检查手写", true,
+            makeChip("检查手写", false,
                      G_CALLBACK(+[](GtkButton*, gpointer sp) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         std::string pendingImg = self->aiPendingImageB64;
                          self->sendAiUserPrompt(
                                  "请结合原题检查截图中的手写演算步骤：如果有错请直接指出哪一行出错、原因以及正确解法；若全对请给出肯定与简要复核。",
-                                 AcademicTranslate::AiTaskKind::VisionAsk, self->aiPendingImageB64,
+                                 AcademicTranslate::AiTaskKind::VisionAsk, pendingImg,
                                  "结合原题检查手写演算步骤");
                      }),
                      this),
             TRUE, TRUE, 0);
     gtk_box_pack_start(
             GTK_BOX(this->aiVisionChipsBox),
-            makeChip("提取 LaTeX", false,
+            makeChip("LaTeX", false,
                      G_CALLBACK(+[](GtkButton*, gpointer sp) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         std::string pendingImg = self->aiPendingImageB64;
                          self->sendAiUserPrompt("请把截图里的公式或文字准确识别并输出为干净的 LaTeX 源码（用 $$ 包裹公式块）。",
-                                                AcademicTranslate::AiTaskKind::VisionAsk, self->aiPendingImageB64,
+                                                AcademicTranslate::AiTaskKind::VisionAsk, pendingImg,
                                                 "识别并提取 LaTeX 源码");
                      }),
                      this),
@@ -2396,9 +2425,10 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          std::string q = (raw && *raw) ? std::string(raw) : std::string();
                          if (q.empty()) {
                              if (!self->aiPendingImageB64.empty()) {
+                                 std::string pendingImg = self->aiPendingImageB64;
                                  self->sendAiUserPrompt("请识别并解答截图中的题目、公式或手写演算。",
                                                         AcademicTranslate::AiTaskKind::VisionAsk,
-                                                        self->aiPendingImageB64, "解答截图内容");
+                                                        pendingImg, "解答截图内容");
                              } else if (!self->currentCleanedText.empty() && !self->lastWasLookupOnly) {
                                  self->sendAiUserPrompt("请直接解答或深入解析这段内容，给出清晰步骤与结论。",
                                                         AcademicTranslate::AiTaskKind::SelectionExplain, {},
@@ -2407,10 +2437,11 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                              return;
                          }
                          gtk_entry_set_text(e, "");
-                         self->sendAiUserPrompt(q, !self->aiPendingImageB64.empty()
+                         std::string pendingImg = self->aiPendingImageB64;
+                         self->sendAiUserPrompt(q, !pendingImg.empty()
                                                            ? AcademicTranslate::AiTaskKind::VisionAsk
                                                            : AcademicTranslate::AiTaskKind::FreeChat,
-                                                self->aiPendingImageB64);
+                                                pendingImg);
                      }),
                      this);
 
@@ -2422,17 +2453,24 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
                          if (self->aiStreaming) {
                              self->engine.cancel();
+                             self->cancelAiStreamFormatTimer();
                              self->aiStreaming = false;
+                             std::string stoppedText;
                              if (!self->aiStreamingDraft.empty()) {
-                                 self->aiHistory.push_back(
-                                         {"assistant", self->aiStreamingDraft + "\n（已停止）", {}, {}});
+                                 stoppedText = self->aiStreamingDraft + "\n（已停止）";
+                                 self->aiHistory.push_back({"assistant", stoppedText, {}, {}});
                                  self->aiLastResponseText = self->aiStreamingDraft;
                                  self->aiStreamingDraft.clear();
                              }
                              self->aiStatusText = "已停止生成";
                              self->refreshAiStreamingControls();
                              self->applyPanelModeUi();
-                             self->renderFormattedAiTranscript(self->aiTranscriptBuffer, false);
+                             if (!stoppedText.empty()) {
+                                 self->finalizeAiStreamingTranscript(self->aiTranscriptBuffer, stoppedText);
+                             } else {
+                                 self->aiStreamBufferPrimed = false;
+                                 self->renderFormattedAiTranscript(self->aiTranscriptBuffer, false);
+                             }
                              if (self->dockedAiBuffer) {
                                  self->renderFormattedAiTranscript(self->dockedAiBuffer, false);
                              }
@@ -2442,9 +2480,10 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          std::string q = (raw && *raw) ? std::string(raw) : std::string();
                          if (q.empty()) {
                              if (!self->aiPendingImageB64.empty()) {
+                                 std::string pendingImg = self->aiPendingImageB64;
                                  self->sendAiUserPrompt("请识别并解答截图中的题目、公式或手写演算。",
                                                         AcademicTranslate::AiTaskKind::VisionAsk,
-                                                        self->aiPendingImageB64, "解答截图内容");
+                                                        pendingImg, "解答截图内容");
                              } else if (!self->currentCleanedText.empty() && !self->lastWasLookupOnly) {
                                  self->sendAiUserPrompt("请直接解答或深入解析这段内容，给出清晰步骤与结论。",
                                                         AcademicTranslate::AiTaskKind::SelectionExplain, {},
@@ -2453,10 +2492,11 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                              return;
                          }
                          gtk_entry_set_text(GTK_ENTRY(self->aiPromptEntry), "");
-                         self->sendAiUserPrompt(q, !self->aiPendingImageB64.empty()
+                         std::string pendingImg = self->aiPendingImageB64;
+                         self->sendAiUserPrompt(q, !pendingImg.empty()
                                                            ? AcademicTranslate::AiTaskKind::VisionAsk
                                                            : AcademicTranslate::AiTaskKind::FreeChat,
-                                                self->aiPendingImageB64);
+                                                pendingImg);
                      }),
                      this);
     gtk_box_pack_start(GTK_BOX(this->aiInputRow), this->aiPromptEntry, TRUE, TRUE, 0);
@@ -2513,9 +2553,24 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                      }),
                      this);
 
+    this->aiInsertCanvasBtn = gtk_button_new_with_label("插入画布");
+    gtk_button_set_relief(GTK_BUTTON(this->aiInsertCanvasBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->aiInsertCanvasBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->aiInsertCanvasBtn, "将最新识别/回答内容作为可编辑文本框插入当前页（Ctrl+Z 可撤销）");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->aiInsertCanvasBtn), "translate-footer-btn");
+    g_signal_connect(this->aiInsertCanvasBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         if (!self->aiLastResponseText.empty()) {
+                             self->insertTextToCanvas(self->aiLastResponseText);
+                         }
+                     }),
+                     this);
+
     gtk_box_pack_start(GTK_BOX(this->aiFooterBox), this->aiCopyBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiFooterBox), this->aiClearBtn, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(this->aiFooterBox), this->aiSaveNoteBtn, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(this->aiFooterBox), this->aiInsertCanvasBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->aiFooterBox, FALSE, FALSE, 0);
 
     gtk_widget_show_all(this->aiMainChatBox);
@@ -2579,7 +2634,11 @@ void AcademicTranslatePopover::applyPanelModeUi() {
         }
         refreshAiContextUi();
         refreshAiCoverageStrip();
-        renderFormattedAiTranscript(this->aiTranscriptBuffer, this->aiStreaming);
+        // Preserve scroll anchor & avoid interrupting an active incremental stream when toggling panel UI.
+        if (!this->aiStreaming || !this->aiStreamBufferPrimed) {
+            renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView,
+                                              this->aiTranscriptBuffer, this->aiStreaming);
+        }
     }
     if (this->dockedTranslateBox) gtk_widget_set_visible(this->dockedTranslateBox, !isAi);
     if (this->dockedAiBox) gtk_widget_set_visible(this->dockedAiBox, isAi);
@@ -2879,6 +2938,9 @@ void AcademicTranslatePopover::recordAnalyzedPages1(const std::vector<size_t>& p
 void AcademicTranslatePopover::renderFormattedAiTranscript(GtkTextBuffer* buffer, bool streaming) {
     if (!buffer) return;
     ensureAiTextTags(buffer);
+    if (buffer == this->aiTranscriptBuffer) {
+        this->aiStreamBufferPrimed = false;
+    }
     gtk_text_buffer_set_text(buffer, "", 0);
     const size_t maxDocPages = getCurrentDocPageCount();
 
@@ -2927,13 +2989,181 @@ void AcademicTranslatePopover::renderFormattedAiTranscript(GtkTextBuffer* buffer
     }
 
     if (streaming) {
+        if (!this->aiHistory.empty()) {
+            gtk_text_buffer_get_end_iter(buffer, &end);
+            gtk_text_buffer_insert(buffer, &end, "\n", 1);
+        }
         gtk_text_buffer_get_end_iter(buffer, &end);
+        GtkTextMark* hdrMark = gtk_text_buffer_get_mark(buffer, "ai_stream_hdr_start");
+        if (!hdrMark) {
+            gtk_text_buffer_create_mark(buffer, "ai_stream_hdr_start", &end, TRUE);
+        } else {
+            gtk_text_buffer_move_mark(buffer, hdrMark, &end);
+        }
         gtk_text_buffer_insert_with_tags_by_name(buffer, &end, "✦ 生成中…", -1, "ai_assistant_badge", nullptr);
         gtk_text_buffer_get_end_iter(buffer, &end);
         gtk_text_buffer_insert(buffer, &end, "\n", 1);
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        GtkTextMark* bodyMark = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start");
+        if (!bodyMark) {
+            gtk_text_buffer_create_mark(buffer, "ai_stream_body_start", &end, TRUE);
+        } else {
+            gtk_text_buffer_move_mark(buffer, bodyMark, &end);
+        }
         if (!this->aiStreamingDraft.empty()) {
             insertMarkdownBlock(buffer, this->aiStreamingDraft, maxDocPages);
         }
+        if (buffer == this->aiTranscriptBuffer) {
+            this->aiStreamBufferPrimed = true;
+            this->lastAiStreamFormatUs = g_get_monotonic_time();
+        }
+    }
+}
+
+void AcademicTranslatePopover::cancelAiStreamFormatTimer() {
+    if (this->aiStreamFormatTimerId != 0) {
+        g_source_remove(this->aiStreamFormatTimerId);
+        this->aiStreamFormatTimerId = 0;
+    }
+}
+
+void AcademicTranslatePopover::scheduleAiStreamFormatFlush() {
+    if (this->aiStreamFormatTimerId != 0) {
+        return;
+    }
+    struct FlushCtx {
+        AcademicTranslatePopover* self;
+        std::weak_ptr<bool> weakAlive;
+    };
+    auto* ctx = new FlushCtx{this, this->aliveToken};
+    this->aiStreamFormatTimerId = g_timeout_add_full(
+            G_PRIORITY_DEFAULT, 110,
+            +[](gpointer ptr) -> gboolean {
+                auto* c = static_cast<FlushCtx*>(ptr);
+                auto alive = c->weakAlive.lock();
+                if (!alive || !*alive) return G_SOURCE_REMOVE;
+                auto* s = c->self;
+                s->aiStreamFormatTimerId = 0;
+                if (s->aiStreaming && s->aiTranscriptBuffer) {
+                    s->appendAiStreamingDelta(s->aiTranscriptBuffer, {}, true);
+                }
+                return G_SOURCE_REMOVE;
+            },
+            ctx, +[](gpointer ptr) { delete static_cast<FlushCtx*>(ptr); });
+}
+
+void AcademicTranslatePopover::scrollTranscriptToEndIfPinned(GtkWidget* scroll, GtkWidget* view,
+                                                             GtkTextBuffer* buffer) {
+    if (!this->aiAutoScrollPinned) {
+        return;
+    }
+    this->suppressTranscriptScrollSignal = true;
+    if (view && GTK_IS_TEXT_VIEW(view) && buffer) {
+        GtkTextIter endIter;
+        gtk_text_buffer_get_end_iter(buffer, &endIter);
+        GtkTextMark* mark = gtk_text_buffer_get_mark(buffer, "ai_end_mark");
+        if (!mark) {
+            mark = gtk_text_buffer_create_mark(buffer, "ai_end_mark", &endIter, FALSE);
+        } else {
+            gtk_text_buffer_move_mark(buffer, mark, &endIter);
+        }
+        gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(view), mark);
+    }
+    scrollScrolledWindowToBottom(scroll);
+    this->suppressTranscriptScrollSignal = false;
+}
+
+void AcademicTranslatePopover::beginAiStreamingTranscript(GtkTextBuffer* buffer) {
+    if (!buffer) return;
+    cancelAiStreamFormatTimer();
+    this->lastAiStreamFormatUs = 0;
+    renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, buffer, true);
+}
+
+void AcademicTranslatePopover::appendAiStreamingDelta(GtkTextBuffer* buffer, const std::string& delta,
+                                                      bool forceFormat) {
+    if (!buffer) return;
+    ensureAiTextTags(buffer);
+    GtkTextMark* bodyMark = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start");
+    if (!this->aiStreamBufferPrimed || !bodyMark) {
+        // Fallback once if buffer was cleared or rebuilt externally (e.g. theme/font toggle mid-stream).
+        beginAiStreamingTranscript(buffer);
+        return;
+    }
+
+    const gint64 nowUs = g_get_monotonic_time();
+    const bool shouldFormat = forceFormat || (this->lastAiStreamFormatUs == 0) ||
+                              ((nowUs - this->lastAiStreamFormatUs) >= 100000);
+    if (!shouldFormat) {
+        if (!delta.empty()) {
+            this->suppressTranscriptScrollSignal = true;
+            GtkTextIter endIter;
+            gtk_text_buffer_get_end_iter(buffer, &endIter);
+            gtk_text_buffer_insert_with_tags_by_name(buffer, &endIter, delta.c_str(),
+                                                     static_cast<gint>(delta.size()), "ai_body", nullptr);
+            this->suppressTranscriptScrollSignal = false;
+            scrollTranscriptToEndIfPinned(this->aiTranscriptScroll, this->aiTranscriptView, buffer);
+        }
+        scheduleAiStreamFormatFlush();
+        return;
+    }
+
+    cancelAiStreamFormatTimer();
+    this->lastAiStreamFormatUs = nowUs;
+    this->suppressTranscriptScrollSignal = true;
+    GtkTextIter startIter;
+    GtkTextIter endIter;
+    gtk_text_buffer_get_iter_at_mark(buffer, &startIter, bodyMark);
+    gtk_text_buffer_get_end_iter(buffer, &endIter);
+    gtk_text_buffer_delete(buffer, &startIter, &endIter);
+    if (!this->aiStreamingDraft.empty()) {
+        insertMarkdownBlock(buffer, this->aiStreamingDraft, getCurrentDocPageCount());
+    }
+    this->suppressTranscriptScrollSignal = false;
+    scrollTranscriptToEndIfPinned(this->aiTranscriptScroll, this->aiTranscriptView, buffer);
+    updateOverlayPlacement();
+}
+
+void AcademicTranslatePopover::finalizeAiStreamingTranscript(GtkTextBuffer* buffer,
+                                                             const std::string& finalAssistantText) {
+    if (!buffer) return;
+    cancelAiStreamFormatTimer();
+    GtkTextMark* hdrMark = gtk_text_buffer_get_mark(buffer, "ai_stream_hdr_start");
+    if (!this->aiStreamBufferPrimed || !hdrMark) {
+        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, buffer, false);
+        return;
+    }
+
+    ensureAiTextTags(buffer);
+    this->aiStreamBufferPrimed = false;
+    this->lastAiStreamFormatUs = 0;
+
+    GtkAdjustment* vadj = (this->aiTranscriptScroll && GTK_IS_SCROLLED_WINDOW(this->aiTranscriptScroll))
+                                  ? gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll))
+                                  : nullptr;
+    const double prevVal = vadj ? gtk_adjustment_get_value(vadj) : 0.0;
+    const bool followBottom = this->aiAutoScrollPinned;
+
+    this->suppressTranscriptScrollSignal = true;
+    GtkTextIter startIter;
+    GtkTextIter endIter;
+    gtk_text_buffer_get_iter_at_mark(buffer, &startIter, hdrMark);
+    gtk_text_buffer_get_end_iter(buffer, &endIter);
+    gtk_text_buffer_delete(buffer, &startIter, &endIter);
+    gtk_text_buffer_get_end_iter(buffer, &endIter);
+    gtk_text_buffer_insert_with_tags_by_name(buffer, &endIter, "✦ 回答", -1, "ai_assistant_badge", nullptr);
+    gtk_text_buffer_get_end_iter(buffer, &endIter);
+    gtk_text_buffer_insert(buffer, &endIter, "\n", 1);
+    insertMarkdownBlock(buffer, finalAssistantText, getCurrentDocPageCount());
+    gtk_text_buffer_get_end_iter(buffer, &endIter);
+    gtk_text_buffer_insert(buffer, &endIter, "\n", 1);
+    this->suppressTranscriptScrollSignal = false;
+
+    if (followBottom) {
+        scrollTranscriptToEndIfPinned(this->aiTranscriptScroll, this->aiTranscriptView, buffer);
+    } else if (vadj) {
+        const double maxVal = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+        gtk_adjustment_set_value(vadj, std::clamp(prevVal, 0.0, maxVal));
     }
 }
 
@@ -3065,13 +3295,17 @@ void AcademicTranslatePopover::refreshAiStreamingControls() {
     refreshAiContextUi();
     const bool hasResp = !this->aiLastResponseText.empty();
     if (this->aiCopyBtn) gtk_widget_set_sensitive(this->aiCopyBtn, hasResp);
+    if (this->aiInsertCanvasBtn) gtk_widget_set_sensitive(this->aiInsertCanvasBtn, hasResp);
     if (this->aiSaveNoteBtn) gtk_widget_set_sensitive(this->aiSaveNoteBtn, hasResp);
     if (this->aiClearBtn) gtk_widget_set_sensitive(this->aiClearBtn, !this->aiHistory.empty() || this->aiStreaming);
 }
 
 void AcademicTranslatePopover::resetAiConversation(bool keepContext) {
     this->engine.cancel();
+    cancelAiStreamFormatTimer();
     this->aiStreaming = false;
+    this->aiStreamBufferPrimed = false;
+    this->lastAiStreamFormatUs = 0;
     this->aiHistory.clear();
     this->aiStreamingDraft.clear();
     this->aiLastResponseText.clear();
@@ -3219,7 +3453,10 @@ void AcademicTranslatePopover::ensureDocumentSessionSynced() {
 
     // Cancel any in-flight HTTP request belonging to the previous document immediately
     this->engine.cancel();
+    cancelAiStreamFormatTimer();
     this->aiStreaming = false;
+    this->aiStreamBufferPrimed = false;
+    this->lastAiStreamFormatUs = 0;
     this->aiStreamingDraft.clear();
     ++this->docSwitchEpoch;
 
@@ -3294,11 +3531,16 @@ void AcademicTranslatePopover::onDocumentChanged() {
 }
 
 void AcademicTranslatePopover::injectStreamingDeltaForTest(const std::string& delta) {
-    if (!this->aiStreaming) {
+    const bool starting = !this->aiStreaming;
+    if (starting) {
         this->aiStreaming = true;
     }
     this->aiStreamingDraft.append(delta);
-    renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer, true);
+    if (starting || !this->aiStreamBufferPrimed) {
+        beginAiStreamingTranscript(this->aiTranscriptBuffer);
+    } else {
+        appendAiStreamingDelta(this->aiTranscriptBuffer, delta);
+    }
     if (this->dockedAiBuffer) {
         renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
     }
@@ -3335,13 +3577,42 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
     const uint64_t reqEpoch = this->docSwitchEpoch;
     const std::string reqDocKey = this->activeDocSessionKey;
     const std::string img = !imageB64Override.empty() ? imageB64Override : std::string();
+    // Validate vision model capability BEFORE clearing aiPendingImageB64 so users can switch model and retry.
+    if (!img.empty()) {
+        const auto cfg = this->control->getSettings()->getTranslateConfig();
+        const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+        if (!preset.supportsVision && cfg.aiVisionModel.empty()) {
+            const std::string errText = std::string(preset.shortLabel) +
+                                        " 官方接口暂不支持图片识别，请在模型设置中切换至「硅基流动」「Google Gemini」或「通义千问」。";
+            this->aiStatusText = errText;
+            this->aiConfigOpen = true;
+            applyPanelModeUi();
+            if (this->aiTestStatusLabel) {
+                GtkStyleContext* sc = gtk_widget_get_style_context(this->aiTestStatusLabel);
+                gtk_style_context_remove_class(sc, "status-ok");
+                gtk_style_context_add_class(sc, "status-err");
+                gtk_label_set_text(GTK_LABEL(this->aiTestStatusLabel), errText.c_str());
+                gtk_widget_show(this->aiTestStatusLabel);
+            }
+            updateOverlayPlacement();
+            return;
+        }
+    }
+
     this->aiHistory.push_back({"user", promptText, displayTextOverride, img});
+    // Always clear pending screenshot after validation passes (even on text-only turns like symbol genealogy)
+    // so stale captures never leak into follow-up questions.
+    if (!this->aiPendingImageB64.empty() || !img.empty()) {
+        this->aiPendingImageB64.clear();
+        updateAiThumbPixbuf("");
+        refreshAiContextUi();
+    }
     this->aiStreamingDraft.clear();
     this->aiStreaming = true;
     this->aiAutoScrollPinned = true;
     this->aiStatusText = "正在连接模型…";
     refreshAiStreamingControls();
-    renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer, true);
+    beginAiStreamingTranscript(this->aiTranscriptBuffer);
     if (this->dockedAiBuffer) {
         renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
     }
@@ -3373,12 +3644,10 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
             this->aiStatusText = "正在流式回复…";
             refreshAiStreamingControls();
         }
-        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
-                                          true);
+        appendAiStreamingDelta(this->aiTranscriptBuffer, delta);
         if (this->dockedAiBuffer) {
             renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
         }
-        updateOverlayPlacement();
     };
     cbs.onDone = [this, weakAlive, reqEpoch, reqDocKey](const std::string& full, bool) {
         auto alive = weakAlive.lock();
@@ -3390,8 +3659,7 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         this->aiHistory.push_back({"assistant", full, {}, {}});
         this->aiStatusText = this->aiSourceBadge.empty() ? "完成" : ("来源：" + this->aiSourceBadge);
         refreshAiStreamingControls();
-        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
-                                          false);
+        finalizeAiStreamingTranscript(this->aiTranscriptBuffer, full);
         if (this->dockedAiBuffer) {
             renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, false);
         }
@@ -3405,7 +3673,8 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
         this->aiStreaming = false;
         this->aiStreamingDraft.clear();
-        this->aiHistory.push_back({"assistant", "提示：" + err, {}, {}});
+        const std::string errBody = "提示：" + err;
+        this->aiHistory.push_back({"assistant", errBody, {}, {}});
         this->aiStatusText = "请求未完成";
         if (needsCfg && !this->pinnedRight) {
             this->aiConfigOpen = true;
@@ -3424,8 +3693,7 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
             }
         }
         refreshAiStreamingControls();
-        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
-                                          false);
+        finalizeAiStreamingTranscript(this->aiTranscriptBuffer, errBody);
         if (this->dockedAiBuffer) {
             renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, false);
         }
@@ -3440,44 +3708,108 @@ void AcademicTranslatePopover::triggerAiDocSummary() {
     ensureDocumentSessionSynced();
     if (!this->control || !this->control->getDocument()) return;
     resetAiConversation(false);
-    const auto d =
-            AcademicTranslate::DocumentContextExtractor::instance().buildFastSummaryDigest(
-                    this->control->getDocument());
-    // Scanned / image-only PDF automatic vision collage fallback!
-    if (d.totalPages > 0 && d.analyzedPages == 0) {
-        std::vector<size_t> sampled;
-        const std::string gridB64 =
-                AcademicTranslate::DocumentContextExtractor::instance().buildScannedDocVisionGridPng(
-                        this->control->getDocument(), 4, sampled);
-        if (!gridB64.empty() && !sampled.empty()) {
-            recordAnalyzedPages1(sampled);
-            this->aiPendingImageB64 = gridB64;
-            updateAiThumbPixbuf(gridB64);
-            refreshAiContextUi();
-            std::string pageList;
-            for (size_t i = 0; i < sampled.size(); ++i) {
-                if (i > 0) pageList += ", ";
-                pageList += "P." + std::to_string(sampled[i]);
-            }
-            const std::string disp = "扫描卷视觉导读（抽样 " + pageList + "）";
-            sendAiUserPrompt("这是无文字层扫描文档的关键页拼图（" + pageList +
-                                     "），请识别印刷与手写内容，生成精炼导读并引用 `[P.x]`。",
-                             AcademicTranslate::AiTaskKind::ScannedDocVisionSummary, gridB64, disp);
-            return;
-        }
-    }
-    recordAnalyzedPages1(d.analyzedPages1Based);
-    this->aiContextOverview = d.digestText;
-    const std::string displayPrompt =
-            (d.totalPages > 0)
-                    ? ("快速导读（已分析 " + std::to_string(d.analyzedPages) + " / " + std::to_string(d.totalPages) +
-                       " 页" + (d.analyzedPages < d.totalPages ? "，代表性采样" : "，全覆盖") + "）")
-                    : "生成快速导读";
-    const std::string payloadPrompt =
-            "请为当前文档（总 " + std::to_string(d.totalPages) + " 页，本次实际提供 " +
-            std::to_string(d.analyzedPages) + " 页）生成精炼的「全文快速导读」，并标注文中真实出现的 `[P.x]`：\n\n" +
-            d.digestText;
-    sendAiUserPrompt(payloadPrompt, AcademicTranslate::AiTaskKind::DocSummary, {}, displayPrompt);
+    Document* doc = this->control->getDocument();
+    const uint64_t reqEpoch = this->docSwitchEpoch;
+    const std::string reqDocKey = this->activeDocSessionKey;
+    std::weak_ptr<bool> weakAlive = this->aliveToken;
+    this->aiStatusText = "正在后台提取文档内容…";
+    refreshAiStreamingControls();
+
+    AcademicTranslate::DocumentContextExtractor::instance().buildFastSummaryDigestAsync(
+            doc, [this, weakAlive, reqEpoch, reqDocKey, doc](AcademicTranslate::DocSummaryDigest d) {
+                struct DigestPayload {
+                    AcademicTranslatePopover* self;
+                    std::weak_ptr<bool> weakAlive;
+                    uint64_t reqEpoch;
+                    std::string reqDocKey;
+                    Document* expectedDoc;
+                    AcademicTranslate::DocSummaryDigest digest;
+                };
+                auto* pl = new DigestPayload{this, weakAlive, reqEpoch, reqDocKey, doc, std::move(d)};
+                g_idle_add_full(
+                        G_PRIORITY_DEFAULT_IDLE,
+                        +[](gpointer ptr) -> gboolean {
+                            auto* p = static_cast<DigestPayload*>(ptr);
+                            auto alive = p->weakAlive.lock();
+                            if (!alive || !*alive) return G_SOURCE_REMOVE;
+                            auto* self = p->self;
+                            if (self->docSwitchEpoch != p->reqEpoch || self->activeDocSessionKey != p->reqDocKey ||
+                                !self->control || self->control->getDocument() != p->expectedDoc) {
+                                return G_SOURCE_REMOVE;
+                            }
+                            const auto& dg = p->digest;
+                            // Scanned / image-only PDF automatic vision collage fallback (async PNG encoding!)
+                            if (dg.totalPages > 0 && dg.analyzedPages == 0) {
+                                self->aiStatusText = "正在生成扫描页拼图…";
+                                self->refreshAiStreamingControls();
+                                AcademicTranslate::DocumentContextExtractor::instance().encodeVisionGridPngAsync(
+                                        p->expectedDoc, 4,
+                                        [self, weakAlive = p->weakAlive, reqEpoch = p->reqEpoch,
+                                         reqDocKey = p->reqDocKey](std::string gridB64, std::vector<size_t> sampled) {
+                                            struct GridPayload {
+                                                AcademicTranslatePopover* self;
+                                                std::weak_ptr<bool> weakAlive;
+                                                uint64_t reqEpoch;
+                                                std::string reqDocKey;
+                                                std::string gridB64;
+                                                std::vector<size_t> sampled;
+                                            };
+                                            auto* gp = new GridPayload{self, weakAlive, reqEpoch, reqDocKey,
+                                                                       std::move(gridB64), std::move(sampled)};
+                                            g_idle_add_full(
+                                                    G_PRIORITY_DEFAULT_IDLE,
+                                                    +[](gpointer gptr) -> gboolean {
+                                                        auto* g = static_cast<GridPayload*>(gptr);
+                                                        auto al = g->weakAlive.lock();
+                                                        if (!al || !*al) return G_SOURCE_REMOVE;
+                                                        auto* s = g->self;
+                                                        if (s->docSwitchEpoch != g->reqEpoch ||
+                                                            s->activeDocSessionKey != g->reqDocKey) {
+                                                            return G_SOURCE_REMOVE;
+                                                        }
+                                                        if (!g->gridB64.empty() && !g->sampled.empty()) {
+                                                            s->recordAnalyzedPages1(g->sampled);
+                                                            std::string pageList;
+                                                            for (size_t i = 0; i < g->sampled.size(); ++i) {
+                                                                if (i > 0) pageList += ", ";
+                                                                pageList += "P." + std::to_string(g->sampled[i]);
+                                                            }
+                                                            const std::string disp =
+                                                                    "扫描卷视觉导读（抽样 " + pageList + "）";
+                                                            s->sendAiUserPrompt(
+                                                                    "这是无文字层扫描文档的关键页拼图（" + pageList +
+                                                                            "），请识别印刷与手写内容，生成精炼导读并引用 `[P.x]`。",
+                                                                    AcademicTranslate::AiTaskKind::ScannedDocVisionSummary,
+                                                                    g->gridB64, disp);
+                                                        } else {
+                                                            s->aiStatusText = "当前文档未提取到可分析的文字或图像";
+                                                            s->refreshAiStreamingControls();
+                                                        }
+                                                        return G_SOURCE_REMOVE;
+                                                    },
+                                                    gp, +[](gpointer gptr) { delete static_cast<GridPayload*>(gptr); });
+                                        });
+                                return G_SOURCE_REMOVE;
+                            }
+                            self->recordAnalyzedPages1(dg.analyzedPages1Based);
+                            self->aiContextOverview = dg.digestText;
+                            const std::string displayPrompt =
+                                    (dg.totalPages > 0)
+                                            ? ("快速导读（已分析 " + std::to_string(dg.analyzedPages) + " / " +
+                                               std::to_string(dg.totalPages) + " 页" +
+                                               (dg.analyzedPages < dg.totalPages ? "，代表性采样" : "，全覆盖") + "）")
+                                            : "生成快速导读";
+                            const std::string payloadPrompt =
+                                    "请为当前文档（总 " + std::to_string(dg.totalPages) + " 页，本次实际提供 " +
+                                    std::to_string(dg.analyzedPages) +
+                                    " 页）生成精炼的「全文快速导读」，并标注文中真实出现的 `[P.x]`：\n\n" +
+                                    dg.digestText;
+                            self->sendAiUserPrompt(payloadPrompt, AcademicTranslate::AiTaskKind::DocSummary, {},
+                                                   displayPrompt);
+                            return G_SOURCE_REMOVE;
+                        },
+                        pl, +[](gpointer ptr) { delete static_cast<DigestPayload*>(ptr); });
+            });
 }
 
 void AcademicTranslatePopover::triggerAiDeepDocSummary() {
@@ -3491,129 +3823,192 @@ void AcademicTranslatePopover::triggerAiDeepDocSummary() {
         return;
     }
     resetAiConversation(false);
-    size_t totalPages = 0;
-    size_t analyzedPages = 0;
-    std::string outlineText;
-    std::vector<size_t> analyzedPageList;
-    auto chunks = AcademicTranslate::DocumentContextExtractor::instance().buildDeepSummaryChunks(
-            this->control->getDocument(), &totalPages, &analyzedPages, &outlineText, &analyzedPageList);
-    if (chunks.empty()) {
-        // Automatic vision collage fallback for image-only / scanned PDFs
-        std::vector<size_t> sampled;
-        const std::string gridB64 =
-                AcademicTranslate::DocumentContextExtractor::instance().buildScannedDocVisionGridPng(
-                        this->control->getDocument(), 4, sampled);
-        if (!gridB64.empty() && !sampled.empty()) {
-            recordAnalyzedPages1(sampled);
-            this->aiPendingImageB64 = gridB64;
-            updateAiThumbPixbuf(gridB64);
-            refreshAiContextUi();
-            std::string pageList;
-            for (size_t i = 0; i < sampled.size(); ++i) {
-                if (i > 0) pageList += ", ";
-                pageList += "P." + std::to_string(sampled[i]);
-            }
-            sendAiUserPrompt("这是无文字层扫描文档的关键页拼图（" + pageList +
-                                     "），请识别印刷与手写内容并梳理全文脉络，标注对应 `[P.x]`。",
-                             AcademicTranslate::AiTaskKind::ScannedDocVisionSummary, gridB64,
-                             "扫描卷视觉导读（抽样 " + pageList + "）");
-            return;
-        }
-        this->aiStatusText = "当前文档未提取到可分析的文字或便签内容";
-        refreshAiStreamingControls();
-        return;
-    }
-    recordAnalyzedPages1(analyzedPageList);
-    if (chunks.size() == 1) {
-        this->aiContextOverview = chunks.front().text;
-        const std::string displayPrompt =
-                "深度导读（已分析 " + std::to_string(analyzedPages) + " / " + std::to_string(totalPages) + " 页）";
-        sendAiUserPrompt("请对以下全文内容做深度导读并保留 `[P.x]`：\n\n" + chunks.front().text,
-                         AcademicTranslate::AiTaskKind::DocSummary, {}, displayPrompt);
-        return;
-    }
-
+    Document* doc = this->control->getDocument();
     const uint64_t reqEpoch = this->docSwitchEpoch;
     const std::string reqDocKey = this->activeDocSessionKey;
-    const std::string displayPrompt = "深度导读（分段精读 " + std::to_string(analyzedPages) + " / " +
-                                      std::to_string(totalPages) + " 页，共 " + std::to_string(chunks.size()) +
-                                      " 部分）";
-    this->aiHistory.push_back({"user", displayPrompt, displayPrompt, {}});
-    this->aiStreamingDraft.clear();
-    this->aiStreaming = true;
-    this->aiAutoScrollPinned = true;
-    this->aiStatusText = "深度导读：准备分段研读…";
-    refreshAiStreamingControls();
-    renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer, true);
-    if (this->dockedAiBuffer) {
-        renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
-    }
-
-    AcademicTranslate::AiChatRequest req;
-    req.config = this->control->getSettings()->getTranslateConfig();
-    req.taskKind = AcademicTranslate::AiTaskKind::DocDeepSummary;
-    req.paperOverview = outlineText;
-    req.deepChunks = std::move(chunks);
-    req.docTotalPages = totalPages;
-    req.docAnalyzedPages = analyzedPages;
-
     std::weak_ptr<bool> weakAlive = this->aliveToken;
-    AcademicTranslate::TranslationCallbackBundle cbs;
-    cbs.onSourceInfo = [this, weakAlive, reqEpoch, reqDocKey](const std::string& badge) {
-        auto alive = weakAlive.lock();
-        if (!alive || !*alive || badge.empty()) return;
-        if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
-        this->aiSourceBadge = badge;
-        this->aiStatusText = badge;
-        refreshAiStreamingControls();
-    };
-    cbs.onDelta = [this, weakAlive, reqEpoch, reqDocKey](const std::string& delta) {
-        auto alive = weakAlive.lock();
-        if (!alive || !*alive) return;
-        if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
-        this->aiStreamingDraft.append(delta);
-        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
-                                          true);
-        if (this->dockedAiBuffer) {
-            renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
-        }
-        updateOverlayPlacement();
-    };
-    cbs.onDone = [this, weakAlive, reqEpoch, reqDocKey](const std::string& full, bool) {
-        auto alive = weakAlive.lock();
-        if (!alive || !*alive) return;
-        if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
-        this->aiStreaming = false;
-        this->aiStreamingDraft.clear();
-        this->aiLastResponseText = full;
-        this->aiHistory.push_back({"assistant", full, {}, {}});
-        this->aiStatusText = this->aiSourceBadge.empty() ? "完成" : ("来源：" + this->aiSourceBadge);
-        refreshAiStreamingControls();
-        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
-                                          false);
-        if (this->dockedAiBuffer) {
-            renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, false);
-        }
-        refreshAiPageJumpChips(full);
-        updateOverlayPlacement();
-    };
-    cbs.onError = [this, weakAlive, reqEpoch, reqDocKey](const std::string& err, bool) {
-        auto alive = weakAlive.lock();
-        if (!alive || !*alive) return;
-        if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
-        this->aiStreaming = false;
-        this->aiStreamingDraft.clear();
-        this->aiHistory.push_back({"assistant", "提示：" + err, {}, {}});
-        this->aiStatusText = "深度导读未完成";
-        refreshAiStreamingControls();
-        renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer,
-                                          false);
-        if (this->dockedAiBuffer) {
-            renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, false);
-        }
-        updateOverlayPlacement();
-    };
-    this->engine.startAiChat(std::move(req), std::move(cbs));
+    this->aiStatusText = "深度导读：正在后台提取章节文本…";
+    refreshAiStreamingControls();
+
+    AcademicTranslate::DocumentContextExtractor::instance().buildDeepSummaryChunksAsync(
+            doc, [this, weakAlive, reqEpoch, reqDocKey, doc](AcademicTranslate::DeepSummaryChunksResult res) {
+                struct DeepPayload {
+                    AcademicTranslatePopover* self;
+                    std::weak_ptr<bool> weakAlive;
+                    uint64_t reqEpoch;
+                    std::string reqDocKey;
+                    Document* expectedDoc;
+                    AcademicTranslate::DeepSummaryChunksResult res;
+                };
+                auto* pl = new DeepPayload{this, weakAlive, reqEpoch, reqDocKey, doc, std::move(res)};
+                g_idle_add_full(
+                        G_PRIORITY_DEFAULT_IDLE,
+                        +[](gpointer ptr) -> gboolean {
+                            auto* p = static_cast<DeepPayload*>(ptr);
+                            auto alive = p->weakAlive.lock();
+                            if (!alive || !*alive) return G_SOURCE_REMOVE;
+                            auto* self = p->self;
+                            if (self->docSwitchEpoch != p->reqEpoch || self->activeDocSessionKey != p->reqDocKey ||
+                                !self->control || self->control->getDocument() != p->expectedDoc ||
+                                !self->control->getSettings()) {
+                                return G_SOURCE_REMOVE;
+                            }
+                            auto chunks = std::move(p->res.chunks);
+                            const size_t totalPages = p->res.totalPages;
+                            const size_t analyzedPages = p->res.analyzedPages;
+                            std::string outlineText = std::move(p->res.outlineText);
+                            std::vector<size_t> analyzedPageList = std::move(p->res.analyzedPageList);
+
+                            if (chunks.empty()) {
+                                self->aiStatusText = "正在生成扫描页拼图…";
+                                self->refreshAiStreamingControls();
+                                AcademicTranslate::DocumentContextExtractor::instance().encodeVisionGridPngAsync(
+                                        p->expectedDoc, 4,
+                                        [self, weakAlive = p->weakAlive, reqEpoch = p->reqEpoch,
+                                         reqDocKey = p->reqDocKey](std::string gridB64, std::vector<size_t> sampled) {
+                                            struct GridPayload {
+                                                AcademicTranslatePopover* self;
+                                                std::weak_ptr<bool> weakAlive;
+                                                uint64_t reqEpoch;
+                                                std::string reqDocKey;
+                                                std::string gridB64;
+                                                std::vector<size_t> sampled;
+                                            };
+                                            auto* gp = new GridPayload{self, weakAlive, reqEpoch, reqDocKey,
+                                                                       std::move(gridB64), std::move(sampled)};
+                                            g_idle_add_full(
+                                                    G_PRIORITY_DEFAULT_IDLE,
+                                                    +[](gpointer gptr) -> gboolean {
+                                                        auto* g = static_cast<GridPayload*>(gptr);
+                                                        auto al = g->weakAlive.lock();
+                                                        if (!al || !*al) return G_SOURCE_REMOVE;
+                                                        auto* s = g->self;
+                                                        if (s->docSwitchEpoch != g->reqEpoch ||
+                                                            s->activeDocSessionKey != g->reqDocKey) {
+                                                            return G_SOURCE_REMOVE;
+                                                        }
+                                                        if (!g->gridB64.empty() && !g->sampled.empty()) {
+                                                            s->recordAnalyzedPages1(g->sampled);
+                                                            std::string pageList;
+                                                            for (size_t i = 0; i < g->sampled.size(); ++i) {
+                                                                if (i > 0) pageList += ", ";
+                                                                pageList += "P." + std::to_string(g->sampled[i]);
+                                                            }
+                                                            s->sendAiUserPrompt(
+                                                                    "这是无文字层扫描文档的关键页拼图（" + pageList +
+                                                                            "），请识别印刷与手写内容并梳理全文脉络，标注对应 `[P.x]`。",
+                                                                    AcademicTranslate::AiTaskKind::ScannedDocVisionSummary,
+                                                                    g->gridB64,
+                                                                    "扫描卷视觉导读（抽样 " + pageList + "）");
+                                                            return G_SOURCE_REMOVE;
+                                                        }
+                                                        s->aiStatusText = "当前文档未提取到可分析的文字或便签内容";
+                                                        s->refreshAiStreamingControls();
+                                                        return G_SOURCE_REMOVE;
+                                                    },
+                                                    gp, +[](gpointer gptr) { delete static_cast<GridPayload*>(gptr); });
+                                        });
+                                return G_SOURCE_REMOVE;
+                            }
+                            self->recordAnalyzedPages1(analyzedPageList);
+                            if (chunks.size() == 1) {
+                                self->aiContextOverview = chunks.front().text;
+                                const std::string displayPrompt =
+                                        "深度导读（已分析 " + std::to_string(analyzedPages) + " / " +
+                                        std::to_string(totalPages) + " 页）";
+                                self->sendAiUserPrompt("请对以下全文内容做深度导读并保留 `[P.x]`：\n\n" +
+                                                               chunks.front().text,
+                                                       AcademicTranslate::AiTaskKind::DocSummary, {}, displayPrompt);
+                                return G_SOURCE_REMOVE;
+                            }
+
+                            const uint64_t deepEpoch = self->docSwitchEpoch;
+                            const std::string deepDocKey = self->activeDocSessionKey;
+                            const std::string displayPrompt = "深度导读（分段精读 " + std::to_string(analyzedPages) +
+                                                              " / " + std::to_string(totalPages) + " 页，共 " +
+                                                              std::to_string(chunks.size()) + " 部分）";
+                            self->aiHistory.push_back({"user", displayPrompt, displayPrompt, {}});
+                            self->aiStreamingDraft.clear();
+                            self->aiStreaming = true;
+                            self->aiAutoScrollPinned = true;
+                            self->aiStatusText = "深度导读：准备分段研读…";
+                            self->refreshAiStreamingControls();
+                            self->beginAiStreamingTranscript(self->aiTranscriptBuffer);
+                            if (self->dockedAiBuffer) {
+                                self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
+                                                                        self->dockedAiBuffer, true);
+                            }
+
+                            AcademicTranslate::AiChatRequest req;
+                            req.config = self->control->getSettings()->getTranslateConfig();
+                            req.taskKind = AcademicTranslate::AiTaskKind::DocDeepSummary;
+                            req.paperOverview = outlineText;
+                            req.deepChunks = std::move(chunks);
+                            req.docTotalPages = totalPages;
+                            req.docAnalyzedPages = analyzedPages;
+
+                            std::weak_ptr<bool> deepAlive = self->aliveToken;
+                            AcademicTranslate::TranslationCallbackBundle cbs;
+                            cbs.onSourceInfo = [self, deepAlive, deepEpoch, deepDocKey](const std::string& badge) {
+                                auto al = deepAlive.lock();
+                                if (!al || !*al || badge.empty()) return;
+                                if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
+                                self->aiSourceBadge = badge;
+                                self->aiStatusText = badge;
+                                self->refreshAiStreamingControls();
+                            };
+                            cbs.onDelta = [self, deepAlive, deepEpoch, deepDocKey](const std::string& delta) {
+                                auto al = deepAlive.lock();
+                                if (!al || !*al) return;
+                                if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
+                                self->aiStreamingDraft.append(delta);
+                                self->appendAiStreamingDelta(self->aiTranscriptBuffer, delta);
+                                if (self->dockedAiBuffer) {
+                                    self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
+                                                                            self->dockedAiBuffer, true);
+                                }
+                            };
+                            cbs.onDone = [self, deepAlive, deepEpoch, deepDocKey](const std::string& full, bool) {
+                                auto al = deepAlive.lock();
+                                if (!al || !*al) return;
+                                if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
+                                self->aiStreaming = false;
+                                self->aiStreamingDraft.clear();
+                                self->aiLastResponseText = full;
+                                self->aiHistory.push_back({"assistant", full, {}, {}});
+                                self->aiStatusText =
+                                        self->aiSourceBadge.empty() ? "完成" : ("来源：" + self->aiSourceBadge);
+                                self->refreshAiStreamingControls();
+                                self->finalizeAiStreamingTranscript(self->aiTranscriptBuffer, full);
+                                if (self->dockedAiBuffer) {
+                                    self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
+                                                                            self->dockedAiBuffer, false);
+                                }
+                                self->refreshAiPageJumpChips(full);
+                                self->updateOverlayPlacement();
+                            };
+                            cbs.onError = [self, deepAlive, deepEpoch, deepDocKey](const std::string& err, bool) {
+                                auto al = deepAlive.lock();
+                                if (!al || !*al) return;
+                                if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
+                                self->aiStreaming = false;
+                                self->aiStreamingDraft.clear();
+                                const std::string errBody = "提示：" + err;
+                                self->aiHistory.push_back({"assistant", errBody, {}, {}});
+                                self->aiStatusText = "深度导读未完成";
+                                self->refreshAiStreamingControls();
+                                self->finalizeAiStreamingTranscript(self->aiTranscriptBuffer, errBody);
+                                if (self->dockedAiBuffer) {
+                                    self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
+                                                                            self->dockedAiBuffer, false);
+                                }
+                                self->updateOverlayPlacement();
+                            };
+                            self->engine.startAiChat(std::move(req), std::move(cbs));
+                            return G_SOURCE_REMOVE;
+                        },
+                        pl, +[](gpointer ptr) { delete static_cast<DeepPayload*>(ptr); });
+            });
 }
 
 void AcademicTranslatePopover::triggerAiSymbolGenealogy() {
@@ -3621,19 +4016,56 @@ void AcademicTranslatePopover::triggerAiSymbolGenealogy() {
     if (!this->control || !this->control->getDocument() || this->currentCleanedText.empty()) {
         return;
     }
-    const auto bundle = AcademicTranslate::DocumentContextExtractor::instance().traceSymbolGenealogy(
-            this->control->getDocument(), this->currentCleanedText, this->currentPageIdx);
-    if (bundle.totalMatchedPages == 0) {
-        this->aiStatusText = "未在文档其他页找到「" + bundle.cleanSymbol + "」的文字层定义";
-        refreshAiStreamingControls();
-        return;
-    }
-    this->lastTracedSymbol = bundle.cleanSymbol;
-    recordAnalyzedPages1(bundle.allPages1Based);
-    const std::string disp = "符号溯源：" + bundle.cleanSymbol + "（命中 " +
-                             std::to_string(bundle.totalMatchedPages) + " 页）";
-    this->aiStatusText = "符号溯源：已在全篇定位 " + std::to_string(bundle.totalMatchedPages) + " 页相关上下文…";
-    sendAiUserPrompt(bundle.formattedEvidence, AcademicTranslate::AiTaskKind::SymbolGenealogy, {}, disp);
+    Document* doc = this->control->getDocument();
+    const uint64_t reqEpoch = this->docSwitchEpoch;
+    const std::string reqDocKey = this->activeDocSessionKey;
+    const std::string rawSym = this->currentCleanedText;
+    const size_t pageIdx = this->currentPageIdx;
+    std::weak_ptr<bool> weakAlive = this->aliveToken;
+    this->aiStatusText = "符号溯源：正在后台扫描全篇定义…";
+    refreshAiStreamingControls();
+
+    AcademicTranslate::DocumentContextExtractor::instance().traceSymbolGenealogyAsync(
+            doc, rawSym, pageIdx,
+            [this, weakAlive, reqEpoch, reqDocKey, doc](AcademicTranslate::SymbolGenealogyBundle bundle) {
+                struct SymPayload {
+                    AcademicTranslatePopover* self;
+                    std::weak_ptr<bool> weakAlive;
+                    uint64_t reqEpoch;
+                    std::string reqDocKey;
+                    Document* expectedDoc;
+                    AcademicTranslate::SymbolGenealogyBundle bundle;
+                };
+                auto* pl = new SymPayload{this, weakAlive, reqEpoch, reqDocKey, doc, std::move(bundle)};
+                g_idle_add_full(
+                        G_PRIORITY_DEFAULT_IDLE,
+                        +[](gpointer ptr) -> gboolean {
+                            auto* p = static_cast<SymPayload*>(ptr);
+                            auto alive = p->weakAlive.lock();
+                            if (!alive || !*alive) return G_SOURCE_REMOVE;
+                            auto* self = p->self;
+                            if (self->docSwitchEpoch != p->reqEpoch || self->activeDocSessionKey != p->reqDocKey ||
+                                !self->control || self->control->getDocument() != p->expectedDoc) {
+                                return G_SOURCE_REMOVE;
+                            }
+                            const auto& b = p->bundle;
+                            if (b.totalMatchedPages == 0) {
+                                self->aiStatusText = "未在文档其他页找到「" + b.cleanSymbol + "」的文字层定义";
+                                self->refreshAiStreamingControls();
+                                return G_SOURCE_REMOVE;
+                            }
+                            self->lastTracedSymbol = b.cleanSymbol;
+                            self->recordAnalyzedPages1(b.allPages1Based);
+                            const std::string disp = "符号溯源：" + b.cleanSymbol + "（命中 " +
+                                                     std::to_string(b.totalMatchedPages) + " 页）";
+                            self->aiStatusText = "符号溯源：已在全篇定位 " +
+                                                 std::to_string(b.totalMatchedPages) + " 页相关上下文…";
+                            self->sendAiUserPrompt(b.formattedEvidence,
+                                                   AcademicTranslate::AiTaskKind::SymbolGenealogy, {}, disp);
+                            return G_SOURCE_REMOVE;
+                        },
+                        pl, +[](gpointer ptr) { delete static_cast<SymPayload*>(ptr); });
+            });
 }
 
 void AcademicTranslatePopover::resumeFromMarginAnchor(size_t pageIdx, const std::string& quote,
@@ -3681,22 +4113,94 @@ void AcademicTranslatePopover::triggerAiPageSummary() {
     this->currentPageIdx = pageIdx;
     recordAnalyzedPage1(pageIdx + 1);
     resetAiConversation(false);
-    std::string renderedB64;
-    const std::string pageTxt =
-            AcademicTranslate::DocumentContextExtractor::instance().extractPageDigest(
-                    this->control->getDocument(), pageIdx, &renderedB64);
-    const std::string p1 = std::to_string(pageIdx + 1);
-    if (!renderedB64.empty()) {
-        this->aiPendingImageB64 = renderedB64;
-        updateAiThumbPixbuf(renderedB64);
-        refreshAiContextUi();
-        sendAiUserPrompt("这是第 " + p1 + " 页的完整页面渲染（含印刷与手写笔迹），请用清晰的要点讲透本页内容。",
-                         AcademicTranslate::AiTaskKind::PageSummary, renderedB64,
-                         "精讲第 " + p1 + " 页（含手写渲染）");
-    } else {
-        sendAiUserPrompt("请精讲当前第 " + p1 + " 页的核心概念、推导主线与易错点：\n\n" + pageTxt,
-                         AcademicTranslate::AiTaskKind::PageSummary, {}, "精讲第 " + p1 + " 页核心内容");
-    }
+    Document* doc = this->control->getDocument();
+    const uint64_t reqEpoch = this->docSwitchEpoch;
+    const std::string reqDocKey = this->activeDocSessionKey;
+    std::weak_ptr<bool> weakAlive = this->aliveToken;
+    this->aiStatusText = "正在后台提取本页内容…";
+    refreshAiStreamingControls();
+
+    AcademicTranslate::DocumentContextExtractor::instance().extractPageTextAsync(
+            doc, pageIdx, [this, weakAlive, reqEpoch, reqDocKey, doc, pageIdx](std::string pageTxt) {
+                struct PagePayload {
+                    AcademicTranslatePopover* self;
+                    std::weak_ptr<bool> weakAlive;
+                    uint64_t reqEpoch;
+                    std::string reqDocKey;
+                    Document* expectedDoc;
+                    size_t pageIdx;
+                    std::string pageTxt;
+                };
+                auto* pl = new PagePayload{this, weakAlive, reqEpoch, reqDocKey, doc, pageIdx, std::move(pageTxt)};
+                g_idle_add_full(
+                        G_PRIORITY_DEFAULT_IDLE,
+                        +[](gpointer ptr) -> gboolean {
+                            auto* p = static_cast<PagePayload*>(ptr);
+                            auto alive = p->weakAlive.lock();
+                            if (!alive || !*alive) return G_SOURCE_REMOVE;
+                            auto* self = p->self;
+                            if (self->docSwitchEpoch != p->reqEpoch || self->activeDocSessionKey != p->reqDocKey ||
+                                !self->control || self->control->getDocument() != p->expectedDoc) {
+                                return G_SOURCE_REMOVE;
+                            }
+                            const std::string p1 = std::to_string(p->pageIdx + 1);
+                            if (p->pageTxt.size() < 32) {
+                                self->aiStatusText = "正在生成本页图像渲染…";
+                                self->refreshAiStreamingControls();
+                                AcademicTranslate::DocumentContextExtractor::instance().encodePageFallbackPngAsync(
+                                        p->expectedDoc, p->pageIdx,
+                                        [self, weakAlive = p->weakAlive, reqEpoch = p->reqEpoch,
+                                         reqDocKey = p->reqDocKey, p1, pageTxt = p->pageTxt](std::string renderedB64) {
+                                            struct ImgPayload {
+                                                AcademicTranslatePopover* self;
+                                                std::weak_ptr<bool> weakAlive;
+                                                uint64_t reqEpoch;
+                                                std::string reqDocKey;
+                                                std::string p1;
+                                                std::string pageTxt;
+                                                std::string renderedB64;
+                                            };
+                                            auto* ip = new ImgPayload{self, weakAlive, reqEpoch, reqDocKey, p1,
+                                                                      pageTxt, std::move(renderedB64)};
+                                            g_idle_add_full(
+                                                    G_PRIORITY_DEFAULT_IDLE,
+                                                    +[](gpointer iptr) -> gboolean {
+                                                        auto* ig = static_cast<ImgPayload*>(iptr);
+                                                        auto al = ig->weakAlive.lock();
+                                                        if (!al || !*al) return G_SOURCE_REMOVE;
+                                                        auto* s = ig->self;
+                                                        if (s->docSwitchEpoch != ig->reqEpoch ||
+                                                            s->activeDocSessionKey != ig->reqDocKey) {
+                                                            return G_SOURCE_REMOVE;
+                                                        }
+                                                        if (!ig->renderedB64.empty()) {
+                                                            s->sendAiUserPrompt(
+                                                                    "这是第 " + ig->p1 +
+                                                                            " 页的完整页面渲染（含印刷与手写笔迹），请用清晰的要点讲透本页内容。",
+                                                                    AcademicTranslate::AiTaskKind::PageSummary,
+                                                                    ig->renderedB64,
+                                                                    "精讲第 " + ig->p1 + " 页（含手写渲染）");
+                                                        } else {
+                                                            s->sendAiUserPrompt(
+                                                                    "请精讲当前第 " + ig->p1 +
+                                                                            " 页的核心概念、推导主线与易错点：\n\n" +
+                                                                            ig->pageTxt,
+                                                                    AcademicTranslate::AiTaskKind::PageSummary, {},
+                                                                    "精讲第 " + ig->p1 + " 页核心内容");
+                                                        }
+                                                        return G_SOURCE_REMOVE;
+                                                    },
+                                                    ip, +[](gpointer iptr) { delete static_cast<ImgPayload*>(iptr); });
+                                        });
+                                return G_SOURCE_REMOVE;
+                            }
+                            self->sendAiUserPrompt(
+                                    "请精讲当前第 " + p1 + " 页的核心概念、推导主线与易错点：\n\n" + p->pageTxt,
+                                    AcademicTranslate::AiTaskKind::PageSummary, {}, "精讲第 " + p1 + " 页核心内容");
+                            return G_SOURCE_REMOVE;
+                        },
+                        pl, +[](gpointer ptr) { delete static_cast<PagePayload*>(ptr); });
+            });
 }
 
 void AcademicTranslatePopover::saveTextToStickyNote(const std::string& noteBody, const std::string& quoteOverride,
@@ -3888,9 +4392,74 @@ void AcademicTranslatePopover::showAiForSelection(size_t pageIdx, size_t pdfPage
     }
 }
 
+void AcademicTranslatePopover::insertTextToCanvas(const std::string& bodyText) {
+    if (bodyText.empty() || !this->control || !this->control->getDocument()) {
+        return;
+    }
+    Document* doc = this->control->getDocument();
+    const size_t curPageIdx = this->control->getCurrentPageNo();
+
+    doc->lock();
+    const size_t pc = doc->getPageCount();
+    const size_t idx = (pc == 0) ? 0 : std::min(curPageIdx, pc - 1);
+    PageRef page = (pc > 0) ? doc->getPage(idx) : nullptr;
+    if (!page) {
+        doc->unlock();
+        return;
+    }
+    Layer* layer = page->getSelectedLayer();
+    if (!layer || layer->isLocked() || !page->isLayerVisible(page->getSelectedLayerId())) {
+        doc->unlock();
+        if (this->mainWindow) {
+            this->mainWindow->showQuickToolToast("当前图层已锁定或隐藏，无法插入文本框", Color{0xFFF59E0BU}, false);
+        }
+        return;
+    }
+
+    auto textElem = std::make_unique<Text>();
+    XojFont font = this->control->getSettings() ? this->control->getSettings()->getFont() : XojFont{};
+    if (font.getSize() < 8.0) {
+        font.setSize(12.0);
+    }
+    textElem->setFont(font);
+    Color textColor{0xFF1F2937U};
+    if (!page->getBackgroundType().isPdfPage()) {
+        const Color bg = page->getBackgroundColor();
+        const double lum = 0.299 * static_cast<double>(bg.red) + 0.587 * static_cast<double>(bg.green) +
+                           0.114 * static_cast<double>(bg.blue);
+        if (lum < 110.0) {
+            textColor = Color{0xFFF1F5F9U};
+        }
+    }
+    textElem->setColor(textColor);
+    textElem->setText(bodyText);
+
+    const double pw = std::max(100.0, page->getWidth());
+    const double ph = std::max(100.0, page->getHeight());
+    const bool samePageAnchor = (idx == this->currentPageIdx && this->currentAnchorRect.x2 > this->currentAnchorRect.x1);
+    double tx = samePageAnchor ? std::clamp(this->currentAnchorRect.x1, 24.0, std::max(24.0, pw - 220.0))
+                               : std::max(36.0, pw * 0.14);
+    double ty = (samePageAnchor && this->currentAnchorRect.y2 > 8.0)
+                        ? std::clamp(this->currentAnchorRect.y2 + 12.0, 24.0, std::max(24.0, ph - 80.0))
+                        : std::max(48.0, ph * 0.22);
+    textElem->move(tx, ty);
+
+    Text* rawPtr = textElem.get();
+    layer->addElement(std::move(textElem));
+    doc->unlock();
+
+    if (auto* undo = this->control->getUndoRedoHandler()) {
+        undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, rawPtr));
+    }
+    page->fireElementChanged(rawPtr);
+    if (this->mainWindow) {
+        this->mainWindow->showQuickToolToast("已作为可编辑文本框插入当前页 (Ctrl+Z 可撤销)", Color{0xFF295FCFU}, false);
+    }
+}
+
 void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
                                                    const std::string& fallbackText, const XojPdfRectangle& anchorRect,
-                                                   int widgetX, int widgetY, bool autoSendDefault) {
+                                                   int widgetX, int widgetY, bool autoSendDefault, bool autoOcr) {
     ensureDocumentSessionSynced();
     ensureScrollListeners();
     this->panelMode = PanelMode::AiAssistant;
@@ -3924,6 +4493,55 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
         animateFloatingCardShow();
     }
     applyPanelModeUi();
+
+    if (autoOcr) {
+        bool hasVisionCap = false;
+        if (hasKey && this->control && this->control->getSettings()) {
+            const auto cfg = this->control->getSettings()->getTranslateConfig();
+            const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+            hasVisionCap = preset.supportsVision || !cfg.aiVisionModel.empty();
+        }
+        if (hasVisionCap && !pngBase64.empty()) {
+            sendAiUserPrompt(
+                    "请忠实提取截图中的全部印刷与手写文字，保持原始段落换行，不要添加任何开场白或多余解释。",
+                    AcademicTranslate::AiTaskKind::VisionOcr, pngBase64, "OCR 提取文字");
+        } else if (!this->currentCleanedText.empty()) {
+            // Smart fallback: instantly surface embedded PDF text layer when vision OCR isn't usable.
+            this->aiPendingImageB64.clear();
+            updateAiThumbPixbuf("");
+            this->aiHistory.push_back({"user", "OCR 提取文字", "OCR 提取文字", {}});
+            this->aiHistory.push_back({"assistant", this->currentCleanedText, {}, {}});
+            this->aiLastResponseText = this->currentCleanedText;
+            this->aiStatusText = hasKey && !hasVisionCap
+                                         ? "当前模型不支持视觉识别，已直提 PDF 原生文字层"
+                                         : "已直提 PDF 原生文字层（配置视觉模型可识别扫描图与手写）";
+            refreshAiStreamingControls();
+            applyPanelModeUi();
+            renderFormattedAiTranscript(this->aiTranscriptBuffer, false);
+            if (this->dockedAiBuffer) {
+                renderFormattedAiTranscript(this->dockedAiBuffer, false);
+            }
+        } else {
+            this->aiConfigOpen = !(hasVisionCap && pngBase64.empty());
+            applyPanelModeUi();
+            if (this->aiTestStatusLabel) {
+                GtkStyleContext* sc = gtk_widget_get_style_context(this->aiTestStatusLabel);
+                gtk_style_context_remove_class(sc, "status-ok");
+                gtk_style_context_add_class(sc, "status-err");
+                const char* msg = pngBase64.empty()
+                                          ? "选区截图失败，请重新框选后再试。"
+                                          : (hasKey && !hasVisionCap
+                                                     ? "该区域无可提取 PDF 文字层，且当前模型不支持视觉识别，请切换至支持图片的模型（硅基流动 / Gemini / 通义千问）。"
+                                                     : "该区域无可提取 PDF 文字层，请配置视觉大模型（硅基流动 / Gemini / 通义千问）以启用图片与手写 OCR。");
+                gtk_label_set_text(GTK_LABEL(this->aiTestStatusLabel), msg);
+                gtk_widget_show(this->aiTestStatusLabel);
+            }
+            if (hasVisionCap && pngBase64.empty() && this->mainWindow) {
+                this->mainWindow->showQuickToolToast("选区截图失败，请重新框选", Color{0xFFDC2626U}, false);
+            }
+        }
+        return;
+    }
 
     if (autoSendDefault && hasKey && !pngBase64.empty()) {
         sendAiUserPrompt("请识别并解析截图中的公式、图表或手写演算内容。", AcademicTranslate::AiTaskKind::VisionAsk,
@@ -4381,6 +4999,10 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
     req.granularity = this->currentGranularity;
     req.bypassCache = bypassCache;
     req.fetchOnlineDictExtra = fetchOnlineDictExtra;
+    if (!this->lastWasLookupOnly && this->control && this->control->getDocument()) {
+        req.context = AcademicTranslate::DocumentContextExtractor::instance().buildSnapshot(
+                this->control->getDocument(), this->currentPdfPageNr, this->currentCleanedText);
+    }
 
     const bool isWordTerm = (this->currentGranularity == AcademicTranslate::SelectionGranularity::WordOrTerm &&
                              !this->currentCleanedText.empty());
@@ -4405,13 +5027,20 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
     updateOverlayPlacement();
 
     auto sourceTagHolder = std::make_shared<std::string>("");
+    std::weak_ptr<bool> weakAlive = this->aliveToken;
     AcademicTranslate::TranslationCallbackBundle cbs;
     cbs.onSourceInfo = [sourceTagHolder](const std::string& badge) {
         if (!badge.empty()) *sourceTagHolder = badge;
     };
-    cbs.onDelta = [this](const std::string& delta) { appendResultDelta(delta); };
-    cbs.onDone = [this, sourceTagHolder, isWordTerm, fetchOnlineDictExtra, prov = cfg.provider](
+    cbs.onDelta = [this, weakAlive](const std::string& delta) {
+        auto alive = weakAlive.lock();
+        if (!alive || !*alive) return;
+        appendResultDelta(delta);
+    };
+    cbs.onDone = [this, weakAlive, sourceTagHolder, isWordTerm, fetchOnlineDictExtra, prov = cfg.provider](
                          const std::string& full, bool) {
+        auto alive = weakAlive.lock();
+        if (!alive || !*alive) return;
         if (this->currentResultText != full) setResultText(full);
         const std::string srcLabel = sourceTagHolder->empty()
                                              ? (prov == "offline_local" ? "离线词块释义" : "在线翻译")
@@ -4427,7 +5056,9 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
         updateOverlayPlacement();
         schedulePostLayoutRelocate();
     };
-    cbs.onError = [this](const std::string& err, bool) {
+    cbs.onError = [this, weakAlive](const std::string& err, bool) {
+        auto alive = weakAlive.lock();
+        if (!alive || !*alive) return;
         setHeaderBadge("未能完成翻译", true, false);
         setSourceMeta("来源：请求未完成");
         setResultText(err);

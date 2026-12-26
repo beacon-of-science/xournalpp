@@ -21,6 +21,26 @@
 
 #include "filesystem.h"  // for path, filesystem_error, remove
 
+namespace {
+void removeMatchingAutosave(const fs::path& savedPath) {
+    if (savedPath.empty()) {
+        return;
+    }
+    fs::path autosavePath = savedPath;
+    autosavePath.replace_filename(fs::path(".") += autosavePath.filename());
+    Util::clearExtensions(autosavePath);
+    autosavePath += ".autosave.xopp";
+    std::error_code ec;
+    if (fs::exists(autosavePath, ec) && !ec) {
+        fs::remove(autosavePath, ec);
+        if (ec) {
+            g_warning("Could not remove autosave file \"%s\": %s", char_cast(autosavePath.u8string().c_str()),
+                      ec.message().c_str());
+        }
+    }
+}
+}  // namespace
+
 
 SaveJob::SaveJob(Control* control, std::function<void(bool)> callback):
         BlockingJob(control, _("Save")), callback(std::move(callback)) {}
@@ -126,6 +146,7 @@ auto SaveJob::save() -> bool {
             }
             return false;
         }
+        removeMatchingAutosave(target);
         return true;
     }
 
@@ -175,5 +196,6 @@ auto SaveJob::save() -> bool {
         doc->setCreateBackupOnSave(true);
     }
 
+    removeMatchingAutosave(target);
     return true;
 }

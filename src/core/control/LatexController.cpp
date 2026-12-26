@@ -317,6 +317,25 @@ void LatexController::cancelEditing() {
 
 
 void LatexController::insertLatex(PageRef page, Control* ctrl, double x, double y) {
+    if (!page || !ctrl) {
+        return;
+    }
+    {
+        auto lock = std::shared_lock(*ctrl->getDocument());
+        const Layer* activeLayer = page->getSelectedLayer();
+        const auto layerId = page->getSelectedLayerId();
+        if (!page->isLayerVisible(layerId) || (activeLayer && activeLayer->isLocked())) {
+            const bool isLock = activeLayer && activeLayer->isLocked() && page->isLayerVisible(layerId);
+            lock.unlock();
+            if (auto* win = ctrl->getWindow()) {
+                win->showQuickToolToast(
+                        isLock ? "当前图层已锁定，无法插入或编辑公式" : "当前图层已隐藏，无法插入或编辑公式",
+                        Color(0xFFF59E0BU), false);
+            }
+            return;
+        }
+    }
+
     auto self = std::make_unique<LatexController>(ctrl);
     auto depStatus = self->findTexDependencies();
     if (!depStatus.success) {

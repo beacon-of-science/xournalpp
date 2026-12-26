@@ -171,6 +171,8 @@ void Settings::loadDefault() {
     this->hasReaderPenBehaviorAttr = false;
     this->highlighterFlatCap = true;
     this->readingPaperTheme = 0;
+    this->penPressureCurve = PenPressureCurve::Standard;
+    this->recentCustomColors.clear();
     this->pdfTextMarkupColor = 0xFFFFDC33U;
     this->pdfToolboxHighlightFirst = true;
     resetFavoritePenDefaults();
@@ -569,6 +571,28 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("readingPaperTheme")) == 0) {
         const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
         this->readingPaperTheme = std::clamp(static_cast<int>(v), 0, 3);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("penPressureCurve")) == 0) {
+        const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
+        this->penPressureCurve = static_cast<PenPressureCurve>(std::clamp(static_cast<int>(v), 0, 3));
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("darkAutoPaperTheme")) == 0) {
+        this->darkAutoPaperTheme = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("darkAutoAppliedPaper")) == 0) {
+        this->darkAutoAppliedPaper = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("preDarkPaperTheme")) == 0) {
+        const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
+        this->preDarkPaperTheme = std::clamp(static_cast<int>(v), 0, 3);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("recentCustomColors")) == 0) {
+        this->recentCustomColors.clear();
+        const char* cur = reinterpret_cast<const char*>(value);
+        while (cur && *cur && this->recentCustomColors.size() < 8) {
+            char* end = nullptr;
+            const unsigned long long val = std::strtoull(cur, &end, 16);
+            if (end == cur) {
+                break;
+            }
+            this->recentCustomColors.push_back(static_cast<uint32_t>(val) | 0xFF000000U);
+            cur = (*end == ',') ? (end + 1) : end;
+        }
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("pdfTextMarkupColor")) == 0) {
         this->pdfTextMarkupColor =
                 static_cast<uint32_t>(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10));
@@ -593,6 +617,12 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
                 this->favoritePens[idx].lineStyle = reinterpret_cast<const char*>(value);
             } else if (std::strcmp(field, "DrawType") == 0) {
                 this->favoritePens[idx].drawingType = static_cast<int>(g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10));
+            } else if (std::strcmp(field, "PressureCurve") == 0) {
+                const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
+                this->favoritePens[idx].pressureCurve = std::clamp(static_cast<int>(v), 0, 3);
+            } else if (std::strcmp(field, "Stabilizer") == 0) {
+                const long long v = g_ascii_strtoll(reinterpret_cast<const char*>(value), nullptr, 10);
+                this->favoritePens[idx].stabilizerPreset = std::clamp(static_cast<int>(v), 0, 3);
             }
         }
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateCustomApiBase")) == 0) {
@@ -1387,6 +1417,22 @@ void Settings::save() {
     saveProperty("readerPenBehavior", std::to_string(static_cast<int>(this->readerPenBehavior)).c_str(), root);
     SAVE_BOOL_PROP(highlighterFlatCap);
     saveProperty("readingPaperTheme", std::to_string(this->readingPaperTheme).c_str(), root);
+    saveProperty("penPressureCurve", std::to_string(static_cast<int>(this->penPressureCurve)).c_str(), root);
+    SAVE_BOOL_PROP(darkAutoPaperTheme);
+    SAVE_BOOL_PROP(darkAutoAppliedPaper);
+    saveProperty("preDarkPaperTheme", std::to_string(this->preDarkPaperTheme).c_str(), root);
+    if (!this->recentCustomColors.empty()) {
+        std::string list;
+        for (size_t i = 0; i < this->recentCustomColors.size(); ++i) {
+            if (i > 0) {
+                list += ',';
+            }
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "%08X", static_cast<unsigned int>(this->recentCustomColors[i]));
+            list += hex;
+        }
+        saveProperty("recentCustomColors", list.c_str(), root);
+    }
     saveProperty("pdfTextMarkupColor", std::to_string(this->pdfTextMarkupColor).c_str(), root);
     SAVE_BOOL_PROP(pdfToolboxHighlightFirst);
     for (size_t i = 0; i < FAVORITE_PEN_COUNT; ++i) {
@@ -1398,6 +1444,8 @@ void Settings::save() {
         saveProperty((p + "Opacity").c_str(), std::to_string(this->favoritePens[i].opacity).c_str(), root);
         saveProperty((p + "LineStyle").c_str(), this->favoritePens[i].lineStyle.c_str(), root);
         saveProperty((p + "DrawType").c_str(), std::to_string(this->favoritePens[i].drawingType).c_str(), root);
+        saveProperty((p + "PressureCurve").c_str(), std::to_string(this->favoritePens[i].pressureCurve).c_str(), root);
+        saveProperty((p + "Stabilizer").c_str(), std::to_string(this->favoritePens[i].stabilizerPreset).c_str(), root);
     }
     saveProperty("translateCustomApiBase", this->translateConfig.customApiBase.c_str(), root);
     saveProperty("translateTextModel", this->translateConfig.textModel.c_str(), root);
@@ -2434,6 +2482,57 @@ bool Settings::isHighlighterFlatCap() const { return this->highlighterFlatCap; }
 void Settings::setHighlighterFlatCap(bool flatCap) {
     if (this->highlighterFlatCap == flatCap) return;
     this->highlighterFlatCap = flatCap;
+    save();
+}
+
+Settings::PenPressureCurve Settings::getPenPressureCurve() const { return this->penPressureCurve; }
+void Settings::setPenPressureCurve(PenPressureCurve curve) {
+    if (this->penPressureCurve == curve) {
+        return;
+    }
+    this->penPressureCurve = curve;
+    save();
+}
+
+bool Settings::isDarkAutoPaperThemeEnabled() const { return this->darkAutoPaperTheme; }
+void Settings::setDarkAutoPaperThemeEnabled(bool enabled) {
+    if (this->darkAutoPaperTheme == enabled) {
+        return;
+    }
+    this->darkAutoPaperTheme = enabled;
+    save();
+}
+
+bool Settings::isDarkAutoAppliedPaper() const { return this->darkAutoAppliedPaper; }
+void Settings::setDarkAutoAppliedPaper(bool applied) {
+    if (this->darkAutoAppliedPaper == applied) {
+        return;
+    }
+    this->darkAutoAppliedPaper = applied;
+    save();
+}
+
+int Settings::getPreDarkPaperTheme() const { return this->preDarkPaperTheme; }
+void Settings::setPreDarkPaperTheme(int theme) {
+    const int clamped = std::clamp(theme, 0, 3);
+    if (this->preDarkPaperTheme == clamped) {
+        return;
+    }
+    this->preDarkPaperTheme = clamped;
+    save();
+}
+
+const std::vector<uint32_t>& Settings::getRecentCustomColors() const { return this->recentCustomColors; }
+void Settings::pushRecentCustomColor(uint32_t argb) {
+    const uint32_t rgb = argb | 0xFF000000U;
+    this->recentCustomColors.erase(
+            std::remove_if(this->recentCustomColors.begin(), this->recentCustomColors.end(),
+                           [rgb](uint32_t existing) { return (existing & 0x00FFFFFFU) == (rgb & 0x00FFFFFFU); }),
+            this->recentCustomColors.end());
+    this->recentCustomColors.insert(this->recentCustomColors.begin(), rgb);
+    if (this->recentCustomColors.size() > 8) {
+        this->recentCustomColors.resize(8);
+    }
     save();
 }
 

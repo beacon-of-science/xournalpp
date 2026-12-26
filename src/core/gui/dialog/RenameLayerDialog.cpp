@@ -7,6 +7,7 @@
 
 #include "control/layer/LayerController.h"  // for LayerController
 #include "gui/Builder.h"
+#include "model/Layer.h"
 #include "undo/LayerRenameUndoAction.h"  // for LayerRenameUndoAction
 #include "undo/UndoRedoHandler.h"        // for UndoRedoHandler
 #include "util/gtk4_helper.h"
@@ -28,6 +29,10 @@ RenameLayerDialog::RenameLayerDialog(GladeSearchpath* gladeSearchPath, UndoRedoH
 
     g_signal_connect_swapped(builder.get("btCancel"), "clicked", G_CALLBACK(gtk_window_close), this->window.get());
     g_signal_connect_swapped(builder.get("btOk"), "clicked", G_CALLBACK(+[](RenameLayerDialog* self) {
+                                 if (self->l && self->l->isLocked()) {
+                                     gtk_window_close(self->window.get());
+                                     return;
+                                 }
                                  std::string newName = gtk_editable_get_text(GTK_EDITABLE(self->layerNameEntry));
 
                                  self->undo->addUndoAction(std::make_unique<LayerRenameUndoAction>(

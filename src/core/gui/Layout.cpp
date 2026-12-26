@@ -57,26 +57,6 @@ Layout::Layout(XournalView* view, ScrollHandling* scrollHandling): view(view), s
                      xoj::util::wrap_for_g_callback_v<verticalScrollChanged>, this);
 }
 
-#ifdef _WIN32
-namespace {
-using TimePeriodFn = UINT(WINAPI*)(UINT);
-TimePeriodFn getWin32TimeBeginPeriod() {
-    static TimePeriodFn fn = []() -> TimePeriodFn {
-        HMODULE mod = LoadLibraryW(L"winmm.dll");
-        return mod ? reinterpret_cast<TimePeriodFn>(GetProcAddress(mod, "timeBeginPeriod")) : nullptr;
-    }();
-    return fn;
-}
-TimePeriodFn getWin32TimeEndPeriod() {
-    static TimePeriodFn fn = []() -> TimePeriodFn {
-        HMODULE mod = LoadLibraryW(L"winmm.dll");
-        return mod ? reinterpret_cast<TimePeriodFn>(GetProcAddress(mod, "timeEndPeriod")) : nullptr;
-    }();
-    return fn;
-}
-}  // namespace
-#endif
-
 Layout::~Layout() {
     cancelSmoothScroll();
     stopScrollPump(false);
@@ -154,25 +134,6 @@ void Layout::ensureScrollPumpActive() {
     if (this->scrollPumpTickId == 0) {
         this->scrollPumpTickId = gtk_widget_add_tick_callback(w, onScrollPumpTick, this, nullptr);
     }
-#ifdef _WIN32
-    static const bool highRefreshDisabled = []() {
-        const char* env = std::getenv("XOURNALPP_HIGH_REFRESH");
-        return env && env[0] == '0' && env[1] == '\0';
-    }();
-    if (!highRefreshDisabled && this->highRefreshTimerId == 0) {
-        const gint64 targetUs = queryMonitorFrameIntervalUs();
-        if (targetUs < 14000) {
-            if (!this->win32HiResTimerActive) {
-                if (auto fn = getWin32TimeBeginPeriod()) {
-                    fn(1);
-                    this->win32HiResTimerActive = true;
-                }
-            }
-            // Lightweight 2ms poller paces high-refresh displays without coarse integer timer rounding drift.
-            this->highRefreshTimerId = g_timeout_add_full(G_PRIORITY_HIGH_IDLE, 2, onHighRefreshTimer, this, nullptr);
-        }
-    }
-#endif
 }
 
 void Layout::stopScrollPump(bool notifyView) {
@@ -183,18 +144,6 @@ void Layout::stopScrollPump(bool notifyView) {
         }
         this->scrollPumpTickId = 0;
     }
-    if (this->highRefreshTimerId != 0) {
-        g_source_remove(this->highRefreshTimerId);
-        this->highRefreshTimerId = 0;
-    }
-#ifdef _WIN32
-    if (this->win32HiResTimerActive) {
-        if (auto fn = getWin32TimeEndPeriod()) {
-            fn(1);
-        }
-        this->win32HiResTimerActive = false;
-    }
-#endif
     const bool wasActive = this->scrollPumpActive;
     this->scrollPumpActive = false;
     this->wheelGlideActive = false;
@@ -297,34 +246,8 @@ gboolean Layout::onScrollPumpTick(GtkWidget*, GdkFrameClock*, gpointer userData)
     ScrollProfiler::instance().record(ScrollProfileEvent::FrameTick,
                                       static_cast<double>(self->observedTickIntervalUs),
                                       self->wheelGlideActive ? 1.0 : 0.0, 0);
-    // Hand off frame stepping exclusively to the 2ms high-refresh poller while it is active on >65Hz displays
-    // to eliminate beat-frequency jitter between GTK's ~60Hz frame clock and the high-refresh timer.
-    if (self->highRefreshTimerId != 0 && self->lastPresentedStepUs != 0) {
-        const gint64 targetUs = self->queryMonitorFrameIntervalUs();
-        const bool clockAlreadyFast = (self->observedTickIntervalUs > 0 && self->observedTickIntervalUs <= targetUs + 1800);
-        if (targetUs < 14000 && !clockAlreadyFast) {
-            return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
-        }
-    }
     self->lastPresentedStepUs = nowUs;
     self->stepScrollFrame(nowUs, false);
-    return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
-}
-
-gboolean Layout::onHighRefreshTimer(gpointer userData) {
-    auto* self = static_cast<Layout*>(userData);
-    if (!self->scrollPumpActive) {
-        self->highRefreshTimerId = 0;
-        return G_SOURCE_REMOVE;
-    }
-    const gint64 nowUs = g_get_monotonic_time();
-    const gint64 targetUs = self->queryMonitorFrameIntervalUs();
-    // If GTK's native frame clock is already pacing close to the monitor refresh rate, stay idle.
-    const bool clockAlreadyFast = (self->observedTickIntervalUs > 0 && self->observedTickIntervalUs <= targetUs + 1800);
-    if (!clockAlreadyFast && (self->lastPresentedStepUs == 0 || (nowUs - self->lastPresentedStepUs) >= (targetUs - 500))) {
-        self->lastPresentedStepUs = nowUs;
-        self->stepScrollFrame(nowUs, true);
-    }
     return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
@@ -724,8 +647,9 @@ void Layout::computePrecalculated() {
 
     auto* settings = view->getControl()->getSettings();
     MainWindow* win = view->getControl()->getWindow();
-    const int topClearance = (win && !win->isFocusMode()) ? StudioDpi::dp(58.0, view->getWidget())
-                                                          : StudioDpi::dp(16.0, view->getWidget());
+    const int topClearance = (win && win->isTopPillVisible())
+                                     ? (win->getTopPillClearance() + StudioDpi::dp(12.0, view->getWidget()))
+                                     : StudioDpi::dp(16.0, view->getWidget());
     pc.paddingTop = XOURNAL_PADDING + topClearance;
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {

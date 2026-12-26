@@ -1,28 +1,39 @@
 #include "Control.h"
 
 #include <algorithm>  // for max
+#include <chrono>
+#include <cmath>      // for lround
+#include <cstdio>     // for snprintf
 #include <cstdlib>    // for size_t
 #include <exception>  // for exce...
 #include <functional>  // for bind
 #include <iterator>    // for end
 #include <memory>      // for make...
+#include <mutex>
 #include <optional>    // for opti...
 #include <regex>       // for regex
+#include <shared_mutex>
 #include <string>      // for string
+#include <string_view>
+#include <system_error>
 #include <utility>     // for move
 
 #include "control/AudioController.h"                             // for Audi...
 #include "control/ClipboardHandler.h"                            // for Clip...
 #include "control/CompassController.h"                           // for Comp...
 #include "control/NavigationHistory.h"                           // for Navi...
+#include "control/PdfCache.h"                                    // for PdfCache
 #include "control/RecentManager.h"                               // for Rece...
 #include "control/ScrollHandler.h"                               // for Scro...
 #include "control/SetsquareController.h"                         // for Sets...
 #include "control/Tool.h"                                        // for Tool
 #include "control/ToolHandler.h"                                 // for Tool...
 #include "control/WorkspaceModeTypes.h"
+#include "translate/DocumentContextExtractor.h"
 #include "translate/LocalAcademicStore.h"
 #include "control/actions/ActionDatabase.h"                      // for Acti...
+#include "util/PathUtil.h"
+#include "view/DocumentView.h"
 #include "control/jobs/AutosaveJob.h"                            // for Auto...
 #include "control/jobs/BaseExportJob.h"                          // for Base...
 #include "control/jobs/CustomExportJob.h"                        // for Cust...
@@ -183,7 +194,23 @@ Control::Control(GApplication* gtkApp, GladeSearchpath* gladeSearchPath): gtkApp
     this->pluginController->registerToolbar();
 }
 
+struct Control::EyedropperState {
+    GtkWidget* canvasW = nullptr;
+    GtkWidget* topW = nullptr;
+    GtkWidget* loupeWin = nullptr;
+    GtkWidget* loupeArea = nullptr;
+    gulong keyId = 0;
+    std::function<void(Color)> pushFn;
+    cairo_surface_t* loupePixels = nullptr;  // 11x11 ARGB32 neighborhood for pixel-grid magnifier
+    Color hoverColor{0xFF000000U};
+    bool hasHoverColor = false;
+    bool active = false;
+    gint64 lastSampleUs = 0;
+};
+
 Control::~Control() {
+    this->cancelEyedropper();
+    AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     g_source_remove(this->changeTimout);
     this->enableAutosave(false);
 
@@ -535,6 +562,23 @@ void Control::selectAllOnPage() {
     auto pageNr = getCurrentPageNo();
     if (pageNr == npos) {
         return;
+    }
+
+    {
+        std::shared_lock<Document> lock(*this->doc);
+        PageRef page = this->doc->getPage(pageNr);
+        Layer* layer = page ? page->getSelectedLayer() : nullptr;
+        const bool blocked = !page || !page->isLayerVisible(page->getSelectedLayerId()) || (layer && layer->isLocked());
+        if (blocked) {
+            const bool isLock = page && layer && layer->isLocked() && page->isLayerVisible(page->getSelectedLayerId());
+            lock.unlock();
+            if (this->win) {
+                this->win->showQuickToolToast(
+                        isLock ? "当前图层已锁定，无法全选编辑" : "当前图层已隐藏，无法全选编辑",
+                        Color(0xFFF59E0BU), false);
+            }
+            return;
+        }
     }
 
     win->getXournal()->clearSelection();
@@ -1526,6 +1570,14 @@ void Control::showSettings() {
                             settings->getRecolorParameters().recolorizeMainView ?
                                     std::make_optional(settings->getRecolorParameters().recolor) :
                                     std::nullopt);
+                    if (XournalView* xv = ctrl->getWindow()->getXournal()) {
+                        for (const auto& pv: xv->getViewPages()) {
+                            if (pv) {
+                                pv->rerenderPage();
+                            }
+                        }
+                        xv->repaintSelection();
+                    }
                     reloadToolbars = true;
                 }
 
@@ -1575,9 +1627,30 @@ void Control::newFile(fs::path filepath) {
 }
 
 /**
- * Check if this is an autosave file, return false in this case and display a user instruction
+ * Check if this is an autosave file.
+ * Allow opening explicit `.autosave.xopp` recovery files even when inside the cache folder.
  */
+static bool isAutosaveXoppFile(fs::path const& filepath) {
+    const std::u8string name = filepath.filename().u8string();
+    constexpr std::u8string_view suffix = u8".autosave.xopp";
+    return name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static fs::path getSiblingAutosavePath(fs::path const& filepath) {
+    if (filepath.empty()) {
+        return {};
+    }
+    fs::path candidate = filepath;
+    candidate.replace_filename(fs::path(".") += candidate.filename());
+    Util::clearExtensions(candidate);
+    candidate += ".autosave.xopp";
+    return candidate;
+}
+
 static auto shouldFileOpen(fs::path const& filepath, GtkWindow* win) -> bool {
+    if (isAutosaveXoppFile(filepath)) {
+        return true;
+    }
     auto basePath = Util::getCacheSubfolder("");
     auto isChild = Util::isChildOrEquivalent(filepath, basePath);
     if (isChild) {
@@ -1845,35 +1918,143 @@ void Control::openFileWithoutSavingTheCurrentDocument(fs::path filepath, bool at
         return;
     }
 
-    if (filepath.extension() == ".xopt") {
-        callback(this->openXoptFile(std::move(filepath)));
-        return;
-    }
+    auto sharedCb = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    auto proceedOpen = [this, filepath, attachToDocument, scrollToPage, sharedCb]() mutable {
+        if (filepath.extension() == ".xopt") {
+            (*sharedCb)(this->openXoptFile(std::move(filepath)));
+            return;
+        }
 
-    if (Util::hasPngFileExt(filepath)) {
-        callback(this->openPngFile(std::move(filepath), attachToDocument, scrollToPage));
-        return;
-    }
+        if (Util::hasPngFileExt(filepath)) {
+            (*sharedCb)(this->openPngFile(std::move(filepath), attachToDocument, scrollToPage));
+            return;
+        }
 
-    if (Util::hasPdfFileExt(filepath)) {
-        if (!attachToDocument && this->settings->isAutoloadPdfXoj()) {
-            const std::vector<std::string> exts = {".xopp", ".xoj", ".pdf.xopp", ".pdf.xoj"};
-            fs::path root = filepath;
-            Util::clearExtensions(root, ".pdf");
-            for (const std::string& ext: exts) {
-                fs::path f = root;
-                f += ext;
-                if (fs::exists(f)) {
-                    this->openXoppFile(std::move(f), scrollToPage, std::move(callback));
-                    return;
+        if (Util::hasPdfFileExt(filepath)) {
+            if (!attachToDocument && this->settings->isAutoloadPdfXoj()) {
+                const std::vector<std::string> exts = {".xopp", ".xoj", ".pdf.xopp", ".pdf.xoj"};
+                fs::path root = filepath;
+                Util::clearExtensions(root, ".pdf");
+                for (const std::string& ext: exts) {
+                    fs::path f = root;
+                    f += ext;
+                    if (fs::exists(f)) {
+                        this->openXoppFile(std::move(f), scrollToPage, *sharedCb);
+                        return;
+                    }
                 }
             }
+            (*sharedCb)(this->openPdfFile(std::move(filepath), attachToDocument, scrollToPage));
+            return;
         }
-        callback(this->openPdfFile(std::move(filepath), attachToDocument, scrollToPage));
-        return;
+
+        this->openXoppFile(std::move(filepath), scrollToPage, *sharedCb);
+    };
+
+    if (!attachToDocument && !isAutosaveXoppFile(filepath)) {
+        const fs::path autosavePath = getSiblingAutosavePath(filepath);
+        std::error_code exErr;
+        if (!autosavePath.empty() && fs::exists(autosavePath, exErr) && !exErr) {
+            bool shouldPrompt = false;
+            const auto meta = LoadHandler::readAutosaveMetadata(autosavePath);
+
+            std::error_code srcErr;
+            const auto srcWt = fs::last_write_time(filepath, srcErr);
+            const long long srcMtimeSec =
+                    srcErr ? 0LL : std::chrono::duration_cast<std::chrono::seconds>(srcWt.time_since_epoch()).count();
+
+            std::error_code autoErr;
+            const auto autoWt = fs::last_write_time(autosavePath, autoErr);
+
+            if (meta.present) {
+                std::error_code eqErr;
+                const bool samePath =
+                        !meta.sourcePath.empty() &&
+                        ((fs::exists(meta.sourcePath, eqErr) && !eqErr && fs::equivalent(meta.sourcePath, filepath, eqErr) && !eqErr) ||
+                         meta.sourcePath.lexically_normal() == filepath.lexically_normal());
+                if (samePath) {
+                    if (meta.sourceMtime > 0 && !srcErr) {
+                        shouldPrompt = (srcMtimeSec <= meta.sourceMtime);
+                    } else if (!srcErr && !autoErr) {
+                        shouldPrompt = (autoWt > srcWt);
+                    }
+                }
+            } else if (!srcErr && !autoErr) {
+                shouldPrompt = (autoWt > srcWt);
+            }
+
+            if (shouldPrompt) {
+                enum { RECOVER = 1, DISCARD = 2 };
+                std::vector<XojMsgBox::Button> buttons = {{"从自动备份恢复", RECOVER}, {"打开原文件并丢弃备份", DISCARD}};
+                std::string msg = FS(_F("检测到文档 \"{1}\" 存在更新的自动保存备份：\n\"{2}\"\n\n是否从自动备份恢复未保存的更改？") %
+                                     filepath.filename().u8string() % autosavePath.filename().u8string());
+                if (meta.present && meta.sourcePages > 0) {
+                    msg += "\n（备份记录页数：" + std::to_string(meta.sourcePages) + "）";
+                }
+                XojMsgBox::askQuestion(
+                        this->getGtkWindow(), "发现自动保存备份", msg, buttons,
+                        [ctrl = this, origPath = filepath, autosavePath, scrollToPage, sharedCb,
+                         proceedOpen = std::move(proceedOpen)](int response) mutable {
+                            if (response == RECOVER) {
+                                if (Util::hasPdfFileExt(origPath)) {
+                                    std::unique_ptr<Document> restoredDoc;
+                                    std::string errMsg;
+                                    const bool ok = InplacePdfPersistence::restoreEditablePdfFromAutosave(
+                                            ctrl, origPath, autosavePath, restoredDoc, errMsg);
+                                    if (ok && restoredDoc) {
+                                        ctrl->replaceDocument(std::move(restoredDoc), scrollToPage);
+                                        if (ctrl->undoRedo) {
+                                            class EmergencySaveRestoreUndoAction: public UndoAction {
+                                            public:
+                                                explicit EmergencySaveRestoreUndoAction(const PageRef& p):
+                                                        UndoAction("EmergencySaveRestore") {
+                                                    this->page = p;
+                                                }
+                                                bool undo(Control*) override { return true; }
+                                                bool redo(Control*) override { return true; }
+                                                std::string getText() override { return "从自动备份恢复文档"; }
+                                            };
+                                            PageRef firstPage = (ctrl->doc && ctrl->doc->getPageCount() > 0)
+                                                                        ? ctrl->doc->getPage(0)
+                                                                        : nullptr;
+                                            ctrl->undoRedo->addUndoAction(
+                                                    std::make_unique<EmergencySaveRestoreUndoAction>(firstPage));
+                                        }
+                                        ctrl->updateWindowTitle();
+                                    } else {
+                                        std::string eMsg = FS(_F("无法从 PDF 自动备份恢复：\n{1}") % errMsg);
+                                        XojMsgBox::showErrorToUser(ctrl->getGtkWindow(), eMsg);
+                                    }
+                                    if (*sharedCb) {
+                                        (*sharedCb)(ok);
+                                    }
+                                } else {
+                                    ctrl->openXoppFile(
+                                            autosavePath, scrollToPage,
+                                            [ctrl, origPath, sharedCb](bool ok) {
+                                                if (ok && ctrl->doc) {
+                                                    ctrl->doc->lock();
+                                                    ctrl->doc->setFilepath(origPath);
+                                                    ctrl->doc->unlock();
+                                                    ctrl->updateWindowTitle();
+                                                }
+                                                if (*sharedCb) {
+                                                    (*sharedCb)(ok);
+                                                }
+                                            });
+                                }
+                            } else {
+                                std::error_code rmErr;
+                                fs::remove(autosavePath, rmErr);
+                                proceedOpen();
+                            }
+                        });
+                return;
+            }
+        }
     }
 
-    this->openXoppFile(std::move(filepath), scrollToPage, std::move(callback));
+    proceedOpen();
 }
 
 void Control::openFile(fs::path filepath, std::function<void(bool)> callback, int scrollToPage, bool forceOpen) {
@@ -2248,17 +2429,9 @@ void Control::showFontDialog() {
 }
 
 void Control::showColorChooserDialog() {
-    static std::vector<Color> recentCustomColors;
-    auto pushRecentColor = [](Color c) {
-        recentCustomColors.erase(std::remove_if(recentCustomColors.begin(), recentCustomColors.end(),
-                                                [&](Color existing) {
-                                                    return existing.red == c.red && existing.green == c.green &&
-                                                           existing.blue == c.blue;
-                                                }),
-                                 recentCustomColors.end());
-        recentCustomColors.insert(recentCustomColors.begin(), c);
-        if (recentCustomColors.size() > 8) {
-            recentCustomColors.resize(8);
+    auto pushRecentColor = [this](Color c) {
+        if (this->settings) {
+            this->settings->pushRecentCustomColor(static_cast<uint32_t>(c) | 0xFF000000U);
         }
     };
 
@@ -2441,11 +2614,12 @@ void Control::showColorChooserDialog() {
     }
     addSwatchSection("荧光笔预设色盘", hlColors, false);
 
-    if (!recentCustomColors.empty()) {
+    if (this->settings && !this->settings->getRecentCustomColors().empty()) {
+        const auto& savedRecent = this->settings->getRecentCustomColors();
         std::vector<std::pair<Color, std::string>> rec;
-        rec.reserve(recentCustomColors.size());
-        for (const auto& rc: recentCustomColors) {
-            rec.emplace_back(rc, "最近自定义色");
+        rec.reserve(savedRecent.size());
+        for (uint32_t argb: savedRecent) {
+            rec.emplace_back(Color(argb), "最近自定义色");
         }
         addSwatchSection("最近自定义", rec, true);
     }
@@ -2473,151 +2647,50 @@ void Control::showColorChooserDialog() {
 
     auto onEyedropperClicked = +[](GtkButton*, gpointer data) {
         auto* ac = static_cast<ActionCtx*>(data);
-        gtk_popover_popdown(GTK_POPOVER(ac->pop));
+        // Copy needed fields to stack before popdown because popover "closed" tears down ActionCtx.
         Control* ctrl = ac->ctrl;
-        if (!ctrl->win || !ctrl->win->getXournal()) {
-            return;
+        GtkWidget* pop = ac->pop;
+        auto pushFn = ac->pushFn;
+        if (pop) {
+            gtk_popover_popdown(GTK_POPOVER(pop));
         }
-        GtkWidget* canvasW = ctrl->win->getXournal()->getWidget();
-        GtkWidget* topW = GTK_WIDGET(ctrl->win->getWindow());
-        if (GdkWindow* cw = gtk_widget_get_window(canvasW)) {
-            if (GdkCursor* cross = gdk_cursor_new_from_name(gdk_window_get_display(cw), "crosshair")) {
-                gdk_window_set_cursor(cw, cross);
-                g_object_unref(cross);
-            }
+        if (ctrl) {
+            ctrl->startCanvasEyedropper(std::move(pushFn));
         }
-
-        struct PickerState {
-            Control* ctrl;
-            GtkWidget* canvasW;
-            GtkWidget* topW;
-            gulong pressId = 0;
-            gulong keyId = 0;
-            std::function<void(Color)> pushFn;
-            bool finished = false;
-        };
-        auto* st = new PickerState{ctrl, canvasW, topW, 0, 0, ac->pushFn, false};
-        auto cleanup = [](PickerState* p) {
-            if (p->finished) {
-                return;
-            }
-            p->finished = true;
-            if (p->pressId) {
-                g_signal_handler_disconnect(p->canvasW, p->pressId);
-                p->pressId = 0;
-            }
-            if (p->keyId) {
-                g_signal_handler_disconnect(p->topW, p->keyId);
-                p->keyId = 0;
-            }
-            if (p->ctrl && p->ctrl->cursor) {
-                p->ctrl->cursor->updateCursor();
-            }
-            delete p;
-        };
-        auto* cleanupPtr = new std::function<void(PickerState*)>(cleanup);
-        auto onCleanupDestroy = +[](gpointer d) { delete static_cast<std::function<void(PickerState*)>*>(d); };
-        g_object_set_data_full(G_OBJECT(canvasW), "xopp-eyedropper-cleanup", cleanupPtr, onCleanupDestroy);
-
-        auto onCanvasPress = +[](GtkWidget* w, GdkEventButton* ev, gpointer data) -> gboolean {
-            auto* p = static_cast<PickerState*>(data);
-            if (ev->button == 1) {
-                bool gotColor = false;
-                Color pickedColor(0xFF000000U);
-
-                // Prefer direct 1x1 Cairo page sampling (with scroll offset) for HiDPI/multi-monitor accuracy
-                if (XournalView* xv = p->ctrl->win->getXournal()) {
-                    const double zoom = xv->getZoom();
-                    ScrollHandling* sh = xv->getScrollHandling();
-                    const auto scroll = sh ? sh->getPosition() : xoj::util::Point<double>(0.0, 0.0);
-                    const double docX = ev->x + scroll.x;
-                    const double docY = ev->y + scroll.y;
-                    const auto& pages = xv->getViewPages();
-                    for (const auto& pv: pages) {
-                        const auto pos = pv->getPixelPosition();
-                        const double pw = static_cast<double>(pv->getDisplayWidth());
-                        const double ph = static_cast<double>(pv->getDisplayHeight());
-                        if (docX >= pos.x && docX < pos.x + pw && docY >= pos.y && docY < pos.y + ph) {
-                            cairo_surface_t* sample = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-                            cairo_t* scr = cairo_create(sample);
-                            cairo_set_source_rgb(scr, 1.0, 1.0, 1.0);
-                            cairo_paint(scr);
-                            cairo_translate(scr, -(docX - pos.x), -(docY - pos.y));
-                            pv->paintPage(scr, nullptr);
-                            cairo_surface_flush(sample);
-                            const unsigned char* pxData = cairo_image_surface_get_data(sample);
-                            if (pxData && zoom > 0.0) {
-                                // Cairo ARGB32 little-endian memory order: B, G, R, A
-                                pickedColor = Color(pxData[2], pxData[1], pxData[0], 0xFFU);
-                                gotColor = true;
-                            }
-                            cairo_destroy(scr);
-                            cairo_surface_destroy(sample);
-                            break;
-                        }
-                    }
-                }
-
-                // Fallback: sample from GDK window / root window
-                if (!gotColor && ev->window) {
-                    int rx = 0;
-                    int ry = 0;
-                    gdk_window_get_origin(ev->window, &rx, &ry);
-                    GdkPixbuf* pb = gdk_pixbuf_get_from_window(gdk_get_default_root_window(),
-                                                               static_cast<gint>(std::lround(rx + ev->x)),
-                                                               static_cast<gint>(std::lround(ry + ev->y)), 1, 1);
-                    if (!pb) {
-                        pb = gdk_pixbuf_get_from_window(ev->window, static_cast<gint>(std::lround(ev->x)),
-                                                        static_cast<gint>(std::lround(ev->y)), 1, 1);
-                    }
-                    if (pb) {
-                        const guchar* px = gdk_pixbuf_get_pixels(pb);
-                        pickedColor = Color(px[0], px[1], px[2], 0xFFU);
-                        gotColor = true;
-                        g_object_unref(pb);
-                    }
-                }
-
-                if (gotColor) {
-                    p->pushFn(pickedColor);
-                    p->ctrl->actionDB->fireChangeActionState(Action::TOOL_COLOR, pickedColor);
-                }
-            }
-            if (auto* fn = static_cast<std::function<void(PickerState*)>*>(
-                        g_object_get_data(G_OBJECT(w), "xopp-eyedropper-cleanup"))) {
-                (*fn)(p);
-            }
-            return TRUE;
-        };
-
-        auto onKeyPress = +[](GtkWidget*, GdkEventKey* kev, gpointer data) -> gboolean {
-            if (kev->keyval == GDK_KEY_Escape) {
-                auto* p = static_cast<PickerState*>(data);
-                if (auto* fn = static_cast<std::function<void(PickerState*)>*>(
-                            g_object_get_data(G_OBJECT(p->canvasW), "xopp-eyedropper-cleanup"))) {
-                    (*fn)(p);
-                }
-                return TRUE;
-            }
-            return FALSE;
-        };
-
-        st->pressId = g_signal_connect(canvasW, "button-press-event", G_CALLBACK(onCanvasPress), st);
-        st->keyId = g_signal_connect(topW, "key-press-event", G_CALLBACK(onKeyPress), st);
     };
     g_signal_connect(eyedropperBtn, "clicked", G_CALLBACK(onEyedropperClicked), actCtx);
 
-    g_signal_connect(moreBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
-                         auto* ac = static_cast<ActionCtx*>(data);
-                         gtk_popover_popdown(GTK_POPOVER(ac->pop));
-                         ac->openMore();
-                     }),
-                     actCtx);
+    auto onMoreClicked = +[](GtkButton*, gpointer data) {
+        auto* ac = static_cast<ActionCtx*>(data);
+        GtkWidget* pop = ac->pop;
+        auto openMore = ac->openMore;
+        if (pop) {
+            gtk_popover_popdown(GTK_POPOVER(pop));
+        }
+        if (openMore) {
+            openMore();
+        }
+    };
+    g_signal_connect(moreBtn, "clicked", G_CALLBACK(onMoreClicked), actCtx);
 
-    g_signal_connect_data(
-            popover, "closed", G_CALLBACK(+[](GtkPopover* p, gpointer) { gtk_widget_destroy(GTK_WIDGET(p)); }),
-            actCtx, +[](gpointer data, GClosure*) { delete static_cast<ActionCtx*>(data); },
-            static_cast<GConnectFlags>(0));
+    auto onPopoverClosed = +[](GtkPopover* p, gpointer) {
+        if (!p) {
+            return;
+        }
+        g_object_ref(p);
+        auto deferredDestroy = +[](gpointer wp) -> gboolean {
+            auto* w = static_cast<GtkWidget*>(wp);
+            if (GTK_IS_WIDGET(w)) {
+                gtk_widget_destroy(w);
+            }
+            g_object_unref(w);
+            return G_SOURCE_REMOVE;
+        };
+        g_idle_add(deferredDestroy, p);
+    };
+    auto onActionCtxDestroy = +[](gpointer data, GClosure*) { delete static_cast<ActionCtx*>(data); };
+    g_signal_connect_data(popover, "closed", G_CALLBACK(onPopoverClosed), actCtx, onActionCtxDestroy,
+                          static_cast<GConnectFlags>(0));
 
     gtk_box_pack_start(GTK_BOX(btnRow), eyedropperBtn, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(btnRow), moreBtn, TRUE, TRUE, 0);
@@ -2877,6 +2950,7 @@ void Control::close(std::function<void(bool)> callback, const bool allowDestroy,
 }
 
 void Control::closeDocument() {
+    AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     this->undoRedo->clearContents();
 
     this->scheduler->removeAllJobs();
@@ -2953,7 +3027,419 @@ void Control::clipboardCutCopyEnabled(bool enabled) {
     this->actionDB->enableAction(Action::COPY, enabled);
 }
 
+bool Control::isEyedropperActive() const {
+    return this->eyedropperState && this->eyedropperState->active;
+}
+
+void Control::startCanvasEyedropper(std::function<void(Color)> onPicked) {
+    if (!this->win || !this->win->getXournal()) {
+        return;
+    }
+    if (this->win->isAiRegionCaptureMode()) {
+        this->win->cancelAiRegionCaptureMode();
+    }
+    this->cancelEyedropper();
+
+    GtkWidget* canvasW = this->win->getXournal()->getWidget();
+    GtkWidget* topW = GTK_WIDGET(this->win->getWindow());
+    if (GdkWindow* cw = gtk_widget_get_window(canvasW)) {
+        if (GdkCursor* cross = gdk_cursor_new_from_name(gdk_window_get_display(cw), "crosshair")) {
+            gdk_window_set_cursor(cw, cross);
+            g_object_unref(cross);
+        }
+    }
+
+    auto state = std::make_unique<EyedropperState>();
+    state->canvasW = canvasW;
+    state->topW = topW;
+    if (onPicked) {
+        state->pushFn = std::move(onPicked);
+    } else if (this->settings) {
+        Settings* stPtr = this->settings;
+        state->pushFn = [stPtr](Color c) { stPtr->pushRecentCustomColor(static_cast<uint32_t>(c) | 0xFF000000U); };
+    }
+    state->loupePixels = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 11, 11);
+    state->active = true;
+    if (state->canvasW) {
+        g_object_add_weak_pointer(G_OBJECT(state->canvasW), reinterpret_cast<gpointer*>(&state->canvasW));
+    }
+    if (state->topW) {
+        g_object_add_weak_pointer(G_OBJECT(state->topW), reinterpret_cast<gpointer*>(&state->topW));
+    }
+
+    // Create compact floating pixel-grid magnifier loupe following cursor
+    state->loupeWin = gtk_window_new(GTK_WINDOW_POPUP);
+    gtk_window_set_decorated(GTK_WINDOW(state->loupeWin), FALSE);
+    gtk_window_set_skip_taskbar_hint(GTK_WINDOW(state->loupeWin), TRUE);
+    gtk_window_set_skip_pager_hint(GTK_WINDOW(state->loupeWin), TRUE);
+    gtk_widget_set_app_paintable(state->loupeWin, TRUE);
+    if (GdkScreen* scr = gtk_widget_get_screen(state->loupeWin)) {
+        if (GdkVisual* rgba = gdk_screen_get_rgba_visual(scr)) {
+            gtk_widget_set_visual(state->loupeWin, rgba);
+        }
+    }
+    state->loupeArea = gtk_drawing_area_new();
+    gtk_widget_set_size_request(state->loupeArea, 108, 128);
+    auto onLoupeDraw = +[](GtkWidget*, cairo_t* cr, gpointer cp) -> gboolean {
+        auto* ctrlPtr = static_cast<Control*>(cp);
+        if (!ctrlPtr || !ctrlPtr->eyedropperState) return FALSE;
+        auto& st = *ctrlPtr->eyedropperState;
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+        // Outer rounded card
+        const double x = 2, y = 2, w = 104, h = 124, r = 10;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0);
+        cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI * 0.5);
+        cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+        cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, 0.11, 0.13, 0.17, 0.95);
+        cairo_fill_preserve(cr);
+        const Color ringCol = st.hasHoverColor ? st.hoverColor : Color(0xFFFFFFFFU);
+        cairo_set_source_rgba(cr, ringCol.red / 255.0, ringCol.green / 255.0, ringCol.blue / 255.0, 0.95);
+        cairo_set_line_width(cr, 2.0);
+        cairo_stroke(cr);
+
+        // 11x11 magnified pixel grid (8px per cell)
+        constexpr int gridN = 11;
+        constexpr double cell = 8.0;
+        const double gx = 10.0;
+        const double gy = 10.0;
+        cairo_save(cr);
+        cairo_rectangle(cr, gx, gy, gridN * cell, gridN * cell);
+        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        cairo_fill_preserve(cr);
+        cairo_clip(cr);
+        if (st.loupePixels) {
+            cairo_save(cr);
+            cairo_translate(cr, gx, gy);
+            cairo_scale(cr, cell, cell);
+            cairo_set_source_surface(cr, st.loupePixels, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+            cairo_paint(cr);
+            cairo_restore(cr);
+        }
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.13);
+        cairo_set_line_width(cr, 0.6);
+        for (int i = 0; i <= gridN; ++i) {
+            cairo_move_to(cr, gx + i * cell, gy);
+            cairo_line_to(cr, gx + i * cell, gy + gridN * cell);
+            cairo_move_to(cr, gx, gy + i * cell);
+            cairo_line_to(cr, gx + gridN * cell, gy + i * cell);
+        }
+        cairo_stroke(cr);
+        cairo_restore(cr);
+
+        // Center crosshair cell
+        const double cx = gx + 5 * cell;
+        const double cy = gy + 5 * cell;
+        cairo_rectangle(cr, cx, cy, cell, cell);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.96);
+        cairo_set_line_width(cr, 1.6);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, cx - 1.0, cy - 1.0, cell + 2.0, cell + 2.0);
+        cairo_set_source_rgba(cr, 0.1, 0.1, 0.1, 0.80);
+        cairo_set_line_width(cr, 0.9);
+        cairo_stroke(cr);
+
+        // Swatch dot + HEX readout
+        const double sy = gy + gridN * cell + 13.0;
+        cairo_arc(cr, 20.0, sy, 6.0, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgb(cr, ringCol.red / 255.0, ringCol.green / 255.0, ringCol.blue / 255.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.72);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+
+        char hex[16];
+        std::snprintf(hex, sizeof(hex), "#%02X%02X%02X", static_cast<unsigned>(ringCol.red),
+                      static_cast<unsigned>(ringCol.green), static_cast<unsigned>(ringCol.blue));
+        cairo_select_font_face(cr, "Monospace", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+        cairo_set_font_size(cr, 11.5);
+        cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 0.96);
+        cairo_move_to(cr, 32.0, sy + 4.0);
+        cairo_show_text(cr, hex);
+        return TRUE;
+    };
+    g_signal_connect(state->loupeArea, "draw", G_CALLBACK(onLoupeDraw), this);
+    gtk_container_add(GTK_CONTAINER(state->loupeWin), state->loupeArea);
+    gtk_widget_show_all(state->loupeArea);
+
+    auto onKeyPress = +[](GtkWidget*, GdkEventKey* kev, gpointer cp) -> gboolean {
+        if (kev && kev->keyval == GDK_KEY_Escape) {
+            static_cast<Control*>(cp)->cancelEyedropper();
+            return TRUE;
+        }
+        return FALSE;
+    };
+    state->keyId = g_signal_connect(topW, "key-press-event", G_CALLBACK(onKeyPress), this);
+    this->eyedropperState = std::move(state);
+    this->win->showQuickToolToast("点击画布吸取颜色（I / Esc 取消）", Color{0xFF295FCFU}, false);
+}
+
+void Control::cancelEyedropper() {
+    if (!this->eyedropperState) {
+        return;
+    }
+    auto state = std::move(this->eyedropperState);
+    state->active = false;
+    if (state->keyId && state->topW && g_signal_handler_is_connected(state->topW, state->keyId)) {
+        g_signal_handler_disconnect(state->topW, state->keyId);
+    }
+    if (state->canvasW) {
+        g_object_remove_weak_pointer(G_OBJECT(state->canvasW), reinterpret_cast<gpointer*>(&state->canvasW));
+    }
+    if (state->topW) {
+        g_object_remove_weak_pointer(G_OBJECT(state->topW), reinterpret_cast<gpointer*>(&state->topW));
+    }
+    if (state->loupeWin && GTK_IS_WIDGET(state->loupeWin)) {
+        gtk_widget_destroy(state->loupeWin);
+        state->loupeWin = nullptr;
+    }
+    if (state->loupePixels) {
+        cairo_surface_destroy(state->loupePixels);
+        state->loupePixels = nullptr;
+    }
+    if (this->cursor) {
+        this->cursor->updateCursor();
+    }
+}
+
+bool Control::handleEyedropperEvent(GdkEvent* ev) {
+    if (!this->isEyedropperActive() || !ev) {
+        return false;
+    }
+    auto keepCrosshair = [this]() {
+        if (this->eyedropperState && this->eyedropperState->canvasW) {
+            if (GdkWindow* cw = gtk_widget_get_window(this->eyedropperState->canvasW)) {
+                if (GdkCursor* cross = gdk_cursor_new_from_name(gdk_window_get_display(cw), "crosshair")) {
+                    gdk_window_set_cursor(cw, cross);
+                    g_object_unref(cross);
+                }
+            }
+        }
+    };
+
+    // Sample arbitrary WxH region without touching global PdfCache paperTheme, including active EditSelection overlay.
+    auto sampleRegion = [this](double evX, double evY, GdkWindow* evWin, int w, int h, cairo_surface_t* outSurf,
+                               Color& outCenterColor) -> bool {
+        bool gotColor = false;
+        const int halfW = w / 2;
+        const int halfH = h / 2;
+        if (this->win && this->win->getXournal() && this->doc) {
+            XournalView* xv = this->win->getXournal();
+            const double zoom = xv->getZoom();
+            ScrollHandling* sh = xv->getScrollHandling();
+            const auto scroll = sh ? sh->getPosition() : xoj::util::Point<double>(0.0, 0.0);
+            const double docX = evX + scroll.x;
+            const double docY = evY + scroll.y;
+            if (zoom > 0.0) {
+                std::shared_lock<Document> lock(*this->doc);
+                const auto& pages = xv->getViewPages();
+                for (const auto& pv: pages) {
+                    const auto pos = pv->getPixelPosition();
+                    const double pw = static_cast<double>(pv->getDisplayWidth());
+                    const double ph = static_cast<double>(pv->getDisplayHeight());
+                    if (docX >= pos.x && docX < pos.x + pw && docY >= pos.y && docY < pos.y + ph) {
+                        cairo_t* scr = cairo_create(outSurf);
+                        cairo_rectangle(scr, 0, 0, w, h);
+                        cairo_clip(scr);
+                        cairo_set_source_rgb(scr, 1.0, 1.0, 1.0);
+                        cairo_paint(scr);
+                        cairo_save(scr);
+                        cairo_translate(scr, -(docX - pos.x) + halfW, -(docY - pos.y) + halfH);
+
+                        PageRef page = pv->getPage();
+                        // Render un-tinted page: draw raw PDF background directly without mutating global PdfCache theme.
+                        DocumentView docView;
+                        xoj::view::BackgroundFlags flags = xoj::view::BACKGROUND_SHOW_ALL;
+                        if (page && page->getBackgroundType().isPdfPage()) {
+                            cairo_save(scr);
+                            cairo_scale(scr, zoom, zoom);
+                            if (auto pdfPage = this->doc->getPdfPage(page->getPdfPageNr())) {
+                                pdfPage->render(scr);
+                            }
+                            cairo_restore(scr);
+                            flags.showPDF = xoj::view::HIDE_PDF_BACKGROUND;
+                        }
+                        cairo_save(scr);
+                        cairo_scale(scr, zoom, zoom);
+                        docView.drawPage(page, scr, true, flags);
+                        cairo_restore(scr);
+
+                        // Overlay active EditSelection so sampling inside selected images/strokes picks true visible color.
+                        if (EditSelection* sel = xv->getSelection(); sel && sel->getView() == pv.get()) {
+                            sel->paint(scr, zoom);
+                        }
+                        cairo_restore(scr);
+                        cairo_surface_flush(outSurf);
+                        const unsigned char* pxData = cairo_image_surface_get_data(outSurf);
+                        const int stride = cairo_image_surface_get_stride(outSurf);
+                        if (pxData && stride > 0) {
+                            const unsigned char* cpx = pxData + halfH * stride + halfW * 4;
+                            outCenterColor = Color(cpx[2], cpx[1], cpx[0], 0xFFU);
+                            gotColor = true;
+                        }
+                        cairo_destroy(scr);
+                        break;
+                    }
+                }
+            }
+        }
+        if (!gotColor && evWin && w == 1 && h == 1) {
+            int rx = 0;
+            int ry = 0;
+            gdk_window_get_origin(evWin, &rx, &ry);
+            GdkPixbuf* pb = gdk_pixbuf_get_from_window(gdk_get_default_root_window(),
+                                                       static_cast<gint>(std::lround(rx + evX)),
+                                                       static_cast<gint>(std::lround(ry + evY)), 1, 1);
+            if (!pb) {
+                pb = gdk_pixbuf_get_from_window(evWin, static_cast<gint>(std::lround(evX)),
+                                                static_cast<gint>(std::lround(evY)), 1, 1);
+            }
+            if (pb) {
+                const guchar* px = gdk_pixbuf_get_pixels(pb);
+                outCenterColor = Color(px[0], px[1], px[2], 0xFFU);
+                gotColor = true;
+                g_object_unref(pb);
+            }
+        }
+        return gotColor;
+    };
+
+    auto finishWithPick = [this, &sampleRegion](double x, double y, GdkWindow* evWin) {
+        Color pickedColor(0xFF000000U);
+        cairo_surface_t* sample = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+        const bool gotColor = sampleRegion(x, y, evWin, 1, 1, sample, pickedColor);
+        cairo_surface_destroy(sample);
+
+        auto pushFn = this->eyedropperState ? this->eyedropperState->pushFn : std::function<void(Color)>{};
+        this->cancelEyedropper();
+        if (gotColor) {
+            if (pushFn) {
+                pushFn(pickedColor);
+            }
+            if (this->actionDB) {
+                this->actionDB->fireChangeActionState(Action::TOOL_COLOR, pickedColor);
+            }
+            if (this->win) {
+                char hexBuf[24];
+                std::snprintf(hexBuf, sizeof(hexBuf), "已吸取 #%02X%02X%02X", static_cast<unsigned>(pickedColor.red),
+                              static_cast<unsigned>(pickedColor.green), static_cast<unsigned>(pickedColor.blue));
+                this->win->showQuickToolToast(hexBuf, pickedColor, false);
+            }
+        }
+    };
+
+    const GdkEventType type = gdk_event_get_event_type(ev);
+    if (type == GDK_MOTION_NOTIFY || type == GDK_ENTER_NOTIFY) {
+        keepCrosshair();
+        if (type == GDK_MOTION_NOTIFY && this->eyedropperState && this->eyedropperState->loupeWin &&
+            this->eyedropperState->loupePixels) {
+            auto* mev = reinterpret_cast<GdkEventMotion*>(ev);
+            const gint64 nowUs = g_get_monotonic_time();
+            const bool shouldSample =
+                    (nowUs - this->eyedropperState->lastSampleUs) >= 14000 || !this->eyedropperState->hasHoverColor;
+            if (shouldSample) {
+                this->eyedropperState->lastSampleUs = nowUs;
+                Color hover(0xFF000000U);
+                if (sampleRegion(mev->x, mev->y, mev->window, 11, 11, this->eyedropperState->loupePixels, hover)) {
+                    this->eyedropperState->hoverColor = hover;
+                    this->eyedropperState->hasHoverColor = true;
+                } else {
+                    cairo_t* clr = cairo_create(this->eyedropperState->loupePixels);
+                    cairo_set_source_rgb(clr, 0.16, 0.18, 0.22);
+                    cairo_paint(clr);
+                    cairo_destroy(clr);
+                    this->eyedropperState->hasHoverColor = false;
+                }
+            }
+            int lx = static_cast<int>(std::lround(mev->x_root)) + 22;
+            int ly = static_cast<int>(std::lround(mev->y_root)) + 22;
+            if (GdkScreen* scr = gtk_widget_get_screen(this->eyedropperState->loupeWin)) {
+                GdkMonitor* mon = gdk_display_get_monitor_at_point(gdk_screen_get_display(scr),
+                                                                   static_cast<int>(mev->x_root),
+                                                                   static_cast<int>(mev->y_root));
+                GdkRectangle geo{};
+                if (mon) {
+                    gdk_monitor_get_geometry(mon, &geo);
+                    if (lx + 112 > geo.x + geo.width) lx = static_cast<int>(std::lround(mev->x_root)) - 128;
+                    if (ly + 132 > geo.y + geo.height) ly = static_cast<int>(std::lround(mev->y_root)) - 148;
+                }
+            }
+            gtk_window_move(GTK_WINDOW(this->eyedropperState->loupeWin), lx, ly);
+            if (!gtk_widget_get_visible(this->eyedropperState->loupeWin)) {
+                gtk_widget_show(this->eyedropperState->loupeWin);
+            }
+            if (this->eyedropperState->loupeArea) {
+                gtk_widget_queue_draw(this->eyedropperState->loupeArea);
+            }
+        }
+        return true;
+    }
+    if (type == GDK_TOUCH_BEGIN) {
+        auto* tev = reinterpret_cast<GdkEventTouch*>(ev);
+        finishWithPick(tev->x, tev->y, tev->window);
+        return true;
+    }
+    if (type == GDK_LEAVE_NOTIFY || type == GDK_BUTTON_RELEASE || type == GDK_TOUCH_UPDATE || type == GDK_TOUCH_END ||
+        type == GDK_PROXIMITY_IN || type == GDK_PROXIMITY_OUT) {
+        if (type == GDK_LEAVE_NOTIFY && this->eyedropperState && this->eyedropperState->loupeWin) {
+            gtk_widget_hide(this->eyedropperState->loupeWin);
+        }
+        return true;
+    }
+    if (type == GDK_KEY_PRESS) {
+        auto* kev = reinterpret_cast<GdkEventKey*>(ev);
+        if (kev->keyval == GDK_KEY_Escape) {
+            this->cancelEyedropper();
+            return true;
+        }
+        return false;
+    }
+    if (type == GDK_BUTTON_PRESS) {
+        auto* bev = reinterpret_cast<GdkEventButton*>(ev);
+        if (bev->button == 1) {
+            finishWithPick(bev->x, bev->y, bev->window);
+            return true;
+        }
+        // Right/other click cancels eyedropper without drawing ink.
+        this->cancelEyedropper();
+        return true;
+    }
+    return true;
+}
+
 void Control::clipboardPasteEnabled(bool enabled) { this->actionDB->enableAction(Action::PASTE, enabled); }
+
+static bool isActiveLayerBlockedForEdit(Control* ctrl, Document* doc, size_t pageNr, bool showToast,
+                                        const char* lockMsg, const char* hideMsg) {
+    if (!doc || pageNr == npos) {
+        return false;
+    }
+    bool blocked = false;
+    bool isLock = false;
+    {
+        std::shared_lock<Document> lock(*doc);
+        PageRef page = doc->getPage(pageNr);
+        const Layer* layer = page ? page->getSelectedLayer() : nullptr;
+        if (page) {
+            const auto lid = page->getSelectedLayerId();
+            const bool vis = page->isLayerVisible(lid);
+            const bool locked = layer && layer->isLocked();
+            blocked = !vis || locked;
+            isLock = vis && locked;
+        }
+    }
+    if (blocked && showToast && ctrl && ctrl->getWindow()) {
+        ctrl->getWindow()->showQuickToolToast(isLock ? lockMsg : hideMsg, Color(0xFFF59E0BU), false);
+    }
+    return blocked;
+}
 
 void Control::clipboardPasteText(string text) {
     if (this->win && this->win->getWindow()) {
@@ -2969,6 +3455,10 @@ void Control::clipboardPasteText(string text) {
             return;
         }
     }
+    if (isActiveLayerBlockedForEdit(this, this->doc, getCurrentPageNo(), true,
+                                    "当前图层已锁定，无法粘贴文本", "当前图层已隐藏，无法粘贴文本")) {
+        return;
+    }
     auto t = std::make_unique<Text>();
     t->setText(std::move(text));
     t->setFont(settings->getFont());
@@ -2980,6 +3470,10 @@ void Control::clipboardPasteText(string text) {
 }
 
 void Control::clipboardPasteImage(GdkPixbuf* img) {
+    if (isActiveLayerBlockedForEdit(this, this->doc, getCurrentPageNo(), true,
+                                    "当前图层已锁定，无法粘贴图片", "当前图层已隐藏，无法粘贴图片")) {
+        return;
+    }
     auto image = std::make_unique<Image>();
     xoj::util::GObjectSPtr<GdkPixbuf> pixbuf(gdk_pixbuf_apply_embedded_orientation(img), xoj::util::adopt);
 
@@ -3030,6 +3524,10 @@ void Control::clipboardPaste(ElementPtr e) {
     if (pageNr == npos) {
         return;
     }
+    if (isActiveLayerBlockedForEdit(this, this->doc, pageNr, true,
+                                    "当前图层已锁定，无法粘贴内容", "当前图层已隐藏，无法粘贴内容")) {
+        return;
+    }
 
     XojPageView* view = win->getXournal()->getViewFor(pageNr);
     if (view == nullptr) {
@@ -3063,6 +3561,10 @@ void Control::registerPluginToolButtons(ToolMenuHandler* toolMenuHandler) {
 void Control::clipboardPasteXournal(ObjectInputStream& in) {
     auto pNr = getCurrentPageNo();
     if (pNr == npos && win != nullptr) {
+        return;
+    }
+    if (isActiveLayerBlockedForEdit(this, this->doc, pNr, true,
+                                    "当前图层已锁定，无法粘贴笔迹", "当前图层已隐藏，无法粘贴笔迹")) {
         return;
     }
 
@@ -3158,6 +3660,15 @@ void Control::moveSelectionToLayer(size_t layerNo) {
 
     auto* oldLayer = currentP->getSelectedLayer();
     auto* newLayer = currentP->getLayers().at(layerNo);
+    const auto oldLayerId = currentP->getSelectedLayerId();
+    const auto newLayerId = layerNo + 1;
+    if ((oldLayer && oldLayer->isLocked()) || !currentP->isLayerVisible(oldLayerId) ||
+        (newLayer && newLayer->isLocked()) || !currentP->isLayerVisible(newLayerId)) {
+        if (this->win) {
+            this->win->showQuickToolToast("来源或目标图层已锁定或隐藏，无法移动选区", Color(0xFFF59E0BU), false);
+        }
+        return;
+    }
     auto moveSelUndo = std::make_unique<MoveSelectionToLayerUndoAction>(currentP, getLayerController(), oldLayer,
                                                                         currentP->getSelectedLayerId() - 1, layerNo);
     for (const auto* e: selection->getElementsView()) {

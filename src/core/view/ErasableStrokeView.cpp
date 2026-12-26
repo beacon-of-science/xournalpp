@@ -14,15 +14,49 @@
 #include "util/Assert.h"                  // for xoj_assert
 #include "util/Color.h"                   // for cairo_set_source_rgbi
 #include "util/Interval.h"                // for Interval
+#include "util/Range.h"                   // for Range
 #include "util/Rectangle.h"               // for Rectangle
 #include "util/Util.h"                    // for cairo_set_dash_from_vector
 
-#include "Mask.h"          // for Mask
-#include "StrokeView.h"    // for StrokeView, StrokeView::CAI...
-#include "config-debug.h"  // for DEBUG_ERASABLE_STROKE_BOXES
+#include "Mask.h"              // for Mask
+#include "StrokeView.h"        // for StrokeView, StrokeView::CAI...
+#include "StrokeViewHelper.h"  // for addFlatNibRibbonToCairo
+#include "config-debug.h"      // for DEBUG_ERASABLE_STROKE_BOXES
 
 using xoj::util::Rectangle;
 using namespace xoj::view;
+
+namespace {
+std::vector<Point> collectSectionPoints(const Stroke& stroke, const std::vector<Point>& data,
+                                        const ErasableStroke::SubSection& section) {
+    std::vector<Point> pts;
+    pts.reserve(section.max.index - section.min.index + 2);
+    pts.push_back(stroke.getPoint(section.min));
+    auto endIt = std::next(data.cbegin(), static_cast<std::ptrdiff_t>(section.max.index + 1));
+    for (auto it = std::next(data.cbegin(), static_cast<std::ptrdiff_t>(section.min.index + 1)); it != endIt; ++it) {
+        pts.push_back(*it);
+    }
+    pts.push_back(stroke.getPoint(section.max));
+    return pts;
+}
+
+std::vector<Point> collectMergedSectionPoints(const Stroke& stroke, const std::vector<Point>& data,
+                                              const ErasableStroke::SubSection& first,
+                                              const ErasableStroke::SubSection& last) {
+    std::vector<Point> pts;
+    pts.push_back(stroke.getPoint(last.min));
+    for (auto it = std::next(data.cbegin(), static_cast<std::ptrdiff_t>(last.min.index + 1)); it != data.cend();
+         ++it) {
+        pts.push_back(*it);
+    }
+    auto endIt = std::next(data.cbegin(), static_cast<std::ptrdiff_t>(first.max.index + 1));
+    for (auto it = data.cbegin(); it != endIt; ++it) {
+        pts.push_back(*it);
+    }
+    pts.push_back(stroke.getPoint(first.max));
+    return pts;
+}
+}  // namespace
 
 ErasableStrokeView::ErasableStrokeView(const ErasableStroke& erasableStroke): erasableStroke(erasableStroke) {}
 
@@ -41,7 +75,63 @@ void ErasableStrokeView::draw(cairo_t* cr) const {
 
     xoj::util::CairoSaveGuard guard(cr);
 
-    if (stroke.hasPressure()) {
+    if (stroke.isFlatHighlighterNib()) {
+        // Render remaining sections through the upright chisel-nib Minkowski ribbon inside an
+        // alpha mask group so partial erasing never fattens strokes into round tubes or darkens overlaps.
+        const bool mergeFirstAndLast = this->erasableStroke.isClosedStroke() && sections.size() >= 2 &&
+                                       sections.front().min == PathParameter(0, 0.0) &&
+                                       sections.back().max == PathParameter(data.size() - 2, 1.0);
+        auto sectionIt = sections.cbegin();
+        auto sectionEndIt = sections.cend();
+
+        std::vector<std::vector<Point>> sectionPolys;
+        sectionPolys.reserve(sections.size());
+        if (mergeFirstAndLast) {
+            sectionPolys.push_back(collectMergedSectionPoints(stroke, data, sections.front(), sections.back()));
+            ++sectionIt;
+            --sectionEndIt;
+        }
+        for (; sectionIt != sectionEndIt; ++sectionIt) {
+            sectionPolys.push_back(collectSectionPoints(stroke, data, *sectionIt));
+        }
+
+        const cairo_operator_t outerOp = cairo_get_operator(cr);
+        if (outerOp == CAIRO_OPERATOR_SOURCE) {
+            // Already drawing inside an alpha-only mask/group managed by StrokeView.
+            cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+            for (const auto& poly: sectionPolys) {
+                StrokeViewHelper::addFlatNibRibbonToCairo(cr, poly, stroke.getWidth());
+            }
+            cairo_fill(cr);
+        } else {
+            Range unionRg;
+            for (const auto& s: sections) {
+                unionRg = unionRg.unite(erasableStroke.getSubSectionBoundingBox(s));
+            }
+            if (unionRg.isValid() && !unionRg.empty()) {
+                unionRg.addPadding(2.0);
+                cairo_pattern_t* savedSrc = cairo_pattern_reference(cairo_get_source(cr));
+                cairo_save(cr);
+                cairo_rectangle(cr, unionRg.minX, unionRg.minY, unionRg.getWidth(), unionRg.getHeight());
+                cairo_clip(cr);
+                cairo_push_group_with_content(cr, CAIRO_CONTENT_ALPHA);
+                cairo_set_source_rgba(cr, 1, 1, 1, 1);
+                cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+                cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+                for (const auto& poly: sectionPolys) {
+                    StrokeViewHelper::addFlatNibRibbonToCairo(cr, poly, stroke.getWidth());
+                }
+                cairo_fill(cr);
+                cairo_pattern_t* grp = cairo_pop_group(cr);
+                cairo_restore(cr);
+                cairo_set_operator(cr, outerOp);
+                cairo_set_source(cr, savedSrc);
+                cairo_mask(cr, grp);
+                cairo_pattern_destroy(grp);
+                cairo_pattern_destroy(savedSrc);
+            }
+        }
+    } else if (stroke.hasPressure()) {
         double dashOffset = 0;
         for (const auto& interval: sections) {
             Point p = stroke.getPoint(interval.min);
@@ -267,8 +357,16 @@ void ErasableStrokeView::paintFilledHighlighter(cairo_t* cr, cairo_operator_t op
         Point q = stroke.getPoint(first.max);
         cairo_line_to(crMask, q.x, q.y);
 
-        cairo_fill_preserve(crMask);
-        cairo_stroke(crMask);
+        if (stroke.isFlatHighlighterNib()) {
+            const auto mergedPts = collectMergedSectionPoints(stroke, data, first, last);
+            cairo_fill(crMask);
+            cairo_set_fill_rule(crMask, CAIRO_FILL_RULE_WINDING);
+            StrokeViewHelper::addFlatNibRibbonToCairo(crMask, mergedPts, stroke.getWidth());
+            cairo_fill(crMask);
+        } else {
+            cairo_fill_preserve(crMask);
+            cairo_stroke(crMask);
+        }
 
         mask.blitTo(cr);
 
@@ -295,8 +393,16 @@ void ErasableStrokeView::paintFilledHighlighter(cairo_t* cr, cairo_operator_t op
         Point q = stroke.getPoint(sectionIt->max);
         cairo_line_to(crMask, q.x, q.y);
 
-        cairo_fill_preserve(crMask);
-        cairo_stroke(crMask);
+        if (stroke.isFlatHighlighterNib()) {
+            const auto sectionPts = collectSectionPoints(stroke, data, *sectionIt);
+            cairo_fill(crMask);
+            cairo_set_fill_rule(crMask, CAIRO_FILL_RULE_WINDING);
+            StrokeViewHelper::addFlatNibRibbonToCairo(crMask, sectionPts, stroke.getWidth());
+            cairo_fill(crMask);
+        } else {
+            cairo_fill_preserve(crMask);
+            cairo_stroke(crMask);
+        }
 
         mask.blitTo(cr);
     }

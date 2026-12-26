@@ -120,6 +120,59 @@ void SetsquareView::drawDisplays(cairo_t* cr) const {
 
     cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.90);
     drawRotation(cr);
+
+    // On-canvas close handle at (0.0, 1.35) cm, r=0.36 cm (contract shared with SetsquareInputHandler)
+    {
+        constexpr double cx = 0.0;
+        constexpr double cy = 1.35;
+        constexpr double r = 0.36;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.392, 0.455, 0.545, 0.85);
+        cairo_set_line_width(cr, 0.04);
+        cairo_stroke(cr);
+
+        constexpr double xArm = 0.13;
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_width(cr, 0.055);
+        cairo_set_source_rgba(cr, 0.20, 0.255, 0.333, 0.95);
+        cairo_move_to(cr, cx - xArm, cy - xArm);
+        cairo_line_to(cr, cx + xArm, cy + xArm);
+        cairo_move_to(cr, cx + xArm, cy - xArm);
+        cairo_line_to(cr, cx - xArm, cy + xArm);
+        cairo_stroke(cr);
+    }
+
+    // On-canvas rotate handle at (0.0, h - 0.85) cm, r=0.40 cm (contract shared with SetsquareInputHandler)
+    if (this->height > 2.2) {
+        const double rx = 0.0;
+        const double ry = this->height - 0.85;
+        constexpr double r = 0.40;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, rx, ry, r, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 0.922, 0.953, 1.0, 0.92);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.90);
+        cairo_set_line_width(cr, 0.045);
+        cairo_stroke(cr);
+
+        constexpr double ar = 0.18;
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_width(cr, 0.05);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, rx, ry, ar, -M_PI * 0.8, M_PI * 0.25);
+        cairo_stroke(cr);
+        // Small arrowhead at end of rotation arc
+        const double ex = rx + ar * std::cos(M_PI * 0.25);
+        const double ey = ry + ar * std::sin(M_PI * 0.25);
+        cairo_move_to(cr, ex, ey);
+        cairo_line_to(cr, ex + 0.08, ey - 0.04);
+        cairo_move_to(cr, ex, ey);
+        cairo_line_to(cr, ex - 0.05, ey - 0.08);
+        cairo_stroke(cr);
+    }
 }
 
 void SetsquareView::drawOutline(cairo_t* cr) const {

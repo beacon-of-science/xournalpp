@@ -7,12 +7,13 @@
 
 namespace TranslateCrypto {
 
-/// Current-user DPAPI encryption returning "dpapi:v1:<Base64>".
-/// On non-Windows platforms returns empty string.
+/// Current-user secret encryption returning "dpapi:v1:<Base64>" on Windows,
+/// or "local:v1:<Base64>" using a 0600 per-user random key file on non-Windows platforms.
 std::string encryptSecret(std::string_view plain);
 
-/// Decrypts "dpapi:v1:<Base64>". Never modifies `stored` on failure (e.g. synced from another PC).
-/// If `stored` has no "dpapi:v1:" prefix and is non-empty, returns true and yields it as legacy plaintext.
+/// Decrypts "dpapi:v1:<Base64>" (Windows) or "local:v1:<Base64>" (non-Windows).
+/// Never modifies `stored` on failure (e.g. synced from another PC).
+/// If `stored` has no known encryption prefix and is non-empty, returns true and yields it as legacy plaintext.
 bool decryptSecret(std::string_view stored, std::string& outPlain);
 
 /// Standard Base64 encode/decode helpers.

@@ -103,6 +103,29 @@ void SplineToolView::drawSpline(cairo_t* cr, const SplineHandlerData& data) cons
     if (data.knots.size() > 1) {
         cairo_t* effCr = this->prepareContext(cr);
 
+        if (this->isFlatNib) {
+            std::vector<Point> sampledPts;
+            auto itKnot1 = data.knots.begin();
+            auto itKnot2 = std::next(itKnot1);
+            auto itTgt1 = data.tangents.begin();
+            auto itTgt2 = std::next(itTgt1);
+            if (this->fillingAlpha != 0.0) {
+                cairo_move_to(effCr, itKnot1->x, itKnot1->y);
+            }
+            for (; itKnot2 != data.knots.end(); ++itKnot1, ++itKnot2, ++itTgt1, ++itTgt2) {
+                const Point cp1(itKnot1->x + itTgt1->x, itKnot1->y + itTgt1->y);
+                const Point cp2(itKnot2->x - itTgt2->x, itKnot2->y - itTgt2->y);
+                if (this->fillingAlpha != 0.0) {
+                    cairo_curve_to(effCr, cp1.x, cp1.y, cp2.x, cp2.y, itKnot2->x, itKnot2->y);
+                }
+                const auto segPts = SplineSegment(*itKnot1, cp1, cp2, *itKnot2).toPointSequence(false);
+                sampledPts.insert(sampledPts.end(), segPts.begin(), segPts.end());
+            }
+            sampledPts.push_back(data.knots.back());
+            this->commitFlatNibDrawing(cr, sampledPts);
+            return;
+        }
+
         const Point& firstKnot = data.knots.front();
         cairo_move_to(effCr, firstKnot.x, firstKnot.y);
 

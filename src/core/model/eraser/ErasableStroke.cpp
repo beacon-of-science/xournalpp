@@ -290,10 +290,16 @@ Range ErasableStroke::getSubSectionBoundingBox(const ErasableStroke::SubSection&
 auto ErasableStroke::computeSubSectionBoundingBox(const SubSection& section) const -> Range {
 
     const bool hasPressure = this->stroke.hasPressure();
+    const bool flatNib = this->stroke.isFlatHighlighterNib();
     const double halfWidth = 0.5 * this->stroke.getWidth();
+    const double flatHx = flatNib ? Stroke::flatNibHalfWidth(this->stroke.getWidth()) : halfWidth;
+    const double flatHy = flatNib ? Stroke::flatNibHalfHeight(this->stroke.getWidth()) : halfWidth;
     double lastPressure = 0;
 
     auto pointRange = [&](const Point& p) {
+        if (flatNib) {
+            return Range(p.x - flatHx, p.y - flatHy, p.x + flatHx, p.y + flatHy);
+        }
         const double padding = hasPressure ? 0.5 * std::max(lastPressure, p.z) : halfWidth;
         lastPressure = p.z;
         return Range(p.x - padding, p.y - padding, p.x + padding, p.y + padding);

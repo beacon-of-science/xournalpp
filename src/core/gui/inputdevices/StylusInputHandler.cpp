@@ -133,7 +133,8 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
         auto* ctrl = this->inputContext->getXournal()->view->getControl();
         auto* win = ctrl ? ctrl->getWindow() : nullptr;
         const bool aiCaptureMode = win && win->isAiRegionCaptureMode();
-        if (!aiCaptureMode && win && win->isReaderMode()) {
+        const bool spacePanHeld = win && win->isSpacePanHeld();
+        if (!aiCaptureMode && !spacePanHeld && win && win->isReaderMode()) {
             const ReaderPenBehavior behavior =
                     settings ? settings->getReaderPenBehavior() : ReaderPenBehavior::SmartInk;
             const bool isPhysEraser = (event.deviceClass == INPUT_DEVICE_ERASER);
@@ -148,8 +149,8 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
                      (act2 == TOOL_SELECT_PDF_TEXT_LINEAR || act2 == TOOL_SELECT_PDF_TEXT_RECT)) ||
                     ((event.state & GDK_CONTROL_MASK) != 0);
             const bool sideErase =
-                    ((this->modifier2 || event.button == 2) && (act1 == TOOL_NONE || act1 == TOOL_ERASER)) ||
-                    ((this->modifier3 || event.button == 3) && (act2 == TOOL_NONE || act2 == TOOL_ERASER));
+                    ((this->modifier2 || event.button == 2) && act1 == TOOL_ERASER) ||
+                    ((this->modifier3 || event.button == 3) && act2 == TOOL_ERASER);
 
             if (sideSelect || behavior == ReaderPenBehavior::ReadOnly) {
                 this->lockedRole = LockedStylusRole::ReaderTextSelect;
@@ -190,7 +191,7 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
                     win->notifySmartInkStrokeStart();
                 }
             }
-        } else if (!aiCaptureMode && win && !win->isReaderMode()) {
+        } else if (!aiCaptureMode && !spacePanHeld && win && !win->isReaderMode()) {
             const DrawingType dt = this->inputContext->getToolHandler()->getDrawingType(SelectedTool::toolbar);
             const bool isExplicitShape = (dt == DRAWING_TYPE_LINE || dt == DRAWING_TYPE_RECTANGLE ||
                                           dt == DRAWING_TYPE_ELLIPSE || dt == DRAWING_TYPE_ARROW ||
@@ -211,7 +212,8 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
         auto* ctrl = this->inputContext->getXournal()->view->getControl();
         auto* win = ctrl ? ctrl->getWindow() : nullptr;
         const bool aiCaptureMode = win && win->isAiRegionCaptureMode();
-        if (!aiCaptureMode && win && win->isReaderMode()) {
+        const bool spacePanHeld = win && win->isSpacePanHeld();
+        if (!aiCaptureMode && !spacePanHeld && win && win->isReaderMode()) {
             const ReaderPenBehavior behavior =
                     settings ? settings->getReaderPenBehavior() : ReaderPenBehavior::SmartInk;
             if (behavior == ReaderPenBehavior::ReadOnly) {

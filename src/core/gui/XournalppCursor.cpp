@@ -470,7 +470,7 @@ auto XournalppCursor::getEraserCursor() -> GdkCursor* {
     const Tool& erTool = control->getToolHandler()->getTool(TOOL_ERASER);
     const double erThick = erTool.getThickness(erTool.getSize());
     const double realDiameterPx = erThick * 2.0 * control->getZoomControl()->getZoom();
-    const double bmpDiameter = std::clamp(realDiameterPx / hwScale, 8.0, 320.0);
+    const double bmpDiameter = std::clamp(realDiameterPx / hwScale, 8.0, 360.0);
     const int surfSize = ceil_cast<int>(bmpDiameter) + 4;
     const gulong flavour = (static_cast<gulong>(64 * bmpDiameter) << 1U) | (dark ? 1UL : 0UL);
 
@@ -553,14 +553,17 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     bool bright = control->getSettings()->isHighlightPosition();
     GtkWidget* xournalWidget = control->getWindow()->getXournal()->getWidget();
     const double hwScale = getCursorHardwareScale(xournalWidget);
-    double cursorSize = std::clamp((rawThickness * control->getZoomControl()->getZoom()) / hwScale, isHl ? 6.0 : 3.0, 96.0);
+    const double zoom = control->getZoomControl()->getZoom();
+    double cursorSize = std::clamp((rawThickness * zoom) / hwScale, isHl ? 6.0 : 3.0, isHl ? 360.0 : 96.0);
     int height = ceil_cast<int>(cursorSize) + 6;
     int width = height;
 
-    // create a hash of variables so we notice if one changes despite being the same cursor type:
-    gulong flavour = (cursorType == STYLUS_CURSOR_DOT ? 1U : 0U) | (cursorType == STYLUS_CURSOR_BIG ? 2U : 0U) |
-                     (bright ? 4U : 0U) | (flatHlCap ? 8U : 0U) | static_cast<gulong>(64 * alpha) << 4U |
-                     static_cast<gulong>(cursorSize) << 11U | static_cast<gulong>(uint32_t(irgb)) << 16U;
+    // Mix cursor fields without bit-range overlap on 32-bit unsigned long (Windows LLP64)
+    gulong flavour = (cursorType == STYLUS_CURSOR_DOT ? 1UL : 0UL) | (cursorType == STYLUS_CURSOR_BIG ? 2UL : 0UL) |
+                     (bright ? 4UL : 0UL) | (flatHlCap ? 8UL : 0UL);
+    flavour ^= static_cast<gulong>(64 * alpha) * 0x9E3779B1UL;
+    flavour ^= static_cast<gulong>(cursorSize * 4.0) * 0x85EBCA6BUL;
+    flavour ^= static_cast<gulong>(uint32_t(irgb)) * 0xC2B2AE35UL;
 
     if ((cursor == this->currentCursor) && (flavour == this->currentCursorFlavour)) {
         return nullptr;
@@ -625,8 +628,9 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     if (cursorType != STYLUS_CURSOR_NONE) {
         if (isHl && flatHlCap) {
             const double rh = cursorSize;
-            // Match StrokeViewHelper::addFlatNibRibbonToCairo chisel aspect ratio 1:1 (clamp(0.28 * H, 2.0, 12.0))
-            const double rw = std::clamp(cursorSize * 0.28, 2.0, 12.0);
+            // Match Stroke::flatNibHalfWidth 1:1 (full width = clamp(0.28 * H, 1.6, 8.0) in page units)
+            const double realNibW = std::clamp(rawThickness * 0.28, 1.6, 8.0) * zoom / hwScale;
+            const double rw = std::clamp(realNibW, 2.0, 360.0);
             const double rx = cx - rw * 0.5;
             const double ry = cy - rh * 0.5;
             auto drgbCopy = drgb;

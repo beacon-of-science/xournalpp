@@ -1,11 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "AcademicTextCleaner.h"
@@ -47,6 +49,7 @@ const AiProviderPreset& findAiProviderPreset(const std::string& providerId);
 enum class AiTaskKind {
     SelectionExplain,
     VisionAsk,
+    VisionOcr,
     PageSummary,
     DocSummary,
     DocDeepSummary,
@@ -95,6 +98,7 @@ struct TranslationCallbackBundle {
 struct HttpCancelToken {
     std::mutex mu;
     void* handle = nullptr;  // HINTERNET (void* keeps header Windows-free)
+    bool closed = false;
 };
 
 /// Asynchronous, cancellable, multi-backend translation engine using Windows WinHTTP.
@@ -139,6 +143,18 @@ private:
     };
 
     std::shared_ptr<SharedState> state;
+
+    struct WorkerSlot {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> finished;
+        std::shared_ptr<std::mutex> doneMu;
+        std::shared_ptr<std::condition_variable> doneCv;
+    };
+    std::mutex workersMu;
+    std::vector<WorkerSlot> workers;
+
+    void reapFinishedWorkers();
+    void spawnWorker(std::function<void()> fn);
 
     static void scheduleFlushOnMain(const std::shared_ptr<SharedState>& st, uint64_t gen);
     static void emitSourceInfo(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& sourceBadge);

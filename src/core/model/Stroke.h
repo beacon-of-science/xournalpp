@@ -202,6 +202,14 @@ public:
     StrokeCapStyle getStrokeCapStyle() const;
     void setStrokeCapStyle(const StrokeCapStyle capStyle);
 
+    /**
+     * Single source of truth for upright fixed chisel-nib highlighter half-dimensions.
+     * Matches StrokeViewHelper::addFlatNibRibbonToCairo (nibW = clamp(0.28 * H, 1.6, 8.0)).
+     */
+    static double flatNibHalfWidth(double strokeWidth);
+    static double flatNibHalfHeight(double strokeWidth);
+    bool isFlatHighlighterNib() const;
+
     [[maybe_unused]] void debugPrint() const;
 
 public:

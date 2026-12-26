@@ -72,8 +72,9 @@ protected:
 
     void strokeRecognizerDetected(std::unique_ptr<Stroke> recognized, Layer* layer);
 
-    /// Finalizes the stroke using the provided pressure as last point
-    void finalizeStroke(double pressure);
+    /// Finalizes the stroke using the provided pressure and release timestamp.
+    /// Returns true if the stroke geometry/pressures were resampled in place (requires full range redraw).
+    bool finalizeStroke(double pressure, guint32 releaseTimestamp = 0);
 
 protected:
     Point buttonDownPoint;  // used for tapSelect and filtering - never snapped to grid.
@@ -89,6 +90,9 @@ private:
     // Hold-to-Shape state (supports lines, arrows, circles, ellipses, rectangles, triangles, polygons, polylines)
     guint holdTimerId = 0;
     bool holdSnappedShape = false;
+    bool recognitionRejected = false;
+    bool shiftLineActive = false;
+    Point shiftLineAnchor{};
     ShapeRecognizer::Kind snappedKind = ShapeRecognizer::Kind::None;
     Point holdAnchorStart{};
     Point holdSnapRefEnd{};
@@ -97,9 +101,17 @@ private:
     double holdSnappedWidth = 0.0;
     double preSnapBaseWidth = 0.0;
     double currentZoom = 1.0;
+    Layer* strokeStartLayer = nullptr;
     std::vector<Point> preSnapPoints;
     std::vector<Point> snappedBasePoints;
     Range maxDirtyExtent;
+
+    struct VelocitySample {
+        Point pt{};
+        guint32 timestamp = 0;
+    };
+    std::vector<VelocitySample> recentMotionSamples;
+    double computeEndSpeedScreenPxPerMs(guint32 releaseTimestamp, guint32& outIdleMs) const;
 
     void cancelHoldTimer();
     void armHoldTimer();

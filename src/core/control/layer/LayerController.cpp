@@ -1,5 +1,6 @@
 #include "LayerController.h"
 
+#include <cmath>    // for abs
 #include <memory>   // for __shared_ptr_access, make...
 #include <mutex>    // for unique_lock
 #include <utility>  // for move
@@ -18,6 +19,8 @@
 #include "undo/UndoAction.h"                 // for UndoActionPtr, UndoAction
 #include "undo/UndoRedoHandler.h"            // for UndoRedoHandler
 #include "util/Util.h"                       // for npos
+#include "util/Color.h"                      // for Color
+#include "util/XojMsgBox.h"                  // for XojMsgBox
 #include "util/i18n.h"                       // for FS, _F
 
 #include "LayerCtrlListener.h"  // for LayerCtrlListener
@@ -218,6 +221,13 @@ void LayerController::deleteCurrentLayer() {
         return;
     }
     Layer* l = p->getSelectedLayer();
+    if (l && l->isLocked()) {
+        lock.unlock();
+        if (MainWindow* win = control->getWindow()) {
+            win->showQuickToolToast("当前图层已锁定，请先解锁后再删除", Color(0xFFF59E0BU), false);
+        }
+        return;
+    }
 
     p->removeLayer(l);
     lock.unlock();
@@ -318,15 +328,42 @@ void LayerController::mergeCurrentLayerDown() {
     const Layer::Index layerBelowIndex = layerBelowID - 1;
     Layer* layerBelow = page->getLayers()[layerBelowIndex];
 
-    UndoActionPtr undo_redo_action =
-            std::make_unique<MergeLayerDownUndoAction>(this, page, currentLayer, layerID - 1, layerBelow, pageID);
+    if ((currentLayer && currentLayer->isLocked()) || (layerBelow && layerBelow->isLocked())) {
+        lock.unlock();
+        if (MainWindow* win = control->getWindow()) {
+            win->showQuickToolToast("无法合并含锁定图层的图层，请先解锁相关图层", Color(0xFFF59E0BU), false);
+        }
+        return;
+    }
+
+    auto performMerge = [this, page, currentLayer, layerID, layerBelow, pageID]() {
+        UndoActionPtr undo_redo_action =
+                std::make_unique<MergeLayerDownUndoAction>(this, page, currentLayer, layerID - 1, layerBelow, pageID);
+        // The mutex is locked in RW in redo()
+        undo_redo_action->redo(this->control);
+        control->getUndoRedoHandler()->addUndoAction(std::move(undo_redo_action));
+        fireRebuildLayerMenu();
+    };
+
+    const bool diffOpacity = std::abs(currentLayer->getOpacity() - layerBelow->getOpacity()) > 1e-3;
+    const bool diffBlend = (currentLayer->getBlendMode() != layerBelow->getBlendMode());
     lock.unlock();
-    // The mutex is locked in RW in redo()
-    undo_redo_action->redo(this->control);
 
-    control->getUndoRedoHandler()->addUndoAction(std::move(undo_redo_action));
+    if (diffOpacity || diffBlend) {
+        enum { MERGE = 1, CANCEL = 2 };
+        std::vector<XojMsgBox::Button> buttons = {{"仍要合并", MERGE}, {"取消", CANCEL}};
+        XojMsgBox::askQuestion(
+                control->getGtkWindow(), "图层属性不一致",
+                "上下两层的不透明度或混合模式不同，向下合并后将统一采用下层图层属性，可能会改变视觉效果。是否继续合并？",
+                buttons, [performMerge = std::move(performMerge)](int response) {
+                    if (response == MERGE) {
+                        performMerge();
+                    }
+                });
+        return;
+    }
 
-    fireRebuildLayerMenu();
+    performMerge();
 }
 
 void LayerController::copyCurrentLayer() {
@@ -453,7 +490,15 @@ void LayerController::setCurrentLayerName(const std::string& newName) {
     if (getCurrentLayerId() == 0) {  // Background
         page->setBackgroundName(newName);
     } else {  // Any other layer
-        page->getSelectedLayer()->setName(newName);
+        Layer* layer = page->getSelectedLayer();
+        if (layer && layer->isLocked()) {
+            lock.unlock();
+            if (MainWindow* win = control->getWindow()) {
+                win->showQuickToolToast("当前图层已锁定，请先解锁后再重命名", Color(0xFFF59E0BU), false);
+            }
+            return;
+        }
+        layer->setName(newName);
     }
     lock.unlock();
 

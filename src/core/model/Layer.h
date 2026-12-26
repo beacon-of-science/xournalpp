@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstddef>   // for size_t
+#include <cstdint>   // for uint8_t
 #include <memory>    // for unique_ptr
 #include <optional>  // for optional
 #include <string>    // for string
@@ -31,6 +32,8 @@ public:
     virtual ~Layer();
 
     using Index = size_t;
+
+    enum class BlendMode : uint8_t { Normal = 0, Multiply = 1, Screen = 2 };
 
 public:
     /**
@@ -100,6 +103,9 @@ public:
     auto getOpacity() const -> double { return this->opacity; }
     void setOpacity(double o) { this->opacity = (o < 0.05) ? 0.05 : (o > 1.0 ? 1.0 : o); }
 
+    BlendMode getBlendMode() const;
+    void setBlendMode(BlendMode mode);
+
     auto isLocked() const -> bool { return this->locked; }
     void setLocked(bool l) { this->locked = l; }
 
@@ -129,6 +135,7 @@ private:
     bool visible = true;
     bool locked = false;
     double opacity = 1.0;
+    BlendMode blendMode = BlendMode::Normal;
 
     std::optional<std::string> name;
 };

@@ -38,6 +38,7 @@ class LineStyle;
 class ObjectInputStream;
 class ObjectOutputStream;
 class XojFont;
+class Image;
 
 class EditSelectionContents: public ElementContainer, public Serializable {
 public:
@@ -88,6 +89,16 @@ public:
      */
     bool setImageOpacity(double opacity);
 
+    /**
+     * Scales width and pressure values of all selected strokes proportionally.
+     */
+    UndoActionPtr scaleStrokeWidthsRelative(double factor);
+
+    /**
+     * Returns current (Image*, opacity) pairs for all image elements in the selection.
+     */
+    std::vector<std::pair<Image*, double>> getImageOpacities() const;
+
 public:
     /**
      * Add an element to the this selection
@@ -100,6 +111,11 @@ public:
      * Returns all containing elements of this selection
      */
     auto getElementsView() const -> xoj::util::PointerContainerView<std::vector<Element*>>;
+
+    /**
+     * Returns mutable element pointers for in-place transforms (e.g. atomic flip).
+     */
+    auto getMutableElements() -> std::vector<Element*>&;
 
     void forEachElement(std::function<void(const Element*)> f) const override;
 
@@ -166,6 +182,8 @@ public:
      * Gets the complete original bounding box as rectangle
      */
     auto getOriginalBounds() const -> xoj::util::Rectangle<double>;
+    auto getOriginalSnappedBounds() const -> xoj::util::Rectangle<double>;
+    void negateLastRotation();
 
 public:
     // Serialize interface

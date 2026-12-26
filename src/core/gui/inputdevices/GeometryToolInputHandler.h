@@ -156,6 +156,11 @@ public:
     virtual ~GeometryToolInputHandler();
 
     bool handle(InputEvent const& event);
+    virtual bool handleScroll(InputEvent const& event, GdkEventScroll* scrollEvent) {
+        (void)event;
+        (void)scrollEvent;
+        return false;
+    }
     void blockDevice(InputContext::DeviceType deviceType);
     void unblockDevice(InputContext::DeviceType deviceType);
 

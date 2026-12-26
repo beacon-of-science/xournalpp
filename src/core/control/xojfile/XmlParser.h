@@ -79,6 +79,10 @@ private:
     void parseLinkTag(const XmlParserHelper::AttributeMap& attributeMap);
     void parseLinkText(std::string_view text);
     void parseAttachmentTag(const XmlParserHelper::AttributeMap& attributeMap);
+    void parseStickyNoteTag(const XmlParserHelper::AttributeMap& attributeMap);
+    void parseTextMarkupTag(const XmlParserHelper::AttributeMap& attributeMap);
+    void parseQuoteText(std::string_view text);
+    void parseNoteText(std::string_view text);
 
     /**
      * Get the tag type from a given element name
@@ -129,6 +133,12 @@ private:
                     {&XmlParser::parseLinkTag, &XmlParser::parseLinkText,
                      &DocumentBuilderInterface::finalizeLink},  // TagType::LINK
                     {&XmlParser::parseAttachmentTag, {}, {}},   // TagType::ATTACHMENT
+                    {&XmlParser::parseStickyNoteTag, {},
+                     &DocumentBuilderInterface::finalizeStickyNote},  // TagType::STICKYNOTE
+                    {&XmlParser::parseTextMarkupTag, {},
+                     &DocumentBuilderInterface::finalizeTextMarkup},  // TagType::TEXTMARKUP
+                    {{}, &XmlParser::parseQuoteText, {}},             // TagType::QUOTE
+                    {{}, &XmlParser::parseNoteText, {}},              // TagType::NOTE
             }}};
 
     // Builder interface to which the parsed data is forwarded

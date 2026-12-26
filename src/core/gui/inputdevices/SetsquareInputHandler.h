@@ -29,6 +29,8 @@ public:
     explicit SetsquareInputHandler(XournalView* xournalView, GeometryToolController* controller);
     ~SetsquareInputHandler() noexcept override;
 
+    bool handleScroll(InputEvent const& event, GdkEventScroll* scrollEvent) override;
+
 private:
     /**
      * @brief handles input from mouse and stylus for the setsquare
@@ -37,4 +39,8 @@ private:
 
     double getMinHeight() const override;
     double getMaxHeight() const override;
+
+private:
+    bool rotatingHandle = false;
+    double rotateLastAngle = 0.0;
 };

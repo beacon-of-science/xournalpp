@@ -602,11 +602,13 @@ std::vector<DocSectionChunk> DocumentContextExtractor::buildDeepSummaryChunks(Do
     return chunks;
 }
 
-std::string DocumentContextExtractor::buildScannedDocVisionGridPng(Document* doc, size_t maxPages,
-                                                                   std::vector<size_t>& outSampledPages1Based) {
+namespace {
+
+cairo_surface_t* renderScannedDocVisionGridSurface(Document* doc, size_t maxPages,
+                                                   std::vector<size_t>& outSampledPages1Based) {
     outSampledPages1Based.clear();
     if (!doc || maxPages == 0) {
-        return {};
+        return nullptr;
     }
 
     std::vector<size_t> chosen;
@@ -614,7 +616,7 @@ std::string DocumentContextExtractor::buildScannedDocVisionGridPng(Document* doc
     const size_t docPages = doc->getPageCount();
     if (docPages == 0) {
         doc->unlock_shared();
-        return {};
+        return nullptr;
     }
     const size_t cap = std::min<size_t>(std::max<size_t>(maxPages, 1), 4);
     if (docPages <= cap) {
@@ -701,24 +703,72 @@ std::string DocumentContextExtractor::buildScannedDocVisionGridPng(Document* doc
         cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.94);
         cairo_fill(cr);
 
-        PangoLayout* pl = pango_cairo_create_layout(cr);
-        PangoFontDescription* fd = pango_font_description_from_string("Segoe UI Bold 11");
-        pango_layout_set_font_description(pl, fd);
-        pango_font_description_free(fd);
-        pango_layout_set_text(pl, lbl.c_str(), -1);
-        int tw = 0, th = 0;
-        pango_layout_get_pixel_size(pl, &tw, &th);
+        // Use thread-safe Cairo toy font for pure ASCII "[P.x]" badges so rasterization can run off the UI thread.
+        cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+        cairo_set_font_size(cr, 13.0);
+        cairo_text_extents_t ext{};
+        cairo_text_extents(cr, lbl.c_str(), &ext);
         cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-        cairo_move_to(cr, bx + (bw - tw) * 0.5, by + (bh - th) * 0.5);
-        pango_cairo_show_layout(cr, pl);
-        g_object_unref(pl);
+        cairo_move_to(cr, bx + (bw - ext.width) * 0.5 - ext.x_bearing,
+                      by + (bh - ext.height) * 0.5 - ext.y_bearing);
+        cairo_show_text(cr, lbl.c_str());
         cairo_restore(cr);
 
         outSampledPages1Based.push_back(pageIdx + 1);
     }
     doc->unlock_shared();
     cairo_destroy(cr);
+    return surf;
+}
 
+cairo_surface_t* renderPageFallbackSurface(Document* doc, size_t pageIdx) {
+    if (!doc) {
+        return nullptr;
+    }
+    PageRef page;
+    double pageW = 0.0;
+    double pageH = 0.0;
+    size_t pdfPageNr = npos;
+    doc->lock_shared();
+    if (pageIdx < doc->getPageCount()) {
+        page = doc->getPage(pageIdx);
+        pageW = page->getWidth();
+        pageH = page->getHeight();
+        pdfPageNr = page->getPdfPageNr();
+    }
+    doc->unlock_shared();
+    if (!page || pageW <= 10.0 || pageH <= 10.0) {
+        return nullptr;
+    }
+    const double maxEdge = std::max(pageW, pageH);
+    const double scale = std::clamp(1120.0 / maxEdge, 0.5, 2.5);
+    const int imgW = std::clamp(static_cast<int>(std::ceil(pageW * scale)), 64, 1600);
+    const int imgH = std::clamp(static_cast<int>(std::ceil(pageH * scale)), 64, 1600);
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+    cairo_t* cr = cairo_create(surf);
+    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    cairo_paint(cr);
+    cairo_scale(cr, scale, scale);
+    doc->lock_shared();
+    if (pdfPageNr != npos) {
+        if (auto pdfPg = doc->getPdfPage(pdfPageNr)) {
+            pdfPg->render(cr);
+        }
+    }
+    DocumentView localView;
+    xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
+                                        xoj::view::SHOW_RULING_BACKGROUND, xoj::view::DONT_FORCE_BACKGROUND_COLOR,
+                                        xoj::view::USE_DOCUMENT_VISIBILITY};
+    localView.drawPage(page, cr, true, noPdf);
+    doc->unlock_shared();
+    cairo_destroy(cr);
+    return surf;
+}
+
+std::string encodeSurfaceToPngBase64AndDestroy(cairo_surface_t* surf) {
+    if (!surf) {
+        return {};
+    }
     std::string pngBytes;
     cairo_surface_write_to_png_stream(
             surf,
@@ -729,6 +779,137 @@ std::string DocumentContextExtractor::buildScannedDocVisionGridPng(Document* doc
             &pngBytes);
     cairo_surface_destroy(surf);
     return TranslateCrypto::base64Encode(pngBytes);
+}
+
+}  // namespace
+
+DocumentContextExtractor::~DocumentContextExtractor() { waitForPendingTasks(); }
+
+void DocumentContextExtractor::reapFinishedWorkers() {
+    std::vector<std::thread> done;
+    {
+        std::lock_guard<std::mutex> lk(this->workersMu);
+        auto it = this->workers.begin();
+        while (it != this->workers.end()) {
+            if (it->finished && it->finished->load()) {
+                done.push_back(std::move(it->thread));
+                it = this->workers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& t: done) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+}
+
+void DocumentContextExtractor::spawnWorker(std::function<void()> fn) {
+    reapFinishedWorkers();
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+    std::thread t([fn = std::move(fn), finished]() mutable {
+        struct DoneGuard {
+            std::shared_ptr<std::atomic<bool>> flag;
+            ~DoneGuard() { flag->store(true); }
+        } guard{finished};
+        fn();
+    });
+    std::lock_guard<std::mutex> lk(this->workersMu);
+    this->workers.push_back(WorkerSlot{std::move(t), std::move(finished)});
+}
+
+void DocumentContextExtractor::waitForPendingTasks() {
+    std::vector<WorkerSlot> pending;
+    {
+        std::lock_guard<std::mutex> lk(this->workersMu);
+        pending.swap(this->workers);
+    }
+    for (auto& slot: pending) {
+        if (slot.thread.joinable()) {
+            slot.thread.join();
+        }
+    }
+}
+
+std::string DocumentContextExtractor::buildScannedDocVisionGridPng(Document* doc, size_t maxPages,
+                                                                   std::vector<size_t>& outSampledPages1Based) {
+    cairo_surface_t* surf = renderScannedDocVisionGridSurface(doc, maxPages, outSampledPages1Based);
+    return encodeSurfaceToPngBase64AndDestroy(surf);
+}
+
+void DocumentContextExtractor::buildFastSummaryDigestAsync(Document* doc,
+                                                           std::function<void(DocSummaryDigest)> onDone) {
+    spawnWorker([this, doc, onDone = std::move(onDone)]() mutable {
+        DocSummaryDigest result = buildFastSummaryDigest(doc);
+        if (onDone) {
+            onDone(std::move(result));
+        }
+    });
+}
+
+void DocumentContextExtractor::buildDeepSummaryChunksAsync(Document* doc,
+                                                           std::function<void(DeepSummaryChunksResult)> onDone) {
+    spawnWorker([this, doc, onDone = std::move(onDone)]() mutable {
+        DeepSummaryChunksResult res;
+        res.chunks = buildDeepSummaryChunks(doc, &res.totalPages, &res.analyzedPages, &res.outlineText,
+                                            &res.analyzedPageList);
+        if (onDone) {
+            onDone(std::move(res));
+        }
+    });
+}
+
+void DocumentContextExtractor::extractPageTextAsync(Document* doc, size_t pageIdx,
+                                                    std::function<void(std::string pageText)> onDone) {
+    spawnWorker([this, doc, pageIdx, onDone = std::move(onDone)]() mutable {
+        std::string txt = extractPageDigest(doc, pageIdx, nullptr);
+        if (onDone) {
+            onDone(std::move(txt));
+        }
+    });
+}
+
+void DocumentContextExtractor::traceSymbolGenealogyAsync(
+        Document* doc, const std::string& rawSelection, size_t currentPageIdx,
+        std::function<void(SymbolGenealogyBundle)> onDone) {
+    spawnWorker([this, doc, rawSelection, currentPageIdx, onDone = std::move(onDone)]() mutable {
+        SymbolGenealogyBundle bundle = traceSymbolGenealogy(doc, rawSelection, currentPageIdx);
+        if (onDone) {
+            onDone(std::move(bundle));
+        }
+    });
+}
+
+void DocumentContextExtractor::encodeVisionGridPngAsync(
+        Document* doc, size_t maxPages,
+        std::function<void(std::string pngB64, std::vector<size_t> sampledPages1Based)> onDone) {
+    spawnWorker([doc, maxPages, onDone = std::move(onDone)]() mutable {
+        std::vector<size_t> sampled;
+        cairo_surface_t* surf = renderScannedDocVisionGridSurface(doc, maxPages, sampled);
+        std::string b64 = encodeSurfaceToPngBase64AndDestroy(surf);
+        if (onDone) {
+            onDone(std::move(b64), std::move(sampled));
+        }
+    });
+}
+
+void DocumentContextExtractor::encodePageFallbackPngAsync(Document* doc, size_t pageIdx,
+                                                          std::function<void(std::string pngB64)> onDone) {
+    cairo_surface_t* surf = renderPageFallbackSurface(doc, pageIdx);
+    if (!surf) {
+        if (onDone) {
+            onDone({});
+        }
+        return;
+    }
+    spawnWorker([surf, onDone = std::move(onDone)]() mutable {
+        std::string b64 = encodeSurfaceToPngBase64AndDestroy(surf);
+        if (onDone) {
+            onDone(std::move(b64));
+        }
+    });
 }
 
 namespace {
@@ -938,39 +1119,7 @@ std::string DocumentContextExtractor::extractPageDigest(Document* doc, size_t pa
 
     // Render full page (PDF + highlights + handwriting layers) for scanned or handwritten pages
     if (outRenderedPngBase64 && page && pageText.size() < 32 && pageW > 10.0 && pageH > 10.0) {
-        const double maxEdge = std::max(pageW, pageH);
-        const double scale = std::clamp(1120.0 / maxEdge, 0.5, 2.5);
-        const int imgW = std::clamp(static_cast<int>(std::ceil(pageW * scale)), 64, 1600);
-        const int imgH = std::clamp(static_cast<int>(std::ceil(pageH * scale)), 64, 1600);
-        cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
-        cairo_t* cr = cairo_create(surf);
-        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-        cairo_paint(cr);
-        cairo_scale(cr, scale, scale);
-        doc->lock_shared();
-        if (pdfPageNr != npos) {
-            if (auto pdfPg = doc->getPdfPage(pdfPageNr)) {
-                pdfPg->render(cr);
-            }
-        }
-        DocumentView localView;
-        xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
-                                            xoj::view::SHOW_RULING_BACKGROUND, xoj::view::DONT_FORCE_BACKGROUND_COLOR,
-                                            xoj::view::USE_DOCUMENT_VISIBILITY};
-        localView.drawPage(page, cr, true, noPdf);
-        doc->unlock_shared();
-        cairo_destroy(cr);
-
-        std::string pngBytes;
-        cairo_surface_write_to_png_stream(
-                surf,
-                +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                    static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                    return CAIRO_STATUS_SUCCESS;
-                },
-                &pngBytes);
-        cairo_surface_destroy(surf);
-        *outRenderedPngBase64 = TranslateCrypto::base64Encode(pngBytes);
+        *outRenderedPngBase64 = encodeSurfaceToPngBase64AndDestroy(renderPageFallbackSurface(doc, pageIdx));
     }
 
     return utf8Truncate(pageText, 6000);

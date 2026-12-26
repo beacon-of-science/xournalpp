@@ -79,6 +79,7 @@ private:
     ~LocalAcademicStore();
 
     void ensureInitializedLocked();
+    void ensureExternalDictLoadedLocked();
     void loadExternalTsvLocked();
     void buildReverseZhIndexLocked();
 
@@ -86,6 +87,10 @@ private:
     bool initialized = false;
     uint64_t glossaryRev = 1;
     sqlite3* db = nullptr;
+
+    // Dedicated mutex keeps 150k-row TSV parsing completely off SQLite key-value paths.
+    std::mutex dictMu;
+    bool externalDictLoaded = false;
     std::vector<DictionaryEntry> externalDictEntries;
     std::unordered_map<std::string, size_t> externalDictIndex;
     std::unordered_map<std::string, std::string> zhToEnIndex;

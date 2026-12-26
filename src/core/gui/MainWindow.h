@@ -131,13 +131,18 @@ public:
     void refreshModeSegment();
     bool isSpacePanHeld() const { return spacePanHeld; }
     void startAiRegionCaptureMode();
+    void startOcrRegionCaptureMode();
     void cancelAiRegionCaptureMode();
     bool isAiRegionCaptureMode() const { return aiRegionCaptureMode; }
+    bool isOcrRegionCaptureMode() const { return aiRegionCaptureMode && ocrRegionCaptureIntent; }
     void syncLassoAiActionBar();
     std::string captureLassoSelectionWithContextPng(EditSelection* sel, size_t& outPageIdx, size_t& outPdfPageNr,
-                                                    XojPdfRectangle& outRect, std::string& outFallbackText);
+                                                    XojPdfRectangle& outRect, std::string& outFallbackText,
+                                                    bool tightCrop = false);
     bool triggerVisionAskForPdfRect(size_t pageIdx, size_t pdfPageNr, const XojPdfRectangle& rect,
                                     const std::string& fallbackText, int wx, int wy);
+    void applyFavoritePenSlot(size_t idx);
+    void saveCurrentToFavoritePenSlot(size_t idx);
     GtkWidget* getLassoAiPillForTest() const { return lassoAiPillBox; }
 
     void toggleStudioMode();
@@ -378,10 +383,18 @@ private:
     GtkWidget* qsChkHoldStraight = nullptr;
     GtkWidget* qsChkAutoTrans = nullptr;
     GtkWidget* qsChkMenubar = nullptr;
+    GtkWidget* qsChkDarkAutoPaper = nullptr;
+    GtkWidget* qsThemeBtns[2]{};
     GtkWidget* qsPenBehBtns[3]{};
     GtkWidget* qsLayoutBtns[2]{};
     GtkWidget* qsPaperDots[4]{};
     bool qsSyncing = false;
+    GtkWidget* insertToolsToolItem = nullptr;
+    GtkWidget* insertToolsBtn = nullptr;
+    GtkWidget* insertToolsPopover = nullptr;
+    GtkWidget* insertToolsIconArea = nullptr;
+    void ensureModernToolbarInsertMenu();
+    void syncInsertToolsButtonState();
     GtkWidget* rightAiPaned = nullptr;
     GtkWidget* rightAiDrawerBox = nullptr;
     GtkWidget* rightAiOverlayBox = nullptr;
@@ -530,6 +543,7 @@ private:
     ToolType smartInkToolType = TOOL_PEN;
     ToolType lastSmartInkDrawTool = TOOL_PEN;
     bool spacePanHeld = false;
+    void releaseSpacePan();
     int toolBeforeReaderMode = 0;
     int penDrawingTypeBeforeReader = 0;
     int hlDrawingTypeBeforeReader = 0;
@@ -606,8 +620,6 @@ private:
     GtkWidget* favPenAreas[4]{};
     int activeFavoritePenSlot = -1;
     void initFavoritePenCluster();
-    void applyFavoritePenSlot(size_t idx);
-    void saveCurrentToFavoritePenSlot(size_t idx);
     void swapFavoritePenSlots(size_t a, size_t b);
     void openFavoritePenEditor(size_t idx, GtkWidget* anchorWidget);
     void syncFavoritePenSelection();
@@ -624,8 +636,10 @@ private:
     gint64 targetPulseStartUs = 0;
     guint targetPulseTickId = 0;
     GtkWidget* btnHeaderTranslate = nullptr;
+    GtkWidget* btnHeaderOcr = nullptr;
     GtkWidget* btnHeaderAi = nullptr;
     bool aiRegionCaptureMode = false;
+    bool ocrRegionCaptureIntent = false;
     std::unique_ptr<AcademicTranslatePopover> translatePopover;
     GtkWidget* jumpBackChipBtn = nullptr;
     guint jumpBackHideTimerId = 0;

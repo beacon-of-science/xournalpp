@@ -1,5 +1,8 @@
 #include "AutosaveJob.h"
 
+#include <chrono>   // for duration_cast, seconds
+#include <cstdint>  // for int64_t
+
 #include <glib.h>  // for g_message, g_warning
 
 #include "control/Control.h"              // for Control
@@ -30,7 +33,17 @@ void AutosaveJob::run() {
     Document* doc = control->getDocument();
 
     doc->lock_shared();
-    auto filepath = doc->getFilepath();
+    const auto sourcePath = doc->getFilepath();
+    const size_t sourcePages = doc->getPageCount();
+    int64_t sourceMtimeSec = 0;
+    if (!sourcePath.empty()) {
+        std::error_code mtimeErr;
+        const auto wt = fs::last_write_time(sourcePath, mtimeErr);
+        if (!mtimeErr) {
+            sourceMtimeSec = std::chrono::duration_cast<std::chrono::seconds>(wt.time_since_epoch()).count();
+        }
+    }
+    auto filepath = sourcePath;
 
     if (filepath.empty()) {
         filepath = Util::getAutosaveFilepath();
@@ -40,6 +53,7 @@ void AutosaveJob::run() {
     Util::clearExtensions(filepath);
     filepath += ".autosave.xopp";
 
+    handler.setAutosaveMetadata(sourcePath, sourcePages, sourceMtimeSec);
     handler.prepareSave(doc, filepath);
     doc->unlock_shared();
 

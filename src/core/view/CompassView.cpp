@@ -87,6 +87,57 @@ void CompassView::drawDisplays(cairo_t* cr) const {
 
     cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.90);
     drawRotation(cr);
+
+    // On-canvas close handle at (-0.75, 0.0) cm, r=0.34 cm (contract shared with CompassInputHandler)
+    {
+        constexpr double cx = -0.75;
+        constexpr double cy = 0.0;
+        constexpr double r = 0.34;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.392, 0.455, 0.545, 0.85);
+        cairo_set_line_width(cr, 0.04);
+        cairo_stroke(cr);
+
+        constexpr double xArm = 0.12;
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_width(cr, 0.055);
+        cairo_set_source_rgba(cr, 0.20, 0.255, 0.333, 0.95);
+        cairo_move_to(cr, cx - xArm, cy - xArm);
+        cairo_line_to(cr, cx + xArm, cy + xArm);
+        cairo_move_to(cr, cx + xArm, cy - xArm);
+        cairo_line_to(cr, cx - xArm, cy + xArm);
+        cairo_stroke(cr);
+    }
+
+    // On-canvas radius-resize handle at (L * 0.55, 0.0) cm, r=0.36 cm (contract shared with CompassInputHandler)
+    {
+        const double rx = this->height * 0.55;
+        constexpr double ry = 0.0;
+        constexpr double r = 0.36;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, rx, ry, r, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 0.922, 0.953, 1.0, 0.92);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.90);
+        cairo_set_line_width(cr, 0.045);
+        cairo_stroke(cr);
+
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_width(cr, 0.05);
+        constexpr double ax = 0.18;
+        cairo_move_to(cr, rx - ax, ry);
+        cairo_line_to(cr, rx + ax, ry);
+        cairo_move_to(cr, rx - ax + 0.07, ry - 0.07);
+        cairo_line_to(cr, rx - ax, ry);
+        cairo_line_to(cr, rx - ax + 0.07, ry + 0.07);
+        cairo_move_to(cr, rx + ax - 0.07, ry - 0.07);
+        cairo_line_to(cr, rx + ax, ry);
+        cairo_line_to(cr, rx + ax - 0.07, ry + 0.07);
+        cairo_stroke(cr);
+    }
 }
 
 void CompassView::drawOutline(cairo_t* cr) const {

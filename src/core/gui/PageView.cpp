@@ -321,8 +321,11 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
                     if (parentOverlay) {
                         int ox = 0, oy = 0;
                         const auto pp = this->getPixelPosition();
-                        const int px = static_cast<int>(pp.x + pos.x);
-                        const int py = static_cast<int>(pp.y + pos.y);
+                        const auto scroll = this->xournal->getScrollHandling()
+                                                    ? this->xournal->getScrollHandling()->getPosition()
+                                                    : xoj::util::Point<double>{0.0, 0.0};
+                        const int px = static_cast<int>(pp.x + pos.x - scroll.x);
+                        const int py = static_cast<int>(pp.y + pos.y - scroll.y);
                         if (gtk_widget_translate_coordinates(this->xournal->getWidget(), parentOverlay, px, py, &ox,
                                                              &oy)) {
                             hud->notifyPointerAt(ox, oy, true);
@@ -333,17 +336,23 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
         }
     }
 
-    // Block blind drawing on hidden or locked layers (prevents ghost ink disappearing on next rerender)
+    // Block blind editing/vertical-spacing on hidden or locked layers
     const Layer* activeLayer = this->page->getSelectedLayer();
-    if ((h->getToolType() == TOOL_PEN || h->getToolType() == TOOL_HIGHLIGHTER || h->getToolType() == TOOL_ERASER ||
-         h->getToolType() == TOOL_TEXT || h->getToolType() == TOOL_IMAGE || h->getToolType() == TOOL_LATEX) &&
-        (!this->page->isLayerVisible(this->page->getSelectedLayerId()) || (activeLayer && activeLayer->isLocked()))) {
+    const bool activeLayerBlocked =
+            (!this->page->isLayerVisible(this->page->getSelectedLayerId()) || (activeLayer && activeLayer->isLocked()));
+    auto notifyActiveLayerBlocked = [&]() {
         if (auto* win = this->xournal->getControl() ? this->xournal->getControl()->getWindow() : nullptr) {
             const bool isLock = activeLayer && activeLayer->isLocked() &&
                                 this->page->isLayerVisible(this->page->getSelectedLayerId());
             win->showQuickToolToast(isLock ? "当前图层已锁定，请先解锁或切换图层" : "当前图层已隐藏，请先显示或切换图层",
                                     Color(0xFFF59E0BU), false);
         }
+    };
+    if ((h->getToolType() == TOOL_PEN || h->getToolType() == TOOL_HIGHLIGHTER || h->getToolType() == TOOL_ERASER ||
+         h->getToolType() == TOOL_TEXT || h->getToolType() == TOOL_IMAGE || h->getToolType() == TOOL_LATEX ||
+         h->getToolType() == TOOL_VERTICAL_SPACE) &&
+        activeLayerBlocked) {
+        notifyActiveLayerBlocked();
         currentSequenceDeviceId.reset();
         return true;
     }
@@ -600,6 +609,17 @@ auto XojPageView::onButtonDoublePressEvent(const PositionInputData& pos) -> bool
             }
         }
     } else if (toolType == TOOL_TEXT) {
+        const Layer* activeLayer = this->page->getSelectedLayer();
+        if (!this->page->isLayerVisible(this->page->getSelectedLayerId()) || (activeLayer && activeLayer->isLocked())) {
+            if (auto* win = this->xournal->getControl() ? this->xournal->getControl()->getWindow() : nullptr) {
+                const bool isLock = activeLayer && activeLayer->isLocked() &&
+                                    this->page->isLayerVisible(this->page->getSelectedLayerId());
+                win->showQuickToolToast(
+                        isLock ? "当前图层已锁定，请先解锁或切换图层" : "当前图层已隐藏，请先显示或切换图层",
+                        Color(0xFFF59E0BU), false);
+            }
+            return true;
+        }
         this->startText(x, y);
         this->textEditor->selectAtCursor(TextEditor::SelectType::WORD);
     } else if (toolType == TOOL_SELECT_PDF_TEXT_LINEAR || toolType == TOOL_SELECT_PDF_TEXT_RECT) {
@@ -636,6 +656,17 @@ auto XojPageView::onButtonTriplePressEvent(const PositionInputData& pos) -> bool
     ToolType toolType = toolHandler->getToolType();
 
     if (toolType == TOOL_TEXT) {
+        const Layer* activeLayer = this->page->getSelectedLayer();
+        if (!this->page->isLayerVisible(this->page->getSelectedLayerId()) || (activeLayer && activeLayer->isLocked())) {
+            if (auto* win = this->xournal->getControl() ? this->xournal->getControl()->getWindow() : nullptr) {
+                const bool isLock = activeLayer && activeLayer->isLocked() &&
+                                    this->page->isLayerVisible(this->page->getSelectedLayerId());
+                win->showQuickToolToast(
+                        isLock ? "当前图层已锁定，请先解锁或切换图层" : "当前图层已隐藏，请先显示或切换图层",
+                        Color(0xFFF59E0BU), false);
+            }
+            return true;
+        }
         this->startText(x, y);
         this->textEditor->selectAtCursor(TextEditor::SelectType::PARAGRAPH);
     } else if (toolType == TOOL_SELECT_PDF_TEXT_LINEAR || toolType == TOOL_SELECT_PDF_TEXT_RECT) {
@@ -686,8 +717,11 @@ auto XojPageView::onMotionNotifyEvent(const PositionInputData& pos) -> bool {
                     if (parentOverlay) {
                         int ox = 0, oy = 0;
                         const auto pp = this->getPixelPosition();
-                        const int px = static_cast<int>(pp.x + pos.x);
-                        const int py = static_cast<int>(pp.y + pos.y);
+                        const auto scroll = this->xournal->getScrollHandling()
+                                                    ? this->xournal->getScrollHandling()->getPosition()
+                                                    : xoj::util::Point<double>{0.0, 0.0};
+                        const int px = static_cast<int>(pp.x + pos.x - scroll.x);
+                        const int py = static_cast<int>(pp.y + pos.y - scroll.y);
                         if (gtk_widget_translate_coordinates(this->xournal->getWidget(), parentOverlay, px, py, &ox,
                                                              &oy)) {
                             hud->notifyPointerAt(ox, oy, true);
@@ -842,7 +876,9 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         const double rx2 = std::max(this->altSelX1, this->altSelX2);
         const double ry2 = std::max(this->altSelY1, this->altSelY2);
         repaintPage();
+        bool wantAutoOcr = false;
         if (MainWindow* mw = control->getWindow(); mw && mw->isAiRegionCaptureMode()) {
+            wantAutoOcr = mw->isOcrRegionCaptureMode();
             mw->cancelAiRegionCaptureMode();
         }
         if ((rx2 - rx1) >= 12.0 && (ry2 - ry1) >= 12.0) {
@@ -851,7 +887,6 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
             doc->lock_shared();
             auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
             size_t pageIdx = doc->indexOf(this->page);
-            doc->unlock_shared();
 
             constexpr double kScale = 2.5;
             const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 24, 1600);
@@ -877,6 +912,11 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
             cairo_restore(cr);
             cairo_destroy(cr);
 
+            const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
+            const std::string fallbackText =
+                    pdfPg ? pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area) : std::string();
+            doc->unlock_shared();
+
             std::string pngBytes;
             cairo_surface_write_to_png_stream(
                     surf,
@@ -888,14 +928,13 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
             cairo_surface_destroy(surf);
 
             const std::string b64 = TranslateCrypto::base64Encode(pngBytes);
-            const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
-            const std::string fallbackText =
-                    pdfPg ? pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area) : std::string();
 
-            if (auto* pop = control->getWindow()->getTranslatePopover()) {
-                auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
-                auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
-                pop->showVisionSelection(pageIdx, pdfPageNr, b64, fallbackText, rect, q.x, q.y);
+            if (auto* mw = control->getWindow()) {
+                if (auto* pop = mw->getTranslatePopover()) {
+                    auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
+                    auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
+                    pop->showVisionSelection(pageIdx, pdfPageNr, b64, fallbackText, rect, q.x, q.y, false, wantAutoOcr);
+                }
             }
         }
         return true;

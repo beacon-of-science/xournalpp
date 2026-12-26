@@ -18,6 +18,7 @@
 #include "model/XojPage.h"              // for Page
 #include "util/Assert.h"                // for xoj_assert
 #include "util/Rectangle.h"             // for Rectangle
+#include "util/Recolor.h"               // for Recolor
 #include "util/Util.h"                  // for execInUiThread
 #include "util/raii/CairoWrappers.h"    // for CairoSurfaceSPtr, CairoSPtr
 #include "util/safe_casts.h"            // for strict_cast, as_signed, as_si...
@@ -115,7 +116,12 @@ void RenderJob::renderToBuffer(cairo_t* cr) const {
 
     xoj::view::BackgroundFlags flags = xoj::view::BACKGROUND_SHOW_ALL;
     if (auto* settings = this->view->getXournal()->getControl()->getSettings()) {
-        flags.screenPaperTheme = settings->getReadingPaperTheme();
+        if (const auto& rp = settings->getRecolorParameters(); rp.recolorizeMainView) {
+            flags.screenPaperTheme = 0;
+            localView.setScreenRecolor(rp.recolor);
+        } else {
+            flags.screenPaperTheme = settings->getReadingPaperTheme();
+        }
     }
     std::shared_lock<Document> lock(*this->view->xournal->getDocument());
     localView.drawPage(this->view->page, cr, false, flags);

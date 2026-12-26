@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -36,7 +37,6 @@
 #include "util/DispatchPool.h"
 #include "util/Range.h"
 #include "util/Rectangle.h"
-#include "view/StrokeViewHelper.h"
 #include "view/overlays/StrokeToolFilledHighlighterView.h"
 #include "view/overlays/StrokeToolFilledView.h"
 #include "view/overlays/StrokeToolView.h"
@@ -173,6 +173,7 @@ void StrokeHandler::revertToPreSnapStroke() {
         return;
     }
     this->holdSnappedShape = false;
+    this->recognitionRejected = true;
     this->snappedKind = ShapeRecognizer::Kind::None;
     if (this->preSnapBaseWidth > 0.0) {
         this->stroke->setWidth(this->preSnapBaseWidth);
@@ -326,9 +327,46 @@ auto StrokeHandler::onMotionNotifyEvent(const PositionInputData& pos, double zoo
 
     this->currentZoom = zoom;
     const Point pagePt(pos.x / zoom, pos.y / zoom);
+    if (this->recentMotionSamples.empty() ||
+        pagePt.lineLengthTo(this->recentMotionSamples.back().pt) > 0.1 ||
+        pos.timestamp > this->recentMotionSamples.back().timestamp) {
+        this->recentMotionSamples.push_back({pagePt, pos.timestamp});
+        constexpr size_t MAX_VELOCITY_SAMPLES = 8;
+        if (this->recentMotionSamples.size() > MAX_VELOCITY_SAMPLES) {
+            this->recentMotionSamples.erase(this->recentMotionSamples.begin());
+        }
+    }
     if (this->holdSnappedShape) {
         updateSnappedShapeOnMotion(pagePt);
         return true;
+    }
+
+    const bool shiftDown = pos.isShiftDown();
+    if (shiftDown) {
+        // Freehand Shift straight-line constraint quantized to 0/45/90 deg multiples
+        if (!this->shiftLineActive) {
+            cancelHoldTimer();
+            this->shiftLineActive = true;
+            this->shiftLineAnchor = this->stroke->getPointCount() > 0 ? this->stroke->getPoint(0) : this->buttonDownPoint;
+        }
+        const double dx = pagePt.x - this->shiftLineAnchor.x;
+        const double dy = pagePt.y - this->shiftLineAnchor.y;
+        const double len = std::hypot(dx, dy);
+        constexpr double kStep = M_PI / 4.0;
+        const double ang = (len > 1e-4) ? (std::round(std::atan2(dy, dx) / kStep) * kStep) : 0.0;
+        const double startZ = this->hasPressure ? this->shiftLineAnchor.z : Point::NO_PRESSURE;
+        const Point endPt(this->shiftLineAnchor.x + len * std::cos(ang),
+                          this->shiftLineAnchor.y + len * std::sin(ang), Point::NO_PRESSURE);
+        this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        this->stroke->deletePointsFrom(0);
+        this->stroke->addPoint(Point(this->shiftLineAnchor.x, this->shiftLineAnchor.y, startZ));
+        this->stroke->addPoint(endPt);
+        this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+        return true;
+    }
+    if (this->shiftLineActive) {
+        this->shiftLineActive = false;
     }
 
     const double moved = pagePt.lineLengthTo(this->holdLastRawPos);
@@ -393,10 +431,14 @@ void StrokeHandler::drawSegmentTo(const Point& point) {
 void StrokeHandler::onSequenceCancelEvent() {
     cancelHoldTimer();
     this->holdSnappedShape = false;
+    this->recognitionRejected = false;
+    this->shiftLineActive = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapBaseWidth = 0.0;
+    this->strokeStartLayer = nullptr;
     this->preSnapPoints.clear();
     this->snappedBasePoints.clear();
+    this->recentMotionSamples.clear();
     if (this->stroke) {
         Range rg = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
         rg.addPadding(this->stroke->getWidth() + 6.0);
@@ -405,11 +447,38 @@ void StrokeHandler::onSequenceCancelEvent() {
     }
 }
 
-void StrokeHandler::finalizeStroke(double pressure) {
+double StrokeHandler::computeEndSpeedScreenPxPerMs(guint32 releaseTimestamp, guint32& outIdleMs) const {
+    if (this->recentMotionSamples.size() < 2) {
+        outIdleMs = 999;
+        return 0.0;
+    }
+    const auto& last = this->recentMotionSamples.back();
+    outIdleMs = (releaseTimestamp > last.timestamp) ? (releaseTimestamp - last.timestamp) : 0;
+
+    size_t startIdx = this->recentMotionSamples.size() - 2;
+    while (startIdx > 0 && (last.timestamp < this->recentMotionSamples[startIdx].timestamp ||
+                            (last.timestamp - this->recentMotionSamples[startIdx].timestamp) < 12U)) {
+        --startIdx;
+    }
+    double arcLenPt = 0.0;
+    for (size_t i = startIdx + 1; i < this->recentMotionSamples.size(); ++i) {
+        arcLenPt += this->recentMotionSamples[i].pt.lineLengthTo(this->recentMotionSamples[i - 1].pt);
+    }
+    const guint32 rawDt = (last.timestamp > this->recentMotionSamples[startIdx].timestamp)
+                                  ? (last.timestamp - this->recentMotionSamples[startIdx].timestamp)
+                                  : 0;
+    const double dt = (rawDt > 0) ? static_cast<double>(rawDt) : 4.0;
+    // Normalize page-space velocity into zoom-independent screen px/ms
+    const double zoom = std::max(0.1, this->currentZoom);
+    return (arcLenPt * zoom) / dt;
+}
+
+bool StrokeHandler::finalizeStroke(double pressure, guint32 releaseTimestamp) {
     if (!stroke) {
-        return;
+        return false;
     }
 
+    bool resampled = false;
     stabilizer->finalizeStroke();
 
     if (auto const& pv = stroke->getPointVector(); pv.size() == 1) {
@@ -419,25 +488,92 @@ void StrokeHandler::finalizeStroke(double pressure) {
             this->stroke->setLastPressure(newPressure);
             this->viewPool->dispatch(xoj::view::StrokeToolView::THICKEN_FIRST_POINT_REQUEST, newPressure);
         }
-        stroke->addPoint(pt);
+        stroke->addPoint(Point(pt.x, pt.y, Point::NO_PRESSURE));
     } else if (auto const& pv2 = stroke->getPointVector(); pv2.size() >= 2 && this->hasPressure) {
-        // Taper final 2 micro-steps so StrokeContour's end cap (using path[n-2].z) finishes with a crisp nib point
-        const Point pPrev = pv2[pv2.size() - 2];
-        const Point pLast = pv2.back();
-        const double dx = pLast.x - pPrev.x;
-        const double dy = pLast.y - pPrev.y;
-        const double len = std::hypot(dx, dy);
-        const double lastZ = (pLast.z > 0.0) ? pLast.z : (pPrev.z > 0.0 ? pPrev.z : stroke->getWidth());
-        if (len > 0.4 && lastZ > 0.35) {
-            const double ux = dx / len;
-            const double uy = dy / len;
-            const double step = std::min(1.6, len * 0.4);
-            stroke->addPoint(Point(pLast.x + ux * step * 0.55, pLast.y + uy * step * 0.55, std::max(0.12, lastZ * 0.45)));
-            stroke->addPoint(Point(pLast.x + ux * step, pLast.y + uy * step, std::max(0.08, lastZ * 0.16)));
+        guint32 idleMs = 999;
+        const double endSpeedPx = computeEndSpeedScreenPxPerMs(releaseTimestamp, idleMs);
+
+        std::vector<Point> pts = pv2;
+        const size_t n = pts.size();
+        // Enforce Xournal++ N-1 pressure storage contract: pts.back().z is always Point::NO_PRESSURE.
+        pts.back().z = Point::NO_PRESSURE;
+
+        std::vector<double> cumArc(n, 0.0);
+        for (size_t i = 1; i < n; ++i) {
+            cumArc[i] = cumArc[i - 1] + std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        }
+        const double totalLen = cumArc.back();
+        const double lastValidZ = (pts[n - 2].z > 0.0) ? pts[n - 2].z : stroke->getWidth();
+
+        const bool isFineliner =
+                this->control && this->control->getSettings() &&
+                this->control->getSettings()->getPenPressureCurve() == Settings::PenPressureCurve::Fineliner;
+        // Only taper on genuine fast flicks (and never on Fineliner); resample strictly INSIDE existing trailing arc.
+        if (!isFineliner && idleMs <= 45U && endSpeedPx >= 0.65 && totalLen > 2.5 && lastValidZ > 0.35) {
+            const double tNorm = std::clamp((endSpeedPx - 0.65) / 2.20, 0.0, 1.0);
+            const double zoomFactor = 1.0 / std::clamp(this->currentZoom, 0.5, 2.5);
+            const double widthScaledLen = std::max(2.2, stroke->getWidth() * (3.2 + 2.6 * tNorm));
+            const double taperLen =
+                    std::min(totalLen * 0.38, std::clamp(widthScaledLen * zoomFactor, 2.2, 16.0));
+            const double taperStartArc = totalLen - taperLen;
+            const double endRatio = 0.38 - 0.24 * tNorm;
+
+            auto sampleAtArc = [&](double s) -> Point {
+                const auto it = std::lower_bound(cumArc.begin(), cumArc.end(), s);
+                if (it == cumArc.begin()) {
+                    return pts.front();
+                }
+                if (it == cumArc.end()) {
+                    return pts.back();
+                }
+                const size_t idx = static_cast<size_t>(std::distance(cumArc.begin(), it));
+                const double segL = cumArc[idx] - cumArc[idx - 1];
+                const double frac = (segL > 1e-9) ? std::clamp((s - cumArc[idx - 1]) / segL, 0.0, 1.0) : 0.0;
+                const Point& a = pts[idx - 1];
+                const Point& b = pts[idx];
+                const double az = (a.z > 0.0) ? a.z : lastValidZ;
+                const double bz = (b.z > 0.0) ? b.z : az;
+                return Point(a.x + (b.x - a.x) * frac, a.y + (b.y - a.y) * frac, az + (bz - az) * frac);
+            };
+
+            std::vector<Point> out;
+            out.reserve(n + 6);
+            for (size_t i = 0; i < n && cumArc[i] < taperStartArc - 1e-6; ++i) {
+                out.push_back(pts[i]);
+            }
+            const Point startPt = sampleAtArc(taperStartArc);
+            const double baseZ = (startPt.z > 0.0) ? startPt.z : lastValidZ;
+            out.push_back(Point(startPt.x, startPt.y, baseZ));
+
+            // Push penultimate knot to 0.94 of trailing arc so the N-1 NO_PRESSURE final knot inherits a sharp tip.
+            static constexpr double kFracs[4] = {0.25, 0.50, 0.75, 0.94};
+            for (double frac: kFracs) {
+                const Point sp = sampleAtArc(taperStartArc + frac * taperLen);
+                const double ease = 1.0 - frac * frac;
+                const double targetZ = baseZ * (endRatio + (1.0 - endRatio) * ease);
+                const double origZ = (sp.z > 0.0) ? sp.z : baseZ;
+                out.push_back(Point(sp.x, sp.y, std::max(0.08, std::min(origZ, targetZ))));
+            }
+            // Final knot strictly keeps original stop position and NO_PRESSURE per N-1 contract
+            out.push_back(Point(pts.back().x, pts.back().y, Point::NO_PRESSURE));
+
+            this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(stroke->getBoundingBox()));
+            stroke->setPointVector(std::move(out));
+            resampled = true;
+        } else if (!isFineliner) {
+            if (pressure > 0.0 && pressure * stroke->getWidth() < lastValidZ) {
+                pts[n - 2].z = std::max(0.08, 0.5 * (lastValidZ + pressure * stroke->getWidth()));
+                resampled = true;
+            }
+            stroke->setPointVector(std::move(pts));
+        } else {
+            stroke->setPointVector(std::move(pts));
         }
     }
 
+    this->recentMotionSamples.clear();
     stroke->freeUnusedPointItems();
+    return resampled;
 }
 
 void StrokeHandler::applySnapToGridOnStroke(Stroke& target) {
@@ -468,18 +604,46 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
         return;
     }
     const bool wasSnapped = this->holdSnappedShape;
+    const bool wasRejected = this->recognitionRejected;
+    const bool wasShiftLine = this->shiftLineActive;
     const ShapeRecognizer::Kind prevSnappedKind = this->snappedKind;
     const std::vector<Point> savedPreSnapPts = this->preSnapPoints;
     const double savedPreSnapW = this->preSnapBaseWidth;
     this->holdSnappedShape = false;
+    this->recognitionRejected = false;
+    this->shiftLineActive = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapBaseWidth = 0.0;
     this->preSnapPoints.clear();
     this->snappedBasePoints.clear();
 
-    if (!wasSnapped) {
-        finalizeStroke(pos.pressure);
+    // Re-check original target layer validity, lock & visibility before committing;
+    // never silently reroute a half-drawn stroke to another layer if its start layer was deleted.
+    Layer* layer = nullptr;
+    if (this->strokeStartLayer) {
+        const auto& layers = page->getLayers();
+        if (std::find(layers.begin(), layers.end(), this->strokeStartLayer) != layers.end()) {
+            layer = this->strokeStartLayer;
+        }
+    }
+    this->strokeStartLayer = nullptr;
+    if (!layer || layer->isLocked() || !layer->isVisible()) {
+        Range rg = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        rg.addPadding(this->stroke->getWidth() + 6.0);
+        this->recentMotionSamples.clear();
+        this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST, rg);
+        this->stroke.reset();
+        return;
+    }
+
+    bool resampledOnFinalize = false;
+    if (!wasSnapped && !wasShiftLine) {
+        resampledOnFinalize = finalizeStroke(pos.pressure, pos.timestamp);
     } else {
+        this->recentMotionSamples.clear();
+        if (this->hasPressure && this->stroke->getPointCount() >= 2) {
+            this->stroke->setLastPressure(Point::NO_PRESSURE);
+        }
         stroke->freeUnusedPointItems();
     }
 
@@ -501,7 +665,7 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
     bool recognizedOnRelease = false;
     std::unique_ptr<Stroke> rawBeforeRecognize;
     ToolHandler* h = control->getToolHandler();
-    if (!wasSnapped && h->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
+    if (!wasSnapped && !wasRejected && !wasShiftLine && h->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
         ShapeRecognizer reco;
         auto res = reco.recognizeFull(stroke.get(), control->getSettings()->getStrokeRecognizerMinSize());
         if (res.stroke) {
@@ -527,69 +691,9 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
         }
     }
 
-    bool flatHlRegularized = false;
-    if (!wasSnapped && !recognizedOnRelease && this->stroke &&
-        this->stroke->getToolType() == StrokeTool::HIGHLIGHTER &&
-        this->stroke->getStrokeCapStyle() == StrokeCapStyle::BUTT && this->stroke->getFill() == -1) {
-        this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
-        const auto cleanPts = xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
-                this->stroke->getPointVector(), this->stroke->getWidth(), true);
-        if (cleanPts.size() >= 2) {
-            this->stroke->deletePointsFrom(0);
-            for (const auto& pt: cleanPts) {
-                this->stroke->addPoint(pt);
-            }
-            flatHlRegularized = true;
-        }
-    }
-
-    // Add natural velocity-based tapering for non-pressure freehand pen strokes (mouse / passive stylus)
-    bool velocityTapered = false;
-    if (!wasSnapped && !recognizedOnRelease && this->stroke &&
-        this->stroke->getToolType() == StrokeTool::PEN && !this->stroke->hasPressure() &&
-        this->stroke->getFill() == -1 && this->stroke->getPointCount() >= 4) {
-        const auto origPts = this->stroke->getPointVector();
-        const size_t n = origPts.size();
-        std::vector<double> arc(n, 0.0);
-        for (size_t i = 1; i < n; ++i) {
-            arc[i] = arc[i - 1] + std::hypot(origPts[i].x - origPts[i - 1].x, origPts[i].y - origPts[i - 1].y);
-        }
-        const double totalLen = arc.back();
-        if (totalLen >= 6.0) {
-            const double baseW = this->stroke->getWidth();
-            const double entryLen = std::min(4.5, totalLen * 0.10);
-            const double exitLen = std::min(11.0, totalLen * 0.18);
-            std::vector<Point> tapered;
-            tapered.reserve(n);
-            for (size_t i = 0; i < n; ++i) {
-                // Keep stroke body at 1.0x baseW so release never shrinks visibly; add subtle entry & crisp exit taper.
-                double factor = 1.0;
-                if (entryLen > 1e-4 && arc[i] < entryLen) {
-                    const double t = arc[i] / entryLen;
-                    const double ease = t * (2.0 - t);
-                    factor *= (0.82 + 0.18 * ease);
-                }
-                const double distEnd = totalLen - arc[i];
-                if (exitLen > 1e-4 && distEnd < exitLen) {
-                    const double t = distEnd / exitLen;
-                    const double ease = t * (2.0 - t);
-                    factor *= (0.26 + 0.74 * ease);
-                }
-                tapered.emplace_back(origPts[i].x, origPts[i].y, std::max(0.18, baseW * factor));
-            }
-            this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
-            this->stroke->deletePointsFrom(0);
-            for (const auto& pt: tapered) {
-                this->stroke->addPoint(pt);
-            }
-            velocityTapered = true;
-        }
-    }
-
-    Layer* layer = page->getSelectedLayer();
     UndoRedoHandler* undo = control->getUndoRedoHandler();
 
-    if (wasSnapped || recognizedOnRelease || flatHlRegularized || velocityTapered) {
+    if (wasSnapped || recognizedOnRelease || resampledOnFinalize || wasShiftLine) {
         Range fullDirty = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
         fullDirty.addPadding(this->stroke->getWidth() + 6.0);
 
@@ -626,6 +730,13 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
 }
 
 void StrokeHandler::strokeRecognizerDetected(std::unique_ptr<Stroke> recognized, Layer* layer) {
+    if (!layer || layer->isLocked() || !layer->isVisible()) {
+        Range rg = this->maxDirtyExtent.unite(Range(stroke->getBoundingBox()));
+        rg.addPadding(stroke->getWidth() + 6.0);
+        this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST, rg);
+        this->stroke.reset();
+        return;
+    }
     this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(stroke->getBoundingBox()));
     recognized->setWidth(stroke->hasPressure() ? stroke->getAvgPressure() : stroke->getWidth());
     applySnapToGridOnStroke(*recognized);
@@ -657,11 +768,16 @@ void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom
     this->buttonDownPoint.y = pos.y / zoom;
     this->currentZoom = zoom;
     this->holdSnappedShape = false;
+    this->recognitionRejected = false;
+    this->shiftLineActive = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapBaseWidth = 0.0;
+    this->strokeStartLayer = page ? page->getSelectedLayer() : nullptr;
     this->preSnapPoints.clear();
     this->snappedBasePoints.clear();
     this->holdLastRawPos = this->buttonDownPoint;
+    this->recentMotionSamples.clear();
+    this->recentMotionSamples.push_back({this->buttonDownPoint, pos.timestamp});
     cancelHoldTimer();
 
     // Keep user's configured stabilizer active even during shape recognition so non-shape handwriting stays smooth
@@ -683,15 +799,22 @@ void StrokeHandler::onButtonDoublePressEvent(const PositionInputData&, double) {
 auto StrokeHandler::createView(xoj::view::Repaintable* parent) const -> std::unique_ptr<xoj::view::OverlayView> {
     xoj_assert(this->stroke);
     const Stroke& s = *this->stroke;
+    std::unique_ptr<xoj::view::StrokeToolView> view;
     if (s.getFill() != -1) {
         if (s.getToolType() == StrokeTool::HIGHLIGHTER) {
-            return std::make_unique<xoj::view::StrokeToolFilledHighlighterView>(this, s, parent);
+            view = std::make_unique<xoj::view::StrokeToolFilledHighlighterView>(this, s, parent);
         } else {
-            return std::make_unique<xoj::view::StrokeToolFilledView>(this, s, parent);
+            view = std::make_unique<xoj::view::StrokeToolFilledView>(this, s, parent);
         }
     } else {
-        return std::make_unique<xoj::view::StrokeToolView>(this, s, parent);
+        view = std::make_unique<xoj::view::StrokeToolView>(this, s, parent);
     }
+    if (auto* settings = this->control ? this->control->getSettings() : nullptr) {
+        if (const auto& rp = settings->getRecolorParameters(); rp.recolorizeMainView) {
+            view->applyScreenRecolor(rp.recolor);
+        }
+    }
+    return view;
 }
 
 auto StrokeHandler::getViewPool() const -> const std::shared_ptr<xoj::util::DispatchPool<xoj::view::StrokeToolView>>& {

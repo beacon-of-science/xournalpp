@@ -12,7 +12,6 @@
 #include "util/gtk4_helper.h"
 
 namespace {
-constexpr double SWATCH_SIZE = 34.0;
 constexpr double SWATCH_STIFFNESS = 22.0;
 constexpr gint64 MORPH_DURATION_US = 150000;  // 150ms palette switch transition
 
@@ -127,7 +126,7 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     const double b = col.blue / 255.0;
 
     const double minDim = static_cast<double>(std::min(w, h));
-    const double baseDotR = std::clamp(minDim * 0.34, 8.5, 11.8);
+    const double baseDotR = std::clamp(minDim * 0.32, 6.2, 11.8);
     double scale = 1.0;
     if (st->morphProgress < 1.0) {
         // Gentle dip-scale during 150ms pen <-> highlighter palette morph
@@ -229,7 +228,8 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
 GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, bool isHighlighter,
                                       std::optional<Color> secondaryColor) {
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, static_cast<int>(SWATCH_SIZE), static_cast<int>(SWATCH_SIZE));
+    // Safe floor preventing 0x0 collapse in legacy/customize grids while staying below .pill-size-sm responsive targets
+    gtk_widget_set_size_request(area, 20, 20);
 
     auto* st = new SwatchAnimState();
     st->area = area;

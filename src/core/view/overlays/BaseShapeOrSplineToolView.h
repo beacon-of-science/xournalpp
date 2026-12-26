@@ -10,6 +10,8 @@
  */
 #pragma once
 
+#include <vector>
+
 #include <cairo.h>
 
 #include "util/Range.h"
@@ -18,6 +20,7 @@
 #include "BaseStrokeToolView.h"
 
 class InputHandler;
+class Point;
 
 namespace xoj::view {
 class Repaintable;
@@ -32,6 +35,7 @@ protected:
     cairo_t* prepareContext(cairo_t* cr) const;
 
     void commitDrawing(cairo_t* cr) const;
+    void commitFlatNibDrawing(cairo_t* cr, const std::vector<Point>& pts) const;
 
     const double fillingAlpha;
 

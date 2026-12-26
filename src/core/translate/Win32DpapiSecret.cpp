@@ -1,8 +1,12 @@
 #include "Win32DpapiSecret.h"
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 
 #include <glib.h>
@@ -14,13 +18,173 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "util/PathUtil.h"
 #endif
 
 namespace TranslateCrypto {
 
 namespace {
 constexpr std::string_view kDpapiPrefix = "dpapi:v1:";
+constexpr std::string_view kLocalKeyPrefix = "local:v1:";
 constexpr const char kEntropyBytes[] = "XournalppStudio.TranslateSecret.v1";
+
+#ifndef _WIN32
+constexpr size_t kLocalKeySize = 32;
+constexpr size_t kLocalNonceSize = 16;
+constexpr std::array<uint8_t, 8> kLocalKeyMagic = {'X', 'O', 'P', 'P', 'K', 'E', 'Y', '1'};
+
+void fillRandomBytes(uint8_t* dst, size_t len) {
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        size_t got = 0;
+        while (got < len) {
+            const ssize_t n = read(fd, dst + got, len - got);
+            if (n <= 0) {
+                break;
+            }
+            got += static_cast<size_t>(n);
+        }
+        close(fd);
+        if (got == len) {
+            return;
+        }
+    }
+    for (size_t i = 0; i < len; ++i) {
+        dst[i] = static_cast<uint8_t>(g_random_int() & 0xFFU);
+    }
+}
+
+bool loadOrCreateLocalKey(std::array<uint8_t, kLocalKeySize>& outKey) {
+    static std::mutex keyMu;
+    std::lock_guard<std::mutex> lk(keyMu);
+
+    const fs::path keyPath = Util::getConfigFile(".translate_secret.key");
+    const auto u8 = keyPath.u8string();
+    const std::string pathStr(reinterpret_cast<const char*>(u8.data()), u8.size());
+
+    auto readExisting = [&]() -> bool {
+        int fd = open(pathStr.c_str(), O_RDONLY);
+        if (fd < 0) {
+            return false;
+        }
+        std::array<uint8_t, kLocalKeyMagic.size() + kLocalKeySize> buf{};
+        size_t got = 0;
+        while (got < buf.size()) {
+            const ssize_t n = read(fd, buf.data() + got, buf.size() - got);
+            if (n <= 0) {
+                break;
+            }
+            got += static_cast<size_t>(n);
+        }
+        close(fd);
+        // Preferred format: 8-byte magic header + 32-byte key.
+        if (got == buf.size() && std::equal(kLocalKeyMagic.begin(), kLocalKeyMagic.end(), buf.begin())) {
+            std::copy_n(buf.begin() + static_cast<std::ptrdiff_t>(kLocalKeyMagic.size()), kLocalKeySize, outKey.begin());
+            return true;
+        }
+        // Backward compatibility with headerless legacy 32-byte key files.
+        if (got == kLocalKeySize) {
+            std::copy_n(buf.begin(), kLocalKeySize, outKey.begin());
+            return true;
+        }
+        return false;
+    };
+
+    if (readExisting()) {
+        return true;
+    }
+
+    const fs::path parent = keyPath.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        fs::create_directories(parent, ec);
+    }
+
+    fillRandomBytes(outKey.data(), outKey.size());
+    std::array<uint8_t, kLocalKeyMagic.size() + kLocalKeySize> fileBuf{};
+    std::copy(kLocalKeyMagic.begin(), kLocalKeyMagic.end(), fileBuf.begin());
+    std::copy(outKey.begin(), outKey.end(), fileBuf.begin() + static_cast<std::ptrdiff_t>(kLocalKeyMagic.size()));
+
+    const std::string tmpPath = pathStr + ".tmp." + std::to_string(static_cast<long long>(getpid()));
+    int fd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+    if (fd < 0) {
+        unlink(tmpPath.c_str());
+        fd = open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+    }
+    if (fd < 0) {
+        return readExisting();
+    }
+    fchmod(fd, S_IRUSR | S_IWUSR);
+    size_t written = 0;
+    bool ok = true;
+    while (written < fileBuf.size()) {
+        const ssize_t n = write(fd, fileBuf.data() + written, fileBuf.size() - written);
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        written += static_cast<size_t>(n);
+    }
+    if (ok) {
+        fsync(fd);
+    }
+    close(fd);
+    volatile uint8_t* fbp = fileBuf.data();
+    for (size_t i = 0; i < fileBuf.size(); ++i) {
+        fbp[i] = 0;
+    }
+    if (!ok || written != fileBuf.size()) {
+        unlink(tmpPath.c_str());
+        return false;
+    }
+    if (rename(tmpPath.c_str(), pathStr.c_str()) != 0) {
+        unlink(tmpPath.c_str());
+        return readExisting();
+    }
+    return true;
+}
+
+void xorKeystream(const std::array<uint8_t, kLocalKeySize>& key,
+                  const uint8_t* nonce,
+                  const uint8_t* in,
+                  uint8_t* out,
+                  size_t len) {
+    uint32_t blockIdx = 0;
+    size_t offset = 0;
+    uint8_t blockDigest[32]{};
+    while (offset < len) {
+        GChecksum* cs = g_checksum_new(G_CHECKSUM_SHA256);
+        g_checksum_update(cs, reinterpret_cast<const guchar*>(key.data()), key.size());
+        g_checksum_update(cs, reinterpret_cast<const guchar*>(nonce), kLocalNonceSize);
+        const uint8_t be[4] = {
+                static_cast<uint8_t>((blockIdx >> 24U) & 0xFFU),
+                static_cast<uint8_t>((blockIdx >> 16U) & 0xFFU),
+                static_cast<uint8_t>((blockIdx >> 8U) & 0xFFU),
+                static_cast<uint8_t>(blockIdx & 0xFFU),
+        };
+        g_checksum_update(cs, be, sizeof(be));
+        gsize digestLen = sizeof(blockDigest);
+        g_checksum_get_digest(cs, blockDigest, &digestLen);
+        g_checksum_free(cs);
+
+        const size_t chunk = std::min<size_t>(sizeof(blockDigest), len - offset);
+        for (size_t i = 0; i < chunk; ++i) {
+            out[offset + i] = static_cast<uint8_t>(in[offset + i] ^ blockDigest[i]);
+        }
+        offset += chunk;
+        ++blockIdx;
+    }
+    volatile uint8_t* vp = blockDigest;
+    for (size_t i = 0; i < sizeof(blockDigest); ++i) {
+        vp[i] = 0;
+    }
+}
+#endif
 
 std::string bytesToHexLower(const uint8_t* bytes, size_t len) {
     static constexpr char kHex[] = "0123456789abcdef";
@@ -131,7 +295,19 @@ std::string encryptSecret(std::string_view plain) {
     LocalFree(outBlob.pbData);
     return encoded;
 #else
-    return {};
+    std::array<uint8_t, kLocalKeySize> key{};
+    if (!loadOrCreateLocalKey(key)) {
+        return {};
+    }
+    std::vector<uint8_t> payload(kLocalNonceSize + plain.size(), 0);
+    fillRandomBytes(payload.data(), kLocalNonceSize);
+    xorKeystream(key, payload.data(), reinterpret_cast<const uint8_t*>(plain.data()), payload.data() + kLocalNonceSize,
+                 plain.size());
+    volatile uint8_t* kp = key.data();
+    for (size_t i = 0; i < key.size(); ++i) {
+        kp[i] = 0;
+    }
+    return std::string(kLocalKeyPrefix) + base64Encode(payload.data(), payload.size());
 #endif
 }
 
@@ -140,12 +316,16 @@ bool decryptSecret(std::string_view stored, std::string& outPlain) {
     if (stored.empty()) {
         return true;
     }
-    if (stored.substr(0, kDpapiPrefix.size()) != kDpapiPrefix) {
+    if (stored.substr(0, kDpapiPrefix.size()) != kDpapiPrefix &&
+        stored.substr(0, kLocalKeyPrefix.size()) != kLocalKeyPrefix) {
         // Legacy unencrypted value (caller may transparently upgrade on save)
         outPlain.assign(stored);
         return true;
     }
 #ifdef _WIN32
+    if (stored.substr(0, kDpapiPrefix.size()) != kDpapiPrefix) {
+        return false;
+    }
     std::vector<uint8_t> cipher;
     if (!base64Decode(stored.substr(kDpapiPrefix.size()), cipher)) {
         return false;
@@ -168,7 +348,28 @@ bool decryptSecret(std::string_view stored, std::string& outPlain) {
     LocalFree(plainBlob.pbData);
     return true;
 #else
-    return false;
+    if (stored.substr(0, kLocalKeyPrefix.size()) != kLocalKeyPrefix) {
+        return false;
+    }
+    std::vector<uint8_t> payload;
+    if (!base64Decode(stored.substr(kLocalKeyPrefix.size()), payload) || payload.size() < kLocalNonceSize) {
+        return false;
+    }
+    std::array<uint8_t, kLocalKeySize> key{};
+    if (!loadOrCreateLocalKey(key)) {
+        return false;
+    }
+    const size_t plainLen = payload.size() - kLocalNonceSize;
+    outPlain.resize(plainLen);
+    if (plainLen > 0) {
+        xorKeystream(key, payload.data(), payload.data() + kLocalNonceSize,
+                     reinterpret_cast<uint8_t*>(outPlain.data()), plainLen);
+    }
+    volatile uint8_t* kp = key.data();
+    for (size_t i = 0; i < key.size(); ++i) {
+        kp[i] = 0;
+    }
+    return true;
 #endif
 }
 

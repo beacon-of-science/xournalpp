@@ -189,7 +189,6 @@ protected:
     static void verticalScrollChanged(GtkAdjustment* adjustment, Layout* layout);
     static gboolean onSmoothScrollTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
     static gboolean onScrollPumpTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
-    static gboolean onHighRefreshTimer(gpointer userData);
 
 private:
     void ensureScrollPumpActive();

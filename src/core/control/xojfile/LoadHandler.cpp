@@ -57,6 +57,8 @@ namespace {
 constexpr size_t MAX_VERSION_LENGTH = 50;
 constexpr size_t MAX_MIMETYPE_LENGTH = 25;
 
+XOJ_GIO_GUARD_GENERATOR_TYPE(GMarkupParseContext, g_markup_parse_context_free);
+
 struct zip_file_deleter {
     void operator()(zip_file_t* ptr) noexcept { zip_fclose(ptr); }
 };
@@ -101,6 +103,81 @@ auto LoadHandler::getMissingPdfFilename() const -> const fs::path& { return this
 
 auto LoadHandler::getFileVersion() const -> int { return this->fileVersion; }
 
+auto LoadHandler::getAutosaveMetadata() const -> const AutosaveMetadata& { return this->autosaveMeta; }
+
+auto LoadHandler::readAutosaveMetadata(const fs::path& filepath) -> AutosaveMetadata {
+    struct MetadataOnlyBuilder final: DocumentBuilderInterface {
+        AutosaveMetadata meta;
+        bool seenRoot = false;
+
+        void addDocument(std::u8string, int) override { seenRoot = true; }
+        void setAutosaveMetadata(fs::path sourcePath, size_t sourcePages, long long sourceMtime) override {
+            meta.present = true;
+            meta.sourcePath = std::move(sourcePath);
+            meta.sourcePages = sourcePages;
+            meta.sourceMtime = sourceMtime;
+        }
+        void finalizeDocument() override {}
+        void addPage(double, double) override {}
+        void finalizePage() override {}
+        void addAudioAttachment(const fs::path&) override {}
+        void setBgName(const std::string&) override {}
+        void setBgSolid(const PageType&, Color) override {}
+        void setBgPixmap(bool, const fs::path&) override {}
+        void setBgPixmapCloned(size_t) override {}
+        void setBgPdf(size_t) override {}
+        void loadBgPdf(bool, const fs::path&) override {}
+        void addLayer(const std::optional<std::string_view>&) override {}
+        void finalizeLayer() override {}
+        void addStroke(StrokeTool, Color, double, int, StrokeCapStyle, const LineStyle&, fs::path, size_t) override {}
+        void setStrokePoints(std::vector<Point>, bool) override {}
+        void finalizeStroke() override {}
+        void addText(std::string, double, xoj::util::Matrix, Color, std::optional<double>,
+                     std::optional<TextAlignment>, bool, fs::path, size_t) override {}
+        void setTextContents(std::string) override {}
+        void finalizeText() override {}
+        void addImageLegacy(double, double, double, double, std::optional<xoj::util::Size<double>>) override {}
+        void addImage(xoj::util::Matrix) override {}
+        void setImageData(std::string) override {}
+        void setImageAttachment(const fs::path&) override {}
+        void finalizeImage() override {}
+        void addTexImageLegacy(double, double, double, double, std::string,
+                               std::optional<xoj::util::Size<double>>) override {}
+        void addTexImage(xoj::util::Matrix, std::string) override {}
+        void setTexImageData(std::string) override {}
+        void setTexImageAttachment(const fs::path&) override {}
+        void finalizeTexImage() override {}
+        void addLink(TextAlignment, std::string, double, xoj::util::Matrix, Color, std::string) override {}
+        void setLinkContent(std::string) override {}
+        void finalizeLink() override {}
+        void logError(const std::string&) override {}
+    };
+
+    MetadataOnlyBuilder builder;
+    try {
+        LoadHandler tmp;
+        auto stream = tmp.openFile(filepath);
+        XmlParser parser{builder};
+        auto context = GMarkupParseContextGuard{g_markup_parse_context_new(
+                &XmlParser::interface, static_cast<GMarkupParseFlags>(0), &parser, nullptr)};
+        std::array<char, 1024> buffer{};
+        xoj::util::GErrorGuard error;
+        while (!builder.seenRoot) {
+            const int len = stream->read(buffer.data(), buffer.size());
+            if (len <= 0) {
+                break;
+            }
+            if (!g_markup_parse_context_parse(context.get(), buffer.data(), len, xoj::util::out_ptr(error))) {
+                break;
+            }
+        }
+        tmp.closeFile();
+    } catch (...) {
+        return {};
+    }
+    return builder.meta;
+}
+
 void LoadHandler::addDocument(std::u8string creator, int fileVersion) {
     this->creator = std::move(creator);
     if (this->isGzFile) {
@@ -108,6 +185,13 @@ void LoadHandler::addDocument(std::u8string creator, int fileVersion) {
     }
 
     this->doc = std::make_unique<Document>(&this->dHandler);
+}
+
+void LoadHandler::setAutosaveMetadata(fs::path sourcePath, size_t sourcePages, long long sourceMtime) {
+    this->autosaveMeta.present = true;
+    this->autosaveMeta.sourcePath = std::move(sourcePath);
+    this->autosaveMeta.sourcePages = sourcePages;
+    this->autosaveMeta.sourceMtime = sourceMtime;
 }
 
 void LoadHandler::finalizeDocument() {
@@ -335,6 +419,24 @@ void LoadHandler::setLayerOpacity(double opacity) {
 void LoadHandler::setLayerLocked(bool locked) {
     if (this->layer) {
         this->layer->setLocked(locked);
+    }
+}
+
+void LoadHandler::setLayerVisible(bool visible) {
+    if (this->layer) {
+        this->layer->setVisible(visible);
+    }
+}
+
+void LoadHandler::setLayerBlendMode(int mode) {
+    if (this->layer) {
+        if (mode == 1) {
+            this->layer->setBlendMode(Layer::BlendMode::Multiply);
+        } else if (mode == 2) {
+            this->layer->setBlendMode(Layer::BlendMode::Screen);
+        } else {
+            this->layer->setBlendMode(Layer::BlendMode::Normal);
+        }
     }
 }
 
@@ -573,6 +675,93 @@ void LoadHandler::finalizeLink() {
     this->layer->addElement(std::move(this->link));
 }
 
+void LoadHandler::addStickyNote(std::string id, double x, double y, double anchorX1, double anchorY1, double anchorX2,
+                                double anchorY2, Color color, std::string author, std::string modDate,
+                                bool fromExternalPdf, bool isTranslationNote, bool dirty, std::string origPdfKey) {
+    PdfStickyNote note;
+    note.id = std::move(id);
+    note.x = x;
+    note.y = y;
+    note.anchorX1 = anchorX1;
+    note.anchorY1 = anchorY1;
+    note.anchorX2 = anchorX2;
+    note.anchorY2 = anchorY2;
+    note.color = color;
+    note.author = std::move(author);
+    note.modDate = std::move(modDate);
+    note.fromExternalPdf = fromExternalPdf;
+    note.isTranslationNote = isTranslationNote;
+    note.dirty = dirty;
+    note.origPdfKey = std::move(origPdfKey);
+    this->stickyNote = std::move(note);
+}
+
+void LoadHandler::appendStickyNoteQuote(std::string_view quote) {
+    if (this->stickyNote) {
+        this->stickyNote->quoteText.append(quote);
+    }
+}
+
+void LoadHandler::appendStickyNoteText(std::string_view note) {
+    if (this->stickyNote) {
+        this->stickyNote->noteText.append(note);
+    }
+}
+
+void LoadHandler::finalizeStickyNote() {
+    if (this->stickyNote && this->page) {
+        this->page->addOrUpdateStickyNote(*this->stickyNote);
+    }
+    this->stickyNote.reset();
+}
+
+void LoadHandler::addTextMarkup(std::string id, int kind, Color color, double opacity, std::vector<double> quadCoords,
+                                std::string author, std::string modDate, bool fromExternalPdf, bool dirty,
+                                std::string origPdfKey) {
+    PdfTextMarkup mk;
+    mk.id = std::move(id);
+    if (kind == 1) {
+        mk.kind = PdfMarkupKind::Underline;
+    } else if (kind == 2) {
+        mk.kind = PdfMarkupKind::StrikeOut;
+    } else {
+        mk.kind = PdfMarkupKind::Highlight;
+    }
+    mk.color = color;
+    mk.opacity = opacity;
+    mk.author = std::move(author);
+    mk.modDate = std::move(modDate);
+    mk.fromExternalPdf = fromExternalPdf;
+    mk.dirty = dirty;
+    mk.origPdfKey = std::move(origPdfKey);
+    const size_t n = quadCoords.size() / 4;
+    mk.quads.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        mk.quads.push_back(
+                {quadCoords[i * 4], quadCoords[i * 4 + 1], quadCoords[i * 4 + 2], quadCoords[i * 4 + 3]});
+    }
+    this->textMarkup = std::move(mk);
+}
+
+void LoadHandler::appendTextMarkupQuote(std::string_view quote) {
+    if (this->textMarkup) {
+        this->textMarkup->quoteText.append(quote);
+    }
+}
+
+void LoadHandler::appendTextMarkupText(std::string_view note) {
+    if (this->textMarkup) {
+        this->textMarkup->noteText.append(note);
+    }
+}
+
+void LoadHandler::finalizeTextMarkup() {
+    if (this->textMarkup && this->page) {
+        this->page->addOrUpdateTextMarkup(*this->textMarkup);
+    }
+    this->textMarkup.reset();
+}
+
 
 void LoadHandler::logError(const std::string& error) {
     g_warning("LoadHandler: %s", error.c_str());
@@ -640,8 +829,6 @@ auto LoadHandler::openFile(fs::path const& filepath) -> std::unique_ptr<xoj::uti
 }
 
 void LoadHandler::closeFile() noexcept { this->zipFp.reset(); }
-
-XOJ_GIO_GUARD_GENERATOR_TYPE(GMarkupParseContext, g_markup_parse_context_free);
 
 void LoadHandler::parseXml(std::unique_ptr<xoj::util::InputStream> xmlContentStream) {
     xoj_assert(xmlContentStream);
@@ -850,6 +1037,9 @@ auto LoadHandler::loadDocumentFromXmlBuffer(std::string xmlContent, const fs::pa
     this->image.reset();
     this->teximage.reset();
     this->link.reset();
+    this->stickyNote.reset();
+    this->textMarkup.reset();
+    this->autosaveMeta = {};
     this->doc.reset();
 
     auto stream = std::make_unique<MemoryInputStream>(std::move(xmlContent));

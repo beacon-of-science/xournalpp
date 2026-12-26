@@ -1,8 +1,9 @@
 #include "LayerView.h"
 
-#include <cmath>   // for abs
-#include <memory>  // for unique_ptr
-#include <vector>  // for vector
+#include <algorithm>  // for max, min
+#include <cmath>      // for abs
+#include <memory>     // for unique_ptr
+#include <vector>     // for vector
 
 #include <cairo.h>  // for cairo_clip_extents, cairo_rectangle
 #include <glib.h>   // for g_message
@@ -11,6 +12,7 @@
 #include "model/Layer.h"    // for Layer
 #include "model/Stroke.h"   // for Stroke
 #include "util/Color.h"     // for cairo_set_source_rgbi
+#include "util/Range.h"     // for Range
 
 #include "DebugShowRepaintBounds.h"  // for IF_DEBUG_REPAINT
 #include "StrokeView.h"              // for StrokeView
@@ -34,6 +36,29 @@ bool sameHighlighterStyle(const Stroke* a, const Stroke* b) {
     return ca.red == cb.red && ca.green == cb.green && ca.blue == cb.blue &&
            std::abs(StrokeView::getEffectiveHighlighterAlpha(a) - StrokeView::getEffectiveHighlighterAlpha(b)) < 0.005;
 }
+
+template <typename ElemContainer>
+Range computeClippedUnionRange(const ElemContainer& elements, double minX, double minY, double maxX, double maxY) {
+    Range rg;
+    for (const auto* el: elements) {
+        const auto bb = el->getBoundingBox();
+        if (bb.width >= 0.0 && bb.height >= 0.0) {
+            rg = rg.unite(Range(bb));
+        }
+    }
+    if (!rg.isValid() || rg.empty()) {
+        return rg;
+    }
+    constexpr double AA_PAD = 2.0;
+    rg.addPadding(AA_PAD);
+    if (maxX > minX && maxY > minY) {
+        rg.minX = std::max(rg.minX, minX - AA_PAD);
+        rg.minY = std::max(rg.minY, minY - AA_PAD);
+        rg.maxX = std::min(rg.maxX, maxX + AA_PAD);
+        rg.maxY = std::min(rg.maxY, maxY + AA_PAD);
+    }
+    return rg;
+}
 }  // namespace
 
 LayerView::LayerView(const Layer* layer): layer(layer) {}
@@ -50,20 +75,38 @@ void LayerView::draw(const Context& ctx) const {
     double maxY;
     cairo_clip_extents(ctx.cr, &minX, &minY, &maxX, &maxY);
 
-    const double layerOpacity = layer->getOpacity();
-    const bool useLayerGroup = (layerOpacity < 0.999);
-    if (useLayerGroup) {
-        cairo_save(ctx.cr);
-        cairo_push_group(ctx.cr);
-    }
-
-    const bool isSvgTarget = (cairo_surface_get_type(cairo_get_target(ctx.cr)) == CAIRO_SURFACE_TYPE_SVG);
-    const bool canBatchHighlighters = !isSvgTarget && !ctx.noColor && !ctx.fadeOutNonAudio;
-
     std::vector<const Element*> elems;
     for (auto const& e: layer->getElementsView()) {
         elems.push_back(e);
     }
+
+    const double layerOpacity = layer->getOpacity();
+    const Layer::BlendMode blendMode = layer->getBlendMode();
+    const bool useLayerGroup = (layerOpacity < 0.999) || (blendMode != Layer::BlendMode::Normal);
+    if (useLayerGroup) {
+        // Clip the offscreen transparency group to the union bbox of visible elements (+2pt AA margin)
+        // so 400%+HiDPI never allocates 128MB~513MB empty full-page buffers.
+        std::vector<const Element*> visibleElems;
+        visibleElems.reserve(elems.size());
+        for (const Element* e: elems) {
+            if (e->intersectsArea(minX, minY, maxX - minX, maxY - minY)) {
+                visibleElems.push_back(e);
+            }
+        }
+        const Range layerRg = computeClippedUnionRange(visibleElems, minX, minY, maxX, maxY);
+        if (!layerRg.isValid() || layerRg.empty()) {
+            IF_DEBUG_REPAINT(g_message("DBG:LayerView::draw: draw 0 / not draw %zu", elems.size()););
+            return;
+        }
+        cairo_save(ctx.cr);
+        cairo_rectangle(ctx.cr, layerRg.minX, layerRg.minY, layerRg.getWidth(), layerRg.getHeight());
+        cairo_clip(ctx.cr);
+        cairo_push_group(ctx.cr);
+    }
+
+    const auto surfaceType = cairo_surface_get_type(cairo_get_target(ctx.cr));
+    const bool isVectorTarget = (surfaceType == CAIRO_SURFACE_TYPE_SVG || surfaceType == CAIRO_SURFACE_TYPE_PDF);
+    const bool canBatchHighlighters = !isVectorTarget && !ctx.noColor && !ctx.fadeOutNonAudio;
 
     for (size_t i = 0; i < elems.size(); ++i) {
         const Element* e = elems[i];
@@ -93,19 +136,30 @@ void LayerView::draw(const Context& ctx) const {
                 ++runEnd;
             }
             if (visibleRun.size() >= 2) {
-                cairo_save(ctx.cr);
-                cairo_push_group_with_content(ctx.cr, CAIRO_CONTENT_ALPHA);
-                Context blindCtx = ctx;
-                blindCtx.noColor = COLORBLIND;
-                for (const Stroke* s: visibleRun) {
-                    StrokeView(s).draw(blindCtx);
+                const Range runRg = computeClippedUnionRange(visibleRun, minX, minY, maxX, maxY);
+                if (runRg.isValid() && !runRg.empty()) {
+                    cairo_save(ctx.cr);
+                    cairo_rectangle(ctx.cr, runRg.minX, runRg.minY, runRg.getWidth(), runRg.getHeight());
+                    cairo_clip(ctx.cr);
+                    cairo_push_group_with_content(ctx.cr, CAIRO_CONTENT_ALPHA);
+                    Context blindCtx = ctx;
+                    blindCtx.noColor = COLORBLIND;
+                    for (const Stroke* s: visibleRun) {
+                        StrokeView(s).draw(blindCtx);
+                    }
+                    cairo_pattern_t* grp = cairo_pop_group(ctx.cr);
+                    const cairo_operator_t hlOp =
+                            ctx.screenRecolor.has_value() ? CAIRO_OPERATOR_OVER : ctx.highlighterOperator;
+                    Color hlCol = first->getColor();
+                    if (ctx.screenRecolor.has_value()) {
+                        hlCol = ctx.screenRecolor->convertColor(hlCol);
+                    }
+                    cairo_set_operator(ctx.cr, hlOp);
+                    Util::cairo_set_source_rgbi(ctx.cr, hlCol, StrokeView::getEffectiveHighlighterAlpha(first));
+                    cairo_mask(ctx.cr, grp);
+                    cairo_pattern_destroy(grp);
+                    cairo_restore(ctx.cr);
                 }
-                cairo_pattern_t* grp = cairo_pop_group(ctx.cr);
-                cairo_set_operator(ctx.cr, ctx.highlighterOperator);
-                Util::cairo_set_source_rgbi(ctx.cr, first->getColor(), StrokeView::getEffectiveHighlighterAlpha(first));
-                cairo_mask(ctx.cr, grp);
-                cairo_pattern_destroy(grp);
-                cairo_restore(ctx.cr);
                 IF_DEBUG_REPAINT(drawn += static_cast<int>(visibleRun.size()););
                 i = runEnd - 1;
                 continue;
@@ -129,8 +183,16 @@ void LayerView::draw(const Context& ctx) const {
     }
 
     if (useLayerGroup) {
+        cairo_operator_t layerOp = CAIRO_OPERATOR_OVER;
+        if (surfaceType != CAIRO_SURFACE_TYPE_SVG) {
+            if (blendMode == Layer::BlendMode::Multiply) {
+                layerOp = CAIRO_OPERATOR_MULTIPLY;
+            } else if (blendMode == Layer::BlendMode::Screen) {
+                layerOp = CAIRO_OPERATOR_SCREEN;
+            }
+        }
         cairo_pop_group_to_source(ctx.cr);
-        cairo_set_operator(ctx.cr, CAIRO_OPERATOR_OVER);
+        cairo_set_operator(ctx.cr, layerOp);
         cairo_paint_with_alpha(ctx.cr, layerOpacity);
         cairo_restore(ctx.cr);
     }

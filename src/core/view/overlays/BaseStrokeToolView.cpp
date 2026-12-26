@@ -15,18 +15,29 @@ using namespace xoj::view;
 
 BaseStrokeToolView::BaseStrokeToolView(Repaintable* parent, const Stroke& stroke):
         ToolView(parent),
+        isHighlighter(stroke.getToolType() == StrokeTool::HIGHLIGHTER),
         cairoOp(stroke.getToolType() == StrokeTool::HIGHLIGHTER ? parent->getHighlighterOperator() :
                                                                   CAIRO_OPERATOR_OVER),
         strokeColor(strokeColorWithAlpha(stroke)),
         lineStyle(stroke.getLineStyle()),
         capStyle(stroke.getStrokeCapStyle()),
-        isFlatHighlighter(stroke.getToolType() == StrokeTool::HIGHLIGHTER &&
-                          stroke.getStrokeCapStyle() == StrokeCapStyle::BUTT && stroke.getFill() == -1),
+        isFlatNib(stroke.isFlatHighlighterNib()),
+        isFlatHighlighter(stroke.isFlatHighlighterNib() && stroke.getFill() == -1),
         strokeWidth(stroke.getWidth()) {}
 
 BaseStrokeToolView::~BaseStrokeToolView() noexcept = default;
 
-Color BaseStrokeToolView::strokeColorWithAlpha(const Stroke& s) {
+void BaseStrokeToolView::applyScreenRecolor(const Recolor& recolor) {
+    this->screenRecolor = recolor;
+    const uint8_t origAlpha = this->strokeColor.alpha;
+    this->strokeColor = recolor.convertColor(this->strokeColor);
+    this->strokeColor.alpha = origAlpha;
+    if (this->isHighlighter) {
+        this->cairoOp = CAIRO_OPERATOR_OVER;
+    }
+}
+
+Color BaseStrokeToolView::strokeColorWithAlpha(const Stroke& s, const std::optional<Recolor>& recolor) {
     Color c = s.getColor();
     if (s.getToolType() == StrokeTool::HIGHLIGHTER) {
         if (s.getFill() != -1) {
@@ -36,6 +47,11 @@ Color BaseStrokeToolView::strokeColorWithAlpha(const Stroke& s) {
         }
     } else {
         c.alpha = 255U;
+    }
+    if (recolor.has_value()) {
+        const uint8_t origAlpha = c.alpha;
+        c = recolor->convertColor(c);
+        c.alpha = origAlpha;
     }
     return c;
 }

@@ -353,6 +353,11 @@ public:
     void clipboardPasteText(std::string text) override;
     void clipboardPasteImage(GdkPixbuf* img) override;
     void clipboardPasteXournal(ObjectInputStream& in) override;
+
+    bool isEyedropperActive() const;
+    void startCanvasEyedropper(std::function<void(Color)> onPicked = {});
+    bool handleEyedropperEvent(GdkEvent* event);
+    void cancelEyedropper();
     EditSelection* clipboardGetSelection() const override;
     void clipboardDeleteSelection() override;
 
@@ -556,6 +561,9 @@ private:
     std::unique_ptr<ActionDatabase> actionDB;
     template <Action a>
     friend struct ActionProperties;
+
+    struct EyedropperState;
+    std::unique_ptr<EyedropperState> eyedropperState;
 
     // Keep after the ActionDatabase so it is destroyed first: ~AudioController refers to the ActionDatabase
     std::unique_ptr<AudioController> audioController;

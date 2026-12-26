@@ -31,7 +31,9 @@
 #include "model/XojPage.h"                        // for XojPage
 #include "undo/ArrangeUndoAction.h"               // for ArrangeUndoAction
 #include "undo/InsertUndoAction.h"                // for InsertsUndoAction
+#include "undo/LayerPropertyUndoAction.h"         // for ImageOpacityUndoAction
 #include "undo/UndoRedoHandler.h"                 // for UndoRedoHandler
+#include "util/Color.h"                           // for Color
 #include "util/Range.h"                           // for Range
 #include "util/Util.h"                            // for cairo_set_dash_from_vector
 #include "util/glib_casts.h"                      // for wrap_v
@@ -262,7 +264,17 @@ EditSelection::~EditSelection() {
  */
 void EditSelection::finalizeSelection() {
     XojPageView* v = getPageViewUnderCursor();
-    if (v == nullptr) {  // Not on any page - move back to original page and position
+    auto isLayerBlocked = [](XojPageView* pv) -> bool {
+        if (!pv || !pv->getPage()) {
+            return true;
+        }
+        PageRef p = pv->getPage();
+        const Layer* l = p->getSelectedLayer();
+        return !p->isLayerVisible(p->getSelectedLayerId()) || (l && l->isLocked());
+    };
+    if (v == nullptr || (v != this->contents->getSourceView() && isLayerBlocked(v))) {
+        const bool blockedDrop = (v != nullptr && v != this->contents->getSourceView() && isLayerBlocked(v));
+        // Not on any page or target page active layer is locked/hidden - move back to original page and position
         double ox = this->snappedBounds.x - this->x;
         double oy = this->snappedBounds.y - this->y;
         this->x = this->contents->getOriginalX();
@@ -272,22 +284,28 @@ void EditSelection::finalizeSelection() {
         v = this->contents->getSourceView();
 
         PageRef page = v->getPage();
-        Layer* layer = page->getSelectedLayer();
+        Layer* layer = this->sourceLayer ? this->sourceLayer : page->getSelectedLayer();
         // Create an Undo action to compensate - avoids Segfault/Freeze if the user presses undo after this happened
         this->contents->updateContent(this->getRect(), this->snappedBounds, this->rotation, layer, page, this->undo,
                                       CURSOR_SELECTION_MOVE);
+        if (blockedDrop) {
+            if (auto* win = v->getXournal()->getControl()->getWindow()) {
+                win->showQuickToolToast("目标页面当前图层已锁定或隐藏，已退回原图层", Color(0xFFF59E0BU), false);
+            }
+        }
     }
-
 
     this->view = v;
 
     auto insertOrder = this->contents->makeMoveEffective(this->getRect(), this->snappedBounds);
 
-
     auto* doc = view->getXournal()->getControl()->getDocument();
     doc->lock();
 
-    Layer* destinationLayer = this->view->getPage()->getSelectedLayer();
+    Layer* destinationLayer = (this->view == this->contents->getSourceView() && this->sourceLayer &&
+                               isLayerBlocked(this->view))
+                                      ? this->sourceLayer
+                                      : this->view->getPage()->getSelectedLayer();
     for (auto&& [e, index]: insertOrder) {
         if (index == Element::InvalidIndex) {
             // if the element didn't have a source layer (e.g, clipboard)
@@ -673,12 +691,27 @@ void EditSelection::mouseMove(double mouseX, double mouseY, bool alt) {
         XojPageView* v = getPageViewUnderCursor();
 
         if (v && v != this->view) {
-            XournalView* xournal = this->view->getXournal();
-            const auto pageNr = xournal->getControl()->getDocument()->indexOf(v->getPage());
+            PageRef targetPage = v->getPage();
+            const Layer* targetLayer = targetPage ? targetPage->getSelectedLayer() : nullptr;
+            const bool targetBlocked =
+                    !targetPage || !targetPage->isLayerVisible(targetPage->getSelectedLayerId()) ||
+                    (targetLayer && targetLayer->isLocked());
+            if (targetBlocked) {
+                if (auto* win = this->view->getXournal()->getControl()->getWindow()) {
+                    const bool isLock = targetPage && targetLayer && targetLayer->isLocked() &&
+                                        targetPage->isLayerVisible(targetPage->getSelectedLayerId());
+                    win->showQuickToolToast(
+                            isLock ? "目标页面当前图层已锁定，无法跨页移入" : "目标页面当前图层已隐藏，无法跨页移入",
+                            Color(0xFFF59E0BU), false);
+                }
+            } else {
+                XournalView* xournal = this->view->getXournal();
+                const auto pageNr = xournal->getControl()->getDocument()->indexOf(targetPage);
 
-            xournal->pageSelected(pageNr);
+                xournal->pageSelected(pageNr);
 
-            translateToView(v);
+                translateToView(v);
+            }
         }
     }
 }
@@ -806,12 +839,27 @@ void EditSelection::moveSelection(double dx, double dy, bool addMoveUndo) {
         XojPageView* v = getPageViewUnderCursor();
 
         if (v && v != this->view) {
-            XournalView* xournal = this->view->getXournal();
-            const auto pageNr = xournal->getControl()->getDocument()->indexOf(v->getPage());
+            PageRef targetPage = v->getPage();
+            const Layer* targetLayer = targetPage ? targetPage->getSelectedLayer() : nullptr;
+            const bool targetBlocked =
+                    !targetPage || !targetPage->isLayerVisible(targetPage->getSelectedLayerId()) ||
+                    (targetLayer && targetLayer->isLocked());
+            if (targetBlocked) {
+                if (auto* win = this->view->getXournal()->getControl()->getWindow()) {
+                    const bool isLock = targetPage && targetLayer && targetLayer->isLocked() &&
+                                        targetPage->isLayerVisible(targetPage->getSelectedLayerId());
+                    win->showQuickToolToast(
+                            isLock ? "目标页面当前图层已锁定，无法跨页移入" : "目标页面当前图层已隐藏，无法跨页移入",
+                            Color(0xFFF59E0BU), false);
+                }
+            } else {
+                XournalView* xournal = this->view->getXournal();
+                const auto pageNr = xournal->getControl()->getDocument()->indexOf(targetPage);
 
-            xournal->pageSelected(pageNr);
+                xournal->pageSelected(pageNr);
 
-            translateToView(v);
+                translateToView(v);
+            }
         }
         this->contents->updateContent(this->getRect(), this->snappedBounds, this->rotation,
                                       this->view->getPage()->getSelectedLayer(), this->view->getPage(), this->undo,
@@ -1157,26 +1205,167 @@ void EditSelection::drawAnchorRect(cairo_t* cr, double x, double y, double zoom)
     cairo_stroke(cr);
 }
 
+namespace {
+void applyAtomicFlipToElement(Element* e, double cx, double cy, bool horizontal) {
+    if (!e) {
+        return;
+    }
+    const ElementType t = e->getType();
+    if (t == ELEMENT_TEXT || t == ELEMENT_TEXIMAGE) {
+        // Mirror only anchor center for Text/TexImage so glyphs and formulas never become mirrored backwards.
+        const auto bb = e->getBoundingBox();
+        const double ecx = bb.x + bb.width * 0.5;
+        const double ecy = bb.y + bb.height * 0.5;
+        const double ncx = horizontal ? (2.0 * cx - ecx) : ecx;
+        const double ncy = horizontal ? ecy : (2.0 * cy - ecy);
+        e->move(ncx - ecx, ncy - ecy);
+    } else {
+        const double fx = horizontal ? -1.0 : 1.0;
+        const double fy = horizontal ? 1.0 : -1.0;
+        e->scale(cx, cy, fx, fy, 0.0, false);
+    }
+}
+
+class AtomicFlipUndoAction: public UndoAction {
+public:
+    AtomicFlipUndoAction(const PageRef& page, std::vector<Element*> elements, double origCx, double origCy,
+                         double finalCx, double finalCy, bool horizontal, double oldRotation):
+            UndoAction("AtomicFlipUndoAction"),
+            elements(std::move(elements)),
+            origCx(origCx),
+            origCy(origCy),
+            finalCx(finalCx),
+            finalCy(finalCy),
+            horizontal(horizontal),
+            oldRotation(oldRotation) {
+        this->page = page;
+    }
+
+    ~AtomicFlipUndoAction() override { this->page = nullptr; }
+
+    bool undo(Control* control) override {
+        this->undone = true;
+        return apply(control, true);
+    }
+
+    bool redo(Control* control) override {
+        this->undone = false;
+        return apply(control, false);
+    }
+
+    std::string getText() override { return this->horizontal ? _("Flip horizontally") : _("Flip vertically"); }
+
+private:
+    bool apply(Control* control, bool isUndo) {
+        if (!control || !this->page || this->elements.empty()) {
+            return false;
+        }
+        EditSelection* activeSel = nullptr;
+        if (MainWindow* win = control->getWindow()) {
+            if (XournalView* xv = win->getXournal()) {
+                if (EditSelection* sel = xv->getSelection()) {
+                    for (const Element* se: sel->getElementsView()) {
+                        if (se == this->elements.front()) {
+                            activeSel = sel;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // While selection is still active, elements still live in originalBounds space; once finalized, use final center.
+        const double useCx = activeSel ? this->origCx : this->finalCx;
+        const double useCy = activeSel ? this->origCy : this->finalCy;
+
+        Range r;
+        if (Document* doc = control->getDocument()) {
+            doc->lock();
+            for (Element* e: this->elements) {
+                if (!e) {
+                    continue;
+                }
+                r = r.unite(Range(e->getBoundingBox()));
+                applyAtomicFlipToElement(e, useCx, useCy, this->horizontal);
+                // If selection was already finalized and rotated, keep text/formula orientation matching its prior angle.
+                if (!activeSel && std::abs(this->oldRotation) > 1e-12 &&
+                    (e->getType() == ELEMENT_TEXT || e->getType() == ELEMENT_TEXIMAGE)) {
+                    const auto bb = e->getBoundingBox();
+                    e->rotate(bb.x + bb.width * 0.5, bb.y + bb.height * 0.5,
+                              isUndo ? 2.0 * this->oldRotation : -2.0 * this->oldRotation);
+                }
+                r = r.unite(Range(e->getBoundingBox()));
+            }
+            doc->unlock();
+        }
+
+        if (activeSel) {
+            activeSel->onExternalFlipUndo(isUndo ? this->oldRotation : -this->oldRotation);
+        }
+        if (!r.empty()) {
+            this->page->fireRangeChanged(r);
+        }
+        return true;
+    }
+
+    std::vector<Element*> elements;
+    double origCx = 0.0;
+    double origCy = 0.0;
+    double finalCx = 0.0;
+    double finalCy = 0.0;
+    bool horizontal = true;
+    double oldRotation = 0.0;
+};
+}  // namespace
+
 void EditSelection::flip(bool horizontal) {
-    updateMatrix();
-    const double oldCx = this->snappedBounds.x + this->snappedBounds.width * 0.5;
-    const double oldCy = this->snappedBounds.y + this->snappedBounds.height * 0.5;
+    // Elements inside EditSelectionContents stay in originalBounds space until finalizeSelection->makeMoveEffective().
+    const auto origSb = this->contents->getOriginalSnappedBounds();
+    const auto origB = this->contents->getOriginalBounds();
+    const auto& refOrig = (origSb.width > 1e-6 || origSb.height > 1e-6) ? origSb : origB;
+    const double origCx = refOrig.x + refOrig.width * 0.5;
+    const double origCy = refOrig.y + refOrig.height * 0.5;
+    const double finalCx = this->snappedBounds.x + this->snappedBounds.width * 0.5;
+    const double finalCy = this->snappedBounds.y + this->snappedBounds.height * 0.5;
+    const double oldRot = this->rotation;
     PageRef page = this->view->getPage();
-    Layer* layer = page->getSelectedLayer();
 
-    scaleShift(horizontal ? -1.0 : 1.0, horizontal ? 1.0 : -1.0, false, false);
-    this->contents->updateContent(this->getRect(), this->snappedBounds, this->rotation, layer, page, this->undo,
-                                  horizontal ? CURSOR_SELECTION_RIGHT : CURSOR_SELECTION_BOTTOM);
+    std::vector<Element*> elems;
+    for (Element* e: this->contents->getMutableElements()) {
+        if (e) {
+            elems.push_back(e);
+            applyAtomicFlipToElement(e, origCx, origCy, horizontal);
+        }
+    }
+    if (elems.empty()) {
+        return;
+    }
 
-    const double newCx = this->snappedBounds.x + this->snappedBounds.width * 0.5;
-    const double newCy = this->snappedBounds.y + this->snappedBounds.height * 0.5;
-    moveSelection(oldCx - newCx, oldCy - newCy);
-    this->contents->updateContent(this->getRect(), this->snappedBounds, this->rotation, layer, page, this->undo,
-                                  CURSOR_SELECTION_MOVE);
+    // Reflection does not commute with rotation: negate both rotation and contents->lastRotation.
+    this->rotation = -oldRot;
+    this->contents->negateLastRotation();
+    if (this->undo) {
+        this->undo->addUndoAction(std::make_unique<AtomicFlipUndoAction>(page, std::move(elems), origCx, origCy,
+                                                                         finalCx, finalCy, horizontal, oldRot));
+    }
 
     updateMatrix();
     this->contents->deleteViewBuffer();
     this->view->getXournal()->repaintSelection();
+}
+
+void EditSelection::onExternalFlipUndo(double targetRotation) {
+    if ((targetRotation >= 0.0) != (this->rotation >= 0.0)) {
+        this->contents->negateLastRotation();
+    }
+    this->rotation = targetRotation;
+    updateMatrix();
+    this->contents->deleteViewBuffer();
+    this->view->getXournal()->repaintSelection();
+}
+
+UndoActionPtr EditSelection::scaleStrokeWidthsRelative(double factor) {
+    return this->contents->scaleStrokeWidthsRelative(factor);
 }
 
 bool EditSelection::hasImage() const {
@@ -1200,8 +1389,39 @@ double EditSelection::getImageOpacity() const {
     return count > 0 ? (sum / static_cast<double>(count)) : 1.0;
 }
 
+std::vector<std::pair<Image*, double>> EditSelection::getImageOpacities() const {
+    return this->contents->getImageOpacities();
+}
+
 void EditSelection::setImageOpacity(double opacity) {
     if (this->contents->setImageOpacity(opacity)) {
+        this->view->getXournal()->repaintSelection();
+    }
+}
+
+void EditSelection::commitImageOpacityUndo(const std::vector<std::pair<Image*, double>>& oldOpacities,
+                                           double newOpacity) {
+    if (oldOpacities.empty() || !this->undo || !this->view) {
+        return;
+    }
+    const double clamped = std::clamp(newOpacity, 0.05, 1.0);
+    bool changed = false;
+    for (const auto& [img, oldOp]: oldOpacities) {
+        if (img && std::abs(oldOp - clamped) >= 1e-4) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    this->undo->addUndoAction(
+            std::make_unique<ImageOpacityUndoAction>(this->view->getPage(), oldOpacities, clamped));
+}
+
+void EditSelection::repaintAfterOpacityChange() {
+    this->contents->deleteViewBuffer();
+    if (this->view && this->view->getXournal()) {
         this->view->getXournal()->repaintSelection();
     }
 }

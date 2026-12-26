@@ -29,6 +29,8 @@ public:
     explicit CompassInputHandler(XournalView* xournalView, GeometryToolController* controller);
     ~CompassInputHandler() noexcept override;
 
+    bool handleScroll(InputEvent const& event, GdkEventScroll* scrollEvent) override;
+
 private:
     /**
      * @brief handles input from mouse and stylus for the compass
@@ -36,6 +38,7 @@ private:
     bool handlePointer(InputEvent const& event) override;
 
     double lastProj = NAN;
+    bool resizingHandle = false;
 
     double getMinHeight() const override;
     double getMaxHeight() const override;

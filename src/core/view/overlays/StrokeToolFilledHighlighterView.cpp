@@ -50,8 +50,15 @@ void StrokeToolFilledHighlighterView::draw(cairo_t* cr) const {
         this->fullWipePending = false;
         cairo_set_line_width(this->mask.get(), this->strokeWidth);
         StrokeViewHelper::pathToCairo(this->mask.get(), this->filling.contour);
-        cairo_fill_preserve(this->mask.get());
-        cairo_stroke(this->mask.get());
+        if (this->isFlatNib) {
+            cairo_fill(this->mask.get());
+            cairo_set_fill_rule(this->mask.get(), CAIRO_FILL_RULE_WINDING);
+            StrokeViewHelper::addFlatNibRibbonToCairo(this->mask.get(), this->filling.contour, this->strokeWidth);
+            cairo_fill(this->mask.get());
+        } else {
+            cairo_fill_preserve(this->mask.get());
+            cairo_stroke(this->mask.get());
+        }
     } else {
         /*
          * Upon adding a segment, the filling can actually shrink.
@@ -75,8 +82,15 @@ void StrokeToolFilledHighlighterView::draw(cairo_t* cr) const {
          */
         cairo_set_line_width(this->mask.get(), this->strokeWidth);
         StrokeViewHelper::pathToCairo(this->mask.get(), this->filling.contour);
-        cairo_fill_preserve(this->mask.get());
-        cairo_stroke(this->mask.get());
+        if (this->isFlatNib) {
+            cairo_fill(this->mask.get());
+            cairo_set_fill_rule(this->mask.get(), CAIRO_FILL_RULE_WINDING);
+            StrokeViewHelper::addFlatNibRibbonToCairo(this->mask.get(), this->filling.contour, this->strokeWidth);
+            cairo_fill(this->mask.get());
+        } else {
+            cairo_fill_preserve(this->mask.get());
+            cairo_stroke(this->mask.get());
+        }
     }
 
     xoj::util::CairoSaveGuard saveGuard(cr);

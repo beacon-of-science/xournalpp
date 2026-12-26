@@ -556,27 +556,34 @@ public:
             }
         };
 
+        // Compact 2-column grid for the 7 shape rows so drafting tools at the bottom stay visible at 150% DPI.
+        GtkWidget* shapeGrid = gtk_grid_new();
+        gtk_grid_set_row_spacing(GTK_GRID(shapeGrid), 2);
+        gtk_grid_set_column_spacing(GTK_GRID(shapeGrid), 4);
+        gtk_grid_set_column_homogeneous(GTK_GRID(shapeGrid), TRUE);
+        gtk_box_pack_start(GTK_BOX(root), shapeGrid, FALSE, FALSE, 0);
+
         for (size_t i = 0; i < kShapes.size(); ++i) {
             if (i == 7) {
                 GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-                gtk_widget_set_margin_top(sep, 4);
-                gtk_widget_set_margin_bottom(sep, 4);
+                gtk_widget_set_margin_top(sep, 3);
+                gtk_widget_set_margin_bottom(sep, 3);
                 gtk_box_pack_start(GTK_BOX(root), sep, FALSE, FALSE, 0);
             }
             GtkWidget* btn = gtk_button_new();
             gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(btn, FALSE);
             gtk_style_context_add_class(gtk_widget_get_style_context(btn), "shape-picker-row");
-            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
             GtkWidget* chk = gtk_drawing_area_new();
-            gtk_widget_set_size_request(chk, 18, 18);
+            gtk_widget_set_size_request(chk, 16, 16);
             gtk_widget_set_valign(chk, GTK_ALIGN_CENTER);
             g_object_set_data(G_OBJECT(chk), "shape-check-key", GINT_TO_POINTER(static_cast<int>(kShapes[i].type)));
             g_signal_connect(chk, "draw", G_CALLBACK(drawCheckGlyph), st);
 
             GtkWidget* ico = gtk_drawing_area_new();
-            gtk_widget_set_size_request(ico, 24, 24);
+            gtk_widget_set_size_request(ico, 22, 22);
             gtk_widget_set_valign(ico, GTK_ALIGN_CENTER);
             g_object_set_data(G_OBJECT(ico), "shape-icon-dt", GINT_TO_POINTER(static_cast<int>(kShapes[i].type)));
             g_signal_connect(ico, "draw", G_CALLBACK(drawShapeIcon), st);
@@ -618,7 +625,11 @@ public:
 
             st->checkAreas[i] = chk;
             st->rowBtns[i] = btn;
-            gtk_box_pack_start(GTK_BOX(root), btn, FALSE, FALSE, 0);
+            if (i < 7) {
+                gtk_grid_attach(GTK_GRID(shapeGrid), btn, static_cast<gint>(i % 2), static_cast<gint>(i / 2), 1, 1);
+            } else {
+                gtk_box_pack_start(GTK_BOX(root), btn, FALSE, FALSE, 0);
+            }
         }
 
         // Fill toggle row (checkbox)

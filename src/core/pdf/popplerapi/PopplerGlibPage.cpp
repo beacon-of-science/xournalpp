@@ -32,14 +32,29 @@ PopplerGlibPage::PopplerGlibPage(PopplerPage* page, PopplerDocument* parentDoc,
 }
 
 PopplerGlibPage::PopplerGlibPage(const PopplerGlibPage& other):
-        page(other.page), document(other.document), mutex(other.mutex) {
-    if (page != nullptr) {
-        g_object_ref(page);
+        page(nullptr), document(other.document), mutex(other.mutex) {
+    if (mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*mutex);
+        page = other.page;
+        if (page != nullptr) {
+            g_object_ref(page);
+        }
+    } else {
+        page = other.page;
+        if (page != nullptr) {
+            g_object_ref(page);
+        }
     }
 }
 
 PopplerGlibPage::~PopplerGlibPage() {
-    if (page) {
+    if (mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*mutex);
+        if (page) {
+            g_object_unref(page);
+            page = nullptr;
+        }
+    } else if (page) {
         g_object_unref(page);
         page = nullptr;
     }
@@ -49,18 +64,40 @@ PopplerGlibPage& PopplerGlibPage::operator=(const PopplerGlibPage& other) {
     if (&other == this) {
         return *this;
     }
-    if (page) {
-        g_object_unref(page);
-        page = nullptr;
+    PopplerPage* oldPage = page;
+    std::shared_ptr<std::recursive_mutex> oldMutex = mutex;
+    page = nullptr;
+
+    if (oldPage) {
+        if (oldMutex) {
+            std::lock_guard<std::recursive_mutex> guard(*oldMutex);
+            g_object_unref(oldPage);
+        } else {
+            g_object_unref(oldPage);
+        }
     }
 
-    page = other.page;
-    if (page != nullptr) {
-        g_object_ref(page);
+    auto newMutex = other.mutex;
+    PopplerPage* newPage = nullptr;
+    PopplerDocument* newDoc = nullptr;
+    if (newMutex) {
+        std::lock_guard<std::recursive_mutex> guard(*newMutex);
+        newPage = other.page;
+        newDoc = other.document;
+        if (newPage != nullptr) {
+            g_object_ref(newPage);
+        }
+    } else {
+        newPage = other.page;
+        newDoc = other.document;
+        if (newPage != nullptr) {
+            g_object_ref(newPage);
+        }
     }
 
-    document = other.document;
-    mutex = other.mutex;
+    page = newPage;
+    document = newDoc;
+    mutex = std::move(newMutex);
 
     return *this;
 }
@@ -812,7 +849,7 @@ auto PopplerGlibPage::getLinks() -> std::vector<Link> {
 
         if (link.action) {
             XojPdfRectangle rect{link.area.x1, height - link.area.y2, link.area.x2, height - link.area.y1};
-            results.emplace_back(Link{rect, std::make_unique<PopplerGlibAction>(link.action, document)});
+            results.emplace_back(Link{rect, std::make_unique<PopplerGlibAction>(link.action, document, mutex)});
         }
     }
     poppler_page_free_link_mapping(links);

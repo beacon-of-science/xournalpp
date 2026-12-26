@@ -82,9 +82,23 @@ void SaveHandler::prepareSave(const Document* doc, const fs::path& target) {
     }
 }
 
+void SaveHandler::setAutosaveMetadata(const fs::path& sourcePath, size_t sourcePageCount, int64_t sourceMtimeSec) {
+    this->hasAutosaveMeta = true;
+    this->autosaveSourcePath = sourcePath;
+    this->autosaveSourcePages = sourcePageCount;
+    this->autosaveSourceMtime = sourceMtimeSec;
+}
+
 void SaveHandler::writeHeader() {
     this->root->setAttrib(xoj::xml_attrs::CREATOR_STR, PROJECT_STRING);
     this->root->setAttrib(xoj::xml_attrs::FILEVERSION_STR, FILE_FORMAT_VERSION);
+    if (this->hasAutosaveMeta) {
+        if (!this->autosaveSourcePath.empty()) {
+            this->root->setAttrib(xoj::xml_attrs::AUTOSAVE_SOURCE_STR, this->autosaveSourcePath.generic_u8string());
+        }
+        this->root->setAttrib(xoj::xml_attrs::AUTOSAVE_PAGES_STR, this->autosaveSourcePages);
+        this->root->setAttrib(xoj::xml_attrs::AUTOSAVE_MTIME_STR, std::to_string(this->autosaveSourceMtime));
+    }
     this->root->addChild(new XmlTextNode(TAG_NAMES[TagType::TITLE],
                                          std::string{"Xournal++ document - see "} + PROJECT_HOMEPAGE_URL));
 }
@@ -202,10 +216,18 @@ void SaveHandler::visitLayer(XmlNode* page, const Layer* l) {
         layer->setAttrib(xoj::xml_attrs::NAME_STR, l->getName().c_str());
     }
     if (l->getOpacity() < 0.999) {
-        layer->setAttrib(u8"opacity", l->getOpacity());
+        layer->setAttrib(xoj::xml_attrs::OPACITY_STR, l->getOpacity());
     }
     if (l->isLocked()) {
         layer->setAttrib(u8"locked", "true");
+    }
+    if (!l->isVisible()) {
+        layer->setAttrib(xoj::xml_attrs::VISIBLE_STR, xoj::xml_values::FALSE_STR);
+    }
+    if (l->getBlendMode() == Layer::BlendMode::Multiply) {
+        layer->setAttrib(xoj::xml_attrs::BLEND_STR, "multiply");
+    } else if (l->getBlendMode() == Layer::BlendMode::Screen) {
+        layer->setAttrib(xoj::xml_attrs::BLEND_STR, "screen");
     }
 
     for (const auto& e: l->getElementsView()) {
@@ -226,9 +248,11 @@ void SaveHandler::visitLayer(XmlNode* page, const Layer* l) {
             const XojFont& f = t->getFont();
 
             text->setAttrib(xoj::xml_attrs::FONT_STR, f.getName().c_str());
+            double wrapScale = 1.0;
             if (isMatrixHomogeneousScaling(*t)) {
                 // Save as file version 4 for backward compatibility
-                text->setAttrib(xoj::xml_attrs::SIZE_STR, t->getTransformation().xx * f.getSize());
+                wrapScale = t->getTransformation().xx;
+                text->setAttrib(xoj::xml_attrs::SIZE_STR, wrapScale * f.getSize());
                 const auto& origin = t->getTransformation().shift;
                 text->setAttrib(xoj::xml_attrs::X_COORD_STR, origin.x);
                 text->setAttrib(xoj::xml_attrs::Y_COORD_STR, origin.y);
@@ -237,8 +261,9 @@ void SaveHandler::visitLayer(XmlNode* page, const Layer* l) {
                 text->setAttrib(xoj::xml_attrs::MATRIX_STR, makeMatrixVector(*t));
             }
             text->setAttrib(xoj::xml_attrs::COLOR_STR, getColorStr(t->getColor()).c_str());
-            if (auto w = t->getWrap(); w != Text::NO_WRAP) {
-                text->setAttrib(xoj::xml_attrs::WRAP_STR, w);
+            if (auto w = t->getWrap(); w != Text::NO_WRAP && w > 0.0) {
+                // When uniform scale u is baked into font size (no matrix saved), wrap width must scale by u as well.
+                text->setAttrib(xoj::xml_attrs::WRAP_STR, w * wrapScale);
             }
             if (auto al = t->getAlign(); al != TextAlignment::LEFT) {
                 text->setAttrib(xoj::xml_attrs::ALIGN_STR, TextAlignment::NAMES[al]);
@@ -399,6 +424,100 @@ void SaveHandler::visitPage(XmlNode* root, ConstPageRef p, const Document* doc, 
 
     for (const Layer* l: p->getLayersView()) {
         visitLayer(page, l);
+    }
+
+    visitPageAnnotations(page, p);
+}
+
+void SaveHandler::visitPageAnnotations(XmlNode* page, ConstPageRef p) {
+    for (const auto& note: p->getStickyNotes()) {
+        auto* n = new XmlNode(TAG_NAMES[TagType::STICKYNOTE]);
+        page->addChild(n);
+        if (!note.id.empty()) {
+            n->setAttrib(xoj::xml_attrs::ID_STR, note.id);
+        }
+        n->setAttrib(xoj::xml_attrs::X_COORD_STR, note.x);
+        n->setAttrib(xoj::xml_attrs::Y_COORD_STR, note.y);
+        if (note.anchorX1 != 0.0 || note.anchorY1 != 0.0 || note.anchorX2 != 0.0 || note.anchorY2 != 0.0) {
+            n->setAttrib(xoj::xml_attrs::AX1_STR, note.anchorX1);
+            n->setAttrib(xoj::xml_attrs::AY1_STR, note.anchorY1);
+            n->setAttrib(xoj::xml_attrs::AX2_STR, note.anchorX2);
+            n->setAttrib(xoj::xml_attrs::AY2_STR, note.anchorY2);
+        }
+        n->setAttrib(xoj::xml_attrs::COLOR_STR, getColorStr(note.color, note.color.alpha));
+        if (!note.author.empty()) {
+            n->setAttrib(xoj::xml_attrs::AUTHOR_STR, note.author);
+        }
+        if (!note.modDate.empty()) {
+            n->setAttrib(xoj::xml_attrs::MOD_STR, note.modDate);
+        }
+        if (note.fromExternalPdf) {
+            n->setAttrib(xoj::xml_attrs::EXT_STR, xoj::xml_values::TRUE_STR);
+        }
+        if (note.isTranslationNote) {
+            n->setAttrib(xoj::xml_attrs::TR_STR, xoj::xml_values::TRUE_STR);
+        }
+        if (note.dirty) {
+            n->setAttrib(xoj::xml_attrs::DIRTY_STR, xoj::xml_values::TRUE_STR);
+        }
+        if (!note.origPdfKey.empty()) {
+            n->setAttrib(xoj::xml_attrs::KEY_STR, note.origPdfKey);
+        }
+        if (!note.quoteText.empty()) {
+            n->addChild(new XmlTextNode(TAG_NAMES[TagType::QUOTE], note.quoteText));
+        }
+        if (!note.noteText.empty()) {
+            n->addChild(new XmlTextNode(TAG_NAMES[TagType::NOTE], note.noteText));
+        }
+    }
+
+    for (const auto& mk: p->getTextMarkups()) {
+        auto* m = new XmlNode(TAG_NAMES[TagType::TEXTMARKUP]);
+        page->addChild(m);
+        if (!mk.id.empty()) {
+            m->setAttrib(xoj::xml_attrs::ID_STR, mk.id);
+        }
+        const char8_t* kindName = u8"highlight";
+        if (mk.kind == PdfMarkupKind::Underline) {
+            kindName = u8"underline";
+        } else if (mk.kind == PdfMarkupKind::StrikeOut) {
+            kindName = u8"strikeout";
+        }
+        m->setAttrib(xoj::xml_attrs::KIND_STR, kindName);
+        m->setAttrib(xoj::xml_attrs::COLOR_STR, getColorStr(mk.color, mk.color.alpha));
+        m->setAttrib(xoj::xml_attrs::OPACITY_STR, mk.opacity);
+        if (!mk.author.empty()) {
+            m->setAttrib(xoj::xml_attrs::AUTHOR_STR, mk.author);
+        }
+        if (!mk.modDate.empty()) {
+            m->setAttrib(xoj::xml_attrs::MOD_STR, mk.modDate);
+        }
+        if (mk.fromExternalPdf) {
+            m->setAttrib(xoj::xml_attrs::EXT_STR, xoj::xml_values::TRUE_STR);
+        }
+        if (mk.dirty) {
+            m->setAttrib(xoj::xml_attrs::DIRTY_STR, xoj::xml_values::TRUE_STR);
+        }
+        if (!mk.origPdfKey.empty()) {
+            m->setAttrib(xoj::xml_attrs::KEY_STR, mk.origPdfKey);
+        }
+        if (!mk.quads.empty()) {
+            std::vector<double> quadCoords;
+            quadCoords.reserve(mk.quads.size() * 4);
+            for (const auto& q: mk.quads) {
+                quadCoords.push_back(q.x1);
+                quadCoords.push_back(q.y1);
+                quadCoords.push_back(q.x2);
+                quadCoords.push_back(q.y2);
+            }
+            m->setAttrib(xoj::xml_attrs::QUADS_STR, std::move(quadCoords));
+        }
+        if (!mk.quoteText.empty()) {
+            m->addChild(new XmlTextNode(TAG_NAMES[TagType::QUOTE], mk.quoteText));
+        }
+        if (!mk.noteText.empty()) {
+            m->addChild(new XmlTextNode(TAG_NAMES[TagType::NOTE], mk.noteText));
+        }
     }
 }
 

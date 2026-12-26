@@ -117,8 +117,10 @@ auto PenInputHandler::actionStart(InputEvent const& event) -> bool {
 
     const bool aiCaptureActive = (xournal->view->getControl()->getWindow() &&
                                   xournal->view->getControl()->getWindow()->isAiRegionCaptureMode());
+    const bool spacePanActive = (xournal->view->getControl()->getWindow() &&
+                                 xournal->view->getControl()->getWindow()->isSpacePanHeld());
     // hand tool don't change the selection, so you can scroll e.g. with your touchscreen without remove the selection
-    bool changeSelection = xournal->selection && toolType != TOOL_HAND;
+    bool changeSelection = xournal->selection && toolType != TOOL_HAND && !spacePanActive;
     if (aiCaptureActive) {
         if (xournal->selection) {
             xournal->view->clearSelection();
@@ -163,8 +165,8 @@ auto PenInputHandler::actionStart(InputEvent const& event) -> bool {
         }
     }
 
-    if (!aiCaptureActive && !currentPage && toolHandler->pointActiveToolToToolType(TOOL_HAND)) {
-        // If the input starts outside a page, we make it act as hand tool instead.
+    if (!aiCaptureActive && (!currentPage || spacePanActive) && toolHandler->pointActiveToolToToolType(TOOL_HAND)) {
+        // If the input starts outside a page or while Space pan is held, make it act as hand tool instead.
         this->inputStartedOutsidePageArea = true;
         toolHandler->fireToolChanged();
     }
@@ -256,10 +258,20 @@ double PenInputHandler::filterPressure(PositionInputData const& pos, XojPageView
     xoj_assert(settings->getMinimumPressure() >= 0.01);
     if (pressureMode == PressureMode::DEVICE_PRESSURE &&
         this->inputContext->getToolHandler()->getToolType() == TOOL_PEN) {
-        // Responsive calligraphy S-curve: sharp entry/exit on light touch, expressive swell on firm downstrokes.
         const double p = std::clamp(filteredPressure * settings->getPressureMultiplier(), 0.0, 1.0);
-        const double curved = 0.14 + 1.14 * std::pow(p, 0.82);
-        return std::max(std::min(settings->getMinimumPressure(), 0.12), curved);
+        const auto curve = settings->getPenPressureCurve();
+        if (curve == Settings::PenPressureCurve::Fineliner) {
+            return 1.0;
+        }
+        double mapped = p;
+        if (curve == Settings::PenPressureCurve::Soft) {
+            mapped = std::pow(p, 0.72);
+        } else if (curve == Settings::PenPressureCurve::Firm) {
+            mapped = std::pow(p, 1.38);
+        }
+        // Strictly boundary-preserving smooth S-curve: s(0)=0, s(1)=1, respects user MinimumPressure floor.
+        const double curved = 0.30 * mapped + 0.70 * (mapped * mapped * (3.0 - 2.0 * mapped));
+        return std::clamp(curved, settings->getMinimumPressure(), 1.0);
     }
     return std::max(settings->getMinimumPressure(), filteredPressure * settings->getPressureMultiplier());
 }

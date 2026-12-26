@@ -638,7 +638,21 @@ void PdfFloatingToolbox::translateCb(GtkButton*, PdfFloatingToolbox* pft) {
     }
 }
 
-void PdfFloatingToolbox::setColor(Color color) { this->color = color; }
+void PdfFloatingToolbox::setColor(Color color) {
+    this->color = color;
+    if (!this->theMainWindow || !this->theMainWindow->getControl()) {
+        return;
+    }
+    Control* ctrl = this->theMainWindow->getControl();
+    Settings* s = ctrl->getSettings();
+    ToolHandler* th = ctrl->getToolHandler();
+    const bool updateMarkupColor =
+            !this->isHidden() || this->hasSelection() || (th && th->getToolType() == TOOL_HIGHLIGHTER);
+    if (s && updateMarkupColor) {
+        s->setPdfTextMarkupColor(static_cast<uint32_t>(color) | 0xFF000000U);
+        refreshHighlightColorDot();
+    }
+}
 
 void PdfFloatingToolbox::hide() {
     if (isHidden() && !this->animShowing) {
@@ -1071,6 +1085,16 @@ void PdfFloatingToolbox::createStrokes(PdfMarkerStyle position, PdfMarkerStyle w
     auto* control = this->theMainWindow->getControl();
     PageRef page = control->getCurrentPage();
     Layer* layer = page->getSelectedLayer();
+    const auto layerId = page->getSelectedLayerId();
+    if (!page->isLayerVisible(layerId) || (layer && layer->isLocked())) {
+        if (this->theMainWindow) {
+            const bool isLock = layer && layer->isLocked() && page->isLayerVisible(layerId);
+            this->theMainWindow->showQuickToolToast(
+                    isLock ? "当前图层已锁定，请先解锁或切换图层" : "当前图层已隐藏，请先显示或切换图层",
+                    Color(0xFFF59E0BU), false);
+        }
+        return;
+    }
 
     Range dirtyRange;
     std::vector<ElementPtr> strokes;

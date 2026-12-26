@@ -221,6 +221,15 @@ void XmlParser::parseXournalTag(const XmlParserHelper::AttributeMap& attributeMa
                                                      /*do not warn: attribute does not exist in zip files*/ false);
 
     this->builder.addDocument(std::move(creator), fileVersion);
+
+    const auto autosaveSource = XmlParserHelper::getAttrib<fs::path>(xoj::xml_attrs::AUTOSAVE_SOURCE_STR, attributeMap);
+    const auto autosavePages = XmlParserHelper::getAttrib<size_t>(xoj::xml_attrs::AUTOSAVE_PAGES_STR, attributeMap);
+    const auto autosaveMtime =
+            XmlParserHelper::getAttrib<long long>(xoj::xml_attrs::AUTOSAVE_MTIME_STR, attributeMap);
+    if (autosaveSource || autosavePages || autosaveMtime) {
+        this->builder.setAutosaveMetadata(autosaveSource.value_or(fs::path{}), autosavePages.value_or(0),
+                                          autosaveMtime.value_or(0));
+    }
 }
 
 void XmlParser::parseMrWriterTag(const XmlParserHelper::AttributeMap& attributeMap) {
@@ -337,12 +346,25 @@ void XmlParser::parseBgPdf(const XmlParserHelper::AttributeMap& attributeMap) {
 void XmlParser::parseLayerTag(const XmlParserHelper::AttributeMap& attributeMap) {
     const auto name = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::NAME_STR, attributeMap);
     this->builder.addLayer(name);
-    if (const auto op = XmlParserHelper::getAttrib<double>(u8"opacity", attributeMap); op) {
+    if (const auto op = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::OPACITY_STR, attributeMap); op) {
         this->builder.setLayerOpacity(*op);
     }
     if (const auto lk = XmlParserHelper::getAttrib<std::string_view>(u8"locked", attributeMap);
         lk && (*lk == "true" || *lk == "1")) {
         this->builder.setLayerLocked(true);
+    }
+    if (const auto vis = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::VISIBLE_STR, attributeMap); vis) {
+        this->builder.setLayerVisible(*vis != "false" && *vis != "0");
+    }
+    if (const auto blend = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::BLEND_STR, attributeMap);
+        blend) {
+        int mode = 0;  // Normal
+        if (*blend == "multiply") {
+            mode = 1;
+        } else if (*blend == "screen") {
+            mode = 2;
+        }
+        this->builder.setLayerBlendMode(mode);
     }
 }
 
@@ -591,6 +613,86 @@ void XmlParser::parseAttachmentTag(const XmlParserHelper::AttributeMap& attribut
     }
 }
 
+void XmlParser::parseStickyNoteTag(const XmlParserHelper::AttributeMap& attributeMap) {
+    const auto id = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::ID_STR, attributeMap).value_or("");
+    const double x = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::X_COORD_STR, attributeMap).value_or(0.0);
+    const double y = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::Y_COORD_STR, attributeMap).value_or(0.0);
+    const double ax1 = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::AX1_STR, attributeMap).value_or(0.0);
+    const double ay1 = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::AY1_STR, attributeMap).value_or(0.0);
+    const double ax2 = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::AX2_STR, attributeMap).value_or(0.0);
+    const double ay2 = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::AY2_STR, attributeMap).value_or(0.0);
+    const Color color = XmlParserHelper::getAttribColorMandatory(attributeMap, Color{0xFFFFDC33U});
+    const auto author =
+            XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::AUTHOR_STR, attributeMap).value_or("");
+    const auto mod = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::MOD_STR, attributeMap).value_or("");
+    const bool ext = XmlParserHelper::getAttrib<bool>(xoj::xml_attrs::EXT_STR, attributeMap).value_or(false);
+    const bool tr = XmlParserHelper::getAttrib<bool>(xoj::xml_attrs::TR_STR, attributeMap).value_or(false);
+    const bool dirty = XmlParserHelper::getAttrib<bool>(xoj::xml_attrs::DIRTY_STR, attributeMap).value_or(false);
+    const auto key = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::KEY_STR, attributeMap).value_or("");
+
+    this->builder.addStickyNote(std::string{id}, x, y, ax1, ay1, ax2, ay2, color, std::string{author},
+                                std::string{mod}, ext, tr, dirty, std::string{key});
+}
+
+void XmlParser::parseTextMarkupTag(const XmlParserHelper::AttributeMap& attributeMap) {
+    const auto id = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::ID_STR, attributeMap).value_or("");
+    const auto kindStr =
+            XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::KIND_STR, attributeMap).value_or("highlight");
+    int kind = 0;  // Highlight
+    if (kindStr == "underline") {
+        kind = 1;
+    } else if (kindStr == "strikeout") {
+        kind = 2;
+    }
+    const Color color = XmlParserHelper::getAttribColorMandatory(attributeMap, Color{0xFFFFDC33U});
+    const double opacity = XmlParserHelper::getAttrib<double>(xoj::xml_attrs::OPACITY_STR, attributeMap).value_or(0.40);
+    const auto author =
+            XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::AUTHOR_STR, attributeMap).value_or("");
+    const auto mod = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::MOD_STR, attributeMap).value_or("");
+    const bool ext = XmlParserHelper::getAttrib<bool>(xoj::xml_attrs::EXT_STR, attributeMap).value_or(false);
+    const bool dirty = XmlParserHelper::getAttrib<bool>(xoj::xml_attrs::DIRTY_STR, attributeMap).value_or(false);
+    const auto key = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::KEY_STR, attributeMap).value_or("");
+
+    std::vector<double> quadCoords;
+    if (const auto quadsSV = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::QUADS_STR, attributeMap);
+        quadsSV) {
+        auto it = quadsSV->data();
+        const auto end = quadsSV->data() + quadsSV->size();
+        double val{};
+        while (parseDouble(it, end, val)) {
+            quadCoords.push_back(val);
+        }
+        quadCoords.resize(quadCoords.size() - (quadCoords.size() % 4));
+    }
+
+    this->builder.addTextMarkup(std::string{id}, kind, color, opacity, std::move(quadCoords), std::string{author},
+                                std::string{mod}, ext, dirty, std::string{key});
+}
+
+void XmlParser::parseQuoteText(std::string_view text) {
+    if (this->hierarchy.size() < 2) {
+        return;
+    }
+    const TagType parent = this->hierarchy[this->hierarchy.size() - 2];
+    if (parent == TagType::STICKYNOTE) {
+        this->builder.appendStickyNoteQuote(text);
+    } else if (parent == TagType::TEXTMARKUP) {
+        this->builder.appendTextMarkupQuote(text);
+    }
+}
+
+void XmlParser::parseNoteText(std::string_view text) {
+    if (this->hierarchy.size() < 2) {
+        return;
+    }
+    const TagType parent = this->hierarchy[this->hierarchy.size() - 2];
+    if (parent == TagType::STICKYNOTE) {
+        this->builder.appendStickyNoteText(text);
+    } else if (parent == TagType::TEXTMARKUP) {
+        this->builder.appendTextMarkupText(text);
+    }
+}
+
 auto XmlParser::getTagType(c_string_utf8_view name) const -> TagType {
     if (this->hierarchy.empty()) {
         // Parser is at top level
@@ -626,6 +728,17 @@ auto XmlParser::getTagType(c_string_utf8_view name) const -> TagType {
                     return TagType::BACKGROUND;
                 if (TAG_NAMES[TagType::LAYER] == name)
                     return TagType::LAYER;
+                if (TAG_NAMES[TagType::STICKYNOTE] == name)
+                    return TagType::STICKYNOTE;
+                if (TAG_NAMES[TagType::TEXTMARKUP] == name)
+                    return TagType::TEXTMARKUP;
+                break;
+            case TagType::STICKYNOTE:
+            case TagType::TEXTMARKUP:
+                if (TAG_NAMES[TagType::QUOTE] == name)
+                    return TagType::QUOTE;
+                if (TAG_NAMES[TagType::NOTE] == name)
+                    return TagType::NOTE;
                 break;
             case TagType::LAYER:
                 if (TAG_NAMES[TagType::TIMESTAMP] == name)

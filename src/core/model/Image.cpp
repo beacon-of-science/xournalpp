@@ -17,8 +17,9 @@
 #include "util/matrix/RectangleMultiply.h"
 #include "util/raii/GObjectSPtr.h"  // for GObjectSPtr
 #include "util/safe_casts.h"
-#include "util/serializing/ObjectInputStream.h"   // for ObjectInputStream
-#include "util/serializing/ObjectOutputStream.h"  // for ObjectOutputStream
+#include "util/serializing/InputStreamException.h"  // for InputStreamException
+#include "util/serializing/ObjectInputStream.h"     // for ObjectInputStream
+#include "util/serializing/ObjectOutputStream.h"    // for ObjectOutputStream
 
 using xoj::util::Rectangle;
 
@@ -182,6 +183,7 @@ void Image::serialize(ObjectOutputStream& out) const {
     this->RectangularElement::serialize(out);
 
     out.writeImage(this->data);
+    out.writeDouble(this->opacity);
 
     out.endObject();
 }
@@ -194,7 +196,24 @@ void Image::readSerialized(ObjectInputStream& in) {
     this->image.reset();
     this->data = in.readImage();
 
-    in.endObject();
+    // Backward-compatible read: legacy clipboard payloads end right after image data with "_}"
+    // (which checkType('d') consumes before throwing "Expected Floating point but read Object end").
+    bool alreadyConsumedEndObject = false;
+    try {
+        this->setOpacity(in.readDouble());
+    } catch (const InputStreamException& e) {
+        const std::string msg = e.what();
+        if (msg.find("Object end") != std::string::npos) {
+            this->opacity = 1.0;
+            alreadyConsumedEndObject = true;
+        } else {
+            throw;
+        }
+    }
+
+    if (!alreadyConsumedEndObject) {
+        in.endObject();
+    }
     this->calcSize();
 }
 

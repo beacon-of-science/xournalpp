@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include <memory>  // for unique_ptr
+#include <cstdint>  // for int64_t
+#include <memory>   // for unique_ptr
 #include <optional>
 #include <string>  // for string
 #include <vector>  // for vector
@@ -39,6 +40,7 @@ public:
     virtual ~SaveHandler() = default;
 
 public:
+    void setAutosaveMetadata(const fs::path& sourcePath, size_t sourcePageCount, int64_t sourceMtimeSec);
     /// Prepare an XML tree corresponding to the document - Needs read-only access to the Document
     void prepareSave(const Document* doc, const fs::path& target);
     /// Writes the XML to the given path. Does not access the Document instance
@@ -58,6 +60,7 @@ protected:
     static std::string getColorStr(Color c, unsigned char alpha = 0xff);
 
     virtual void visitPage(XmlNode* root, ConstPageRef p, const Document* doc, int id, const fs::path& target);
+    virtual void visitPageAnnotations(XmlNode* page, ConstPageRef p);
     virtual void visitLayer(XmlNode* page, const Layer* l);
     virtual void visitImage(XmlImageNode* image, const Image* i);
     virtual void visitStroke(XmlPointNode* stroke, const Stroke* s);
@@ -78,6 +81,11 @@ protected:
     int attachBgId;
 
     std::string errorMessage;
+
+    bool hasAutosaveMeta = false;
+    fs::path autosaveSourcePath;
+    size_t autosaveSourcePages = 0;
+    int64_t autosaveSourceMtime = 0;
 
     struct ImageInfo {
         BackgroundImage image;  ///< This is a wrapped shared pointer

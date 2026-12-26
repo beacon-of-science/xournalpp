@@ -159,6 +159,10 @@ void XojCairoPdfExport::exportPage(size_t page, bool exportPdfBackground) {
                                                                    xoj::view::SHOW_IMAGE_BACKGROUND;
     flags.showRuling = exportBackground <= EXPORT_BACKGROUND_UNRULED ? xoj::view::HIDE_RULING_BACKGROUND :
                                                                        xoj::view::SHOW_RULING_BACKGROUND;
+    // Preserve custom solid paper colors (including Plain / unruled exports) without covering rendered PDF/image backgrounds.
+    flags.forceBackgroundColor = (exportBackground != EXPORT_BACKGROUND_NONE && !p->getBackgroundType().isSpecial()) ?
+                                         xoj::view::FORCE_AT_LEAST_BACKGROUND_COLOR :
+                                         xoj::view::DONT_FORCE_BACKGROUND_COLOR;
 
     if (layerRange) {
         view.drawLayersOfPage(*layerRange, p, this->cr, true /* dont render eraseable */, flags);

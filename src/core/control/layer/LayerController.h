@@ -82,6 +82,7 @@ public:
     void mergeCurrentLayerDown();
     void switchToLay(Layer::Index layerId, bool hideShow = false, bool clearSelection = true);
     void setLayerVisible(Layer::Index layerId, bool visible);
+    Control* getControl() const { return control; }
 
     PageRef getCurrentPage() const;
     size_t getCurrentPageId() const;

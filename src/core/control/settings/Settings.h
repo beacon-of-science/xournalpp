@@ -465,6 +465,8 @@ public:
         int opacity = 100;  // 100 for pen, 20..70 for highlighter
         std::string lineStyle = "plain";
         int drawingType = 0;
+        int pressureCurve = 1;    // 0=Soft, 1=Standard, 2=Firm, 3=Fineliner
+        int stabilizerPreset = 1; // 0=Off, 1=Light, 2=Standard, 3=Strong
     };
 
     static constexpr size_t FAVORITE_PEN_COUNT = 4;
@@ -489,6 +491,23 @@ public:
 
     bool isHighlighterFlatCap() const;
     void setHighlighterFlatCap(bool flatCap);
+
+    enum class PenPressureCurve : int { Soft = 0, Standard = 1, Firm = 2, Fineliner = 3 };
+
+    PenPressureCurve getPenPressureCurve() const;
+    void setPenPressureCurve(PenPressureCurve curve);
+
+    bool isDarkAutoPaperThemeEnabled() const;
+    void setDarkAutoPaperThemeEnabled(bool enabled);
+
+    bool isDarkAutoAppliedPaper() const;
+    void setDarkAutoAppliedPaper(bool applied);
+
+    int getPreDarkPaperTheme() const;
+    void setPreDarkPaperTheme(int theme);
+
+    const std::vector<uint32_t>& getRecentCustomColors() const;
+    void pushRecentCustomColor(uint32_t argb);
 
     int getReadingPaperTheme() const;
     void setReadingPaperTheme(int theme);
@@ -1312,6 +1331,11 @@ private:
     bool hasReaderPenBehaviorAttr = false;
     bool highlighterFlatCap = true;
     int readingPaperTheme = 0;  ///< Display-only paper theme: 0=original white, 1=ivory, 2=warm cream, 3=mist grey
+    PenPressureCurve penPressureCurve = PenPressureCurve::Standard;
+    bool darkAutoPaperTheme = true;
+    bool darkAutoAppliedPaper = false;
+    int preDarkPaperTheme = 0;
+    std::vector<uint32_t> recentCustomColors;
     uint32_t pdfTextMarkupColor = 0xFFFFDC33U;
     bool pdfToolboxHighlightFirst = true;
 };

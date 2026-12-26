@@ -11,10 +11,13 @@
 
 #pragma once
 
+#include <optional>
+
 #include <cairo.h>  // for cairo_t
 
 #include "model/PageRef.h"  // for ConstPageRef
 #include "util/ElementRange.h"
+#include "util/Recolor.h"
 #include "view/background/BackgroundFlags.h"
 
 class PdfCache;
@@ -56,6 +59,12 @@ public:
      */
     void setMarkAudioStroke(bool markAudioStroke);
 
+    /**
+     * Configure screen-only recoloring (e.g. dark mode) applied to non-Image paper backgrounds
+     * and non-image vector elements (strokes, text, LaTeX), keeping inserted images original.
+     */
+    void setScreenRecolor(std::optional<Recolor> recolor);
+
     // API for special drawing, usually you won't call this methods
 public:
     void setPdfCache(PdfCache* cache);
@@ -89,5 +98,6 @@ private:
     PdfCache* pdfCache = nullptr;
     bool dontRenderEditingStroke = false;
     bool markAudioStroke = false;
+    std::optional<Recolor> screenRecolor = std::nullopt;
 
 };

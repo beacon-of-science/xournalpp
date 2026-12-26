@@ -9,6 +9,7 @@
 #include <glib.h>  // for g_message
 
 #include "model/Layer.h"                     // for Layer
+#include "model/PageType.h"                  // for PageTypeFormat
 #include "model/XojPage.h"                   // for XojPage
 #include "view/DebugShowRepaintBounds.h"     // for IF_DEBUG_REPAINT
 #include "view/View.h"                       // for EditionTreatment, NORMAL...
@@ -30,19 +31,24 @@ void drawRoundedMarkupRect(cairo_t* cr, double x, double y, double w, double h, 
     cairo_close_path(cr);
 }
 
-void drawTextMarkups(ConstPageRef page, cairo_t* cr) {
+void drawTextMarkups(ConstPageRef page, cairo_t* cr, const std::optional<Recolor>& screenRecolor) {
     const auto& markups = page->getTextMarkups();
     if (markups.empty()) {
         return;
     }
     for (const auto& m: markups) {
-        const double r = m.color.red / 255.0;
-        const double g = m.color.green / 255.0;
-        const double b = m.color.blue / 255.0;
+        Color col = m.color;
+        if (screenRecolor.has_value()) {
+            col = screenRecolor->convertColor(col);
+        }
+        const double r = col.red / 255.0;
+        const double g = col.green / 255.0;
+        const double b = col.blue / 255.0;
         cairo_save(cr);
         if (m.kind == PdfMarkupKind::Highlight) {
             const bool isSvgTarget = cairo_surface_get_type(cairo_get_target(cr)) == CAIRO_SURFACE_TYPE_SVG;
-            cairo_set_operator(cr, isSvgTarget ? CAIRO_OPERATOR_OVER : page->getHighlighterOperator());
+            cairo_set_operator(cr, (isSvgTarget || screenRecolor.has_value()) ? CAIRO_OPERATOR_OVER :
+                                                                                page->getHighlighterOperator());
             cairo_set_source_rgba(cr, r, g, b, std::clamp(m.opacity, 0.15, 0.85));
             for (const auto& q: m.quads) {
                 const double x = std::min(q.x1, q.x2);
@@ -77,6 +83,8 @@ void drawTextMarkups(ConstPageRef page, cairo_t* cr) {
  * Mark stroke with Audio
  */
 void DocumentView::setMarkAudioStroke(bool markAudioStroke) { this->markAudioStroke = markAudioStroke; }
+
+void DocumentView::setScreenRecolor(std::optional<Recolor> recolor) { this->screenRecolor = std::move(recolor); }
 
 void DocumentView::setPdfCache(PdfCache* cache) { pdfCache = cache; }
 
@@ -123,6 +131,13 @@ void DocumentView::finializeDrawing() {
 void DocumentView::drawBackground(xoj::view::BackgroundFlags bgFlags) const {
     auto bgView = xoj::view::BackgroundView::createForPage(page, bgFlags, pdfCache);
     bgView->draw(cr);
+    // Recolor non-Image paper backgrounds in place before painting layer elements so
+    // inserted images (including transparent PNGs and rotated photos) stay 100% original.
+    if (this->screenRecolor.has_value() && page->getBackgroundType().format != PageTypeFormat::Image) {
+        cairo_save(cr);
+        this->screenRecolor->recolorCurrentCairoRegion(cr);
+        cairo_restore(cr);
+    }
 }
 
 void DocumentView::drawPage(ConstPageRef page, cairo_t* cr, bool dontRenderEditingStroke,
@@ -130,11 +145,11 @@ void DocumentView::drawPage(ConstPageRef page, cairo_t* cr, bool dontRenderEditi
     initDrawing(page, cr, dontRenderEditingStroke);
 
     drawBackground(flags);
-    drawTextMarkups(page, cr);
+    drawTextMarkups(page, cr, this->screenRecolor);
 
     xoj::view::Context context{cr, (xoj::view::NonAudioTreatment)this->markAudioStroke,
                                (xoj::view::EditionTreatment) !this->dontRenderEditingStroke, xoj::view::NORMAL_COLOR,
-                               page->getHighlighterOperator()};
+                               page->getHighlighterOperator(), this->screenRecolor};
     for (const Layer* layer: page->getLayersView()) {
         if (layer->isVisible()) {
             xoj::view::LayerView layerView(layer);
@@ -151,7 +166,7 @@ void DocumentView::drawLayersOfPage(const LayerRangeVector& layerRange, ConstPag
     initDrawing(page, cr, dontRenderEditingStroke);
 
     drawBackground(flags);
-    drawTextMarkups(page, cr);
+    drawTextMarkups(page, cr, this->screenRecolor);
 
     size_t layerCount = page->getLayerCount();
     std::map<size_t, const Layer*> visibleLayers;
@@ -168,7 +183,7 @@ void DocumentView::drawLayersOfPage(const LayerRangeVector& layerRange, ConstPag
 
     xoj::view::Context context{cr, (xoj::view::NonAudioTreatment)this->markAudioStroke,
                                (xoj::view::EditionTreatment) !this->dontRenderEditingStroke, xoj::view::NORMAL_COLOR,
-                               page->getHighlighterOperator()};
+                               page->getHighlighterOperator(), this->screenRecolor};
     for (auto&& [_, l]: visibleLayers) {
         xoj::view::LayerView layerView(l);
         layerView.draw(context);

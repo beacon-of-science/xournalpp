@@ -67,3 +67,9 @@ void XojExportHandler::writeAudio(XmlNode* node, const AudioContent& audio) {
 void XojExportHandler::writeBackgroundName(XmlNode* background, ConstPageRef p) {
     // Do nothing since background name is not supported by Xournal
 }
+
+void XojExportHandler::visitPageAnnotations(XmlNode* page, ConstPageRef p) {
+    // Do nothing since sticky notes and text markups are not supported by legacy .xoj
+    (void)page;
+    (void)p;
+}

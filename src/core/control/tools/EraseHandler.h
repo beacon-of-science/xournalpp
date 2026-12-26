@@ -37,8 +37,8 @@ public:
     void finalize();
 
 private:
-    void eraseStroke(Layer* l, Stroke* s, double x, double y, Range& range);
-    void eraseSinglePoint(double x, double y, Range& rerenderRange);
+    bool eraseStroke(Layer* l, Stroke* s, double x, double y, Range& range,
+                     const std::optional<Point>& segmentStart);
 
 private:
     PageRef page;

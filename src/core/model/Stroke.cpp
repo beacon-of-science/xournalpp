@@ -51,19 +51,105 @@ using xoj::util::Rectangle;
 #endif
 
 template <typename Float>
-constexpr void updateBoundingBox(Rectangle<Float>& box, Point const& p, double half_width) {
+constexpr void updateBoundingBox(Rectangle<Float>& box, Point const& p, double halfWidthX, double halfWidthY) {
     {
         Float x2 = box.x + box.width;
         Float y2 = box.y + box.height;
 
-        box.x = std::min(box.x, p.x - half_width);
-        box.y = std::min(box.y, p.y - half_width);
-        x2 = std::max(x2, p.x + half_width);
-        y2 = std::max(y2, p.y + half_width);
+        box.x = std::min(box.x, p.x - halfWidthX);
+        box.y = std::min(box.y, p.y - halfWidthY);
+        x2 = std::max(x2, p.x + halfWidthX);
+        y2 = std::max(y2, p.y + halfWidthY);
         box.width = x2 - box.x;
         box.height = y2 - box.y;
     }
 }
+
+template <typename Float>
+constexpr void updateBoundingBox(Rectangle<Float>& box, Point const& p, double half_width) {
+    updateBoundingBox(box, p, half_width, half_width);
+}
+
+namespace {
+// Exact Euclidean distance from point (px, py) to the Minkowski sum of segment [A, B]
+// and upright chisel-nib rectangle [-w, w] x [-h, h].
+double pointToFlatNibSegmentDist(double px, double py, const Point& a, const Point& b, double w, double h) {
+    auto evalAtT = [&](double t) -> double {
+        const double qx = px - (a.x + t * (b.x - a.x));
+        const double qy = py - (a.y + t * (b.y - a.y));
+        const double dx = std::max(0.0, std::abs(qx) - w);
+        const double dy = std::max(0.0, std::abs(qy) - h);
+        return std::hypot(dx, dy);
+    };
+
+    const double vx = b.x - a.x;
+    const double vy = b.y - a.y;
+    const double lenSq = vx * vx + vy * vy;
+    if (lenSq < 1e-18) {
+        return evalAtT(0.0);
+    }
+
+    // Check if (px, py) lies inside the swept Minkowski region (exists t in [0, 1] with |qx|<=w && |qy|<=h)
+    double tMin = 0.0;
+    double tMax = 1.0;
+    const double d0x = px - a.x;
+    const double d0y = py - a.y;
+    if (std::abs(vx) < 1e-18) {
+        if (std::abs(d0x) > w) {
+            tMin = 1.0;
+            tMax = 0.0;
+        }
+    } else {
+        double x1 = (d0x - w) / vx;
+        double x2 = (d0x + w) / vx;
+        if (x1 > x2) {
+            std::swap(x1, x2);
+        }
+        tMin = std::max(tMin, x1);
+        tMax = std::min(tMax, x2);
+    }
+    if (tMin <= tMax) {
+        if (std::abs(vy) < 1e-18) {
+            if (std::abs(d0y) > h) {
+                tMin = 1.0;
+                tMax = 0.0;
+            }
+        } else {
+            double y1 = (d0y - h) / vy;
+            double y2 = (d0y + h) / vy;
+            if (y1 > y2) {
+                std::swap(y1, y2);
+            }
+            tMin = std::max(tMin, y1);
+            tMax = std::min(tMax, y2);
+        }
+    }
+    if (tMin <= tMax) {
+        return 0.0;
+    }
+
+    // Outside the convex Minkowski hexagon: minimum occurs at an endpoint or corner-shifted projection
+    double best = std::min(evalAtT(0.0), evalAtT(1.0));
+    constexpr double signs[2] = {-1.0, 1.0};
+    for (double sx: signs) {
+        for (double sy: signs) {
+            const double cx = px - sx * w - a.x;
+            const double cy = py - sy * h - a.y;
+            const double t = std::clamp((cx * vx + cy * vy) / lenSq, 0.0, 1.0);
+            best = std::min(best, evalAtT(t));
+        }
+    }
+    return best;
+}
+
+double pointToSegmentDist(double px, double py, const Point& a, const Point& b, double& outT) {
+    const double vx = b.x - a.x;
+    const double vy = b.y - a.y;
+    const double lenSq = vx * vx + vy * vy;
+    outT = (lenSq > 1e-18) ? std::clamp(((px - a.x) * vx + (py - a.y) * vy) / lenSq, 0.0, 1.0) : 0.0;
+    return std::hypot(px - (a.x + outT * vx), py - (a.y + outT * vy));
+}
+}  // namespace
 
 template <typename Float>
 constexpr void updateSnappedBounds(Rectangle<Float>& snap, Point const& p) {
@@ -260,6 +346,9 @@ void Stroke::addPoint(const Point& p) {
 
     if (hasPressure()) {
         updateBoundsLastTwoPressures();
+    } else if (isFlatHighlighterNib()) {
+        updateBoundingBox(Element::boundingBox, p, flatNibHalfWidth(this->width), flatNibHalfHeight(this->width));
+        updateSnappedBounds(Element::snappedBounds, p);
     } else {
         updateBoundingBox(Element::boundingBox, p, 0.5 * this->width);
         updateSnappedBounds(Element::snappedBounds, p);
@@ -307,10 +396,12 @@ void Stroke::setPointVectorInternal(const Range* const snappingBox) {
         xoj_assert(snappingBox->isValid());
         this->snappedBounds = xoj::util::Rectangle<double>(*snappingBox);
 
-        this->boundingBox.x = snappingBox->minX - 0.5 * this->width;
-        this->boundingBox.y = snappingBox->minY - 0.5 * this->width;
-        this->boundingBox.width = snappingBox->getWidth() + this->width;
-        this->boundingBox.height = snappingBox->getHeight() + this->width;
+        const double hx = isFlatHighlighterNib() ? flatNibHalfWidth(this->width) : 0.5 * this->width;
+        const double hy = isFlatHighlighterNib() ? flatNibHalfHeight(this->width) : 0.5 * this->width;
+        this->boundingBox.x = snappingBox->minX - hx;
+        this->boundingBox.y = snappingBox->minY - hy;
+        this->boundingBox.width = snappingBox->getWidth() + 2.0 * hx;
+        this->boundingBox.height = snappingBox->getHeight() + 2.0 * hy;
         this->sizeCalculated = true;
     }
 }
@@ -328,11 +419,17 @@ void Stroke::setPointVector(std::vector<Point>&& other, const Range* const snapp
 
 void Stroke::freeUnusedPointItems() { this->points = {begin(this->points), end(this->points)}; }
 
-void Stroke::setToolType(StrokeTool type) { this->toolType = type; }
+void Stroke::setToolType(StrokeTool type) {
+    this->toolType = type;
+    this->sizeCalculated = false;
+}
 
 auto Stroke::getToolType() const -> StrokeTool { return this->toolType; }
 
-void Stroke::setLineStyle(const LineStyle& style) { this->lineStyle = style; }
+void Stroke::setLineStyle(const LineStyle& style) {
+    this->lineStyle = style;
+    this->sizeCalculated = false;
+}
 
 auto Stroke::getLineStyle() const -> const LineStyle& { return this->lineStyle; }
 
@@ -409,7 +506,7 @@ void Stroke::updateBoundsLastTwoPressures() {
 
     Point& p = this->points.back();
     Point& p2 = this->points[pointCount - 2];
-    double pressure = p2.z;
+    double pressure = std::max(p.z, p2.z);
 
     updateSnappedBounds(snappedBounds, p);
     updateBoundingBox(boundingBox, p, 0.5 * pressure);
@@ -464,122 +561,78 @@ auto Stroke::intersects(double x, double y, double halfEraserSize) const -> bool
         return false;
     }
 
-    double lastX = points[0].x;
-    double lastY = points[0].y;
-    const double hitRadius = halfEraserSize + 0.5 * this->width;
-    for (auto&& point: points) {
-        double px = point.x;
-        double py = point.y;
-
-        if (std::hypot(px - x, py - y) <= hitRadius) {
-            return true;
+    if (isFlatHighlighterNib()) {
+        const double nibHalfW = flatNibHalfWidth(this->width);
+        const double nibHalfH = flatNibHalfHeight(this->width);
+        if (this->points.size() == 1) {
+            return pointToFlatNibSegmentDist(x, y, points[0], points[0], nibHalfW, nibHalfH) <= halfEraserSize;
         }
-
-        double len = hypot(px - lastX, py - lastY);
-        if (len >= halfEraserSize) {
-            /**
-             * The distance of the center of the eraser box to the line passing through (lastx, lasty) and (px, py)
-             */
-            double p = std::abs((x - lastX) * (lastY - py) + (y - lastY) * (px - lastX)) / len;
-
-            // If the distance p of the center of the eraser box to the (full) line is in the range,
-            // we check whether the eraser box is not too far from the line segment through the two points.
-
-            // Segment half-width compensation so thick flat highlighters erase at their visible edges
-            if (p <= halfEraserSize + 0.5 * this->width) {
-                double centerX = (lastX + px) / 2;
-                double centerY = (lastY + py) / 2;
-                double distance = hypot(x - centerX, y - centerY);
-
-                // For the above check we imagine a circle whose center is the mid point of the two points of the stroke
-                // and whose radius is half the length of the line segment plus half the diameter of the eraser box
-                // plus some small padding
-                // If the center of the eraser box lies within that circle then we consider it to be close enough
-
-                distance -= halfEraserSize * std::sqrt(2);
-
-                constexpr double PADDING = 0.1;
-
-                if (distance <= len / 2 + PADDING) {
-                    return true;
-                }
+        for (auto&& [p1, p2]: PairView(this->points)) {
+            if (pointToFlatNibSegmentDist(x, y, p1, p2, nibHalfW, nibHalfH) <= halfEraserSize) {
+                return true;
             }
         }
+        return false;
+    }
 
-        lastX = px;
-        lastY = py;
+    if (this->points.size() == 1) {
+        const double w = (points[0].z == Point::NO_PRESSURE) ? this->width : points[0].z;
+        return std::hypot(points[0].x - x, points[0].y - y) <= halfEraserSize + 0.5 * w;
+    }
+
+    for (auto&& [p1, p2]: PairView(this->points)) {
+        double ratio = 0.0;
+        const double segDist = pointToSegmentDist(x, y, p1, p2, ratio);
+        const double segW = (p1.z == Point::NO_PRESSURE)
+                                    ? this->width
+                                    : (p2.z == Point::NO_PRESSURE ? p1.z : (p1.z + ratio * (p2.z - p1.z)));
+        if (segDist <= halfEraserSize + 0.5 * segW) {
+            return true;
+        }
     }
 
     return false;
 }
 
 double Stroke::distanceTo(double x, double y) const {
+    if (this->points.empty()) {
+        return std::numeric_limits<double>::max();
+    }
+
+    if (isFlatHighlighterNib()) {
+        const double nibHalfW = flatNibHalfWidth(this->width);
+        const double nibHalfH = flatNibHalfHeight(this->width);
+        if (this->points.size() == 1) {
+            return pointToFlatNibSegmentDist(x, y, points[0], points[0], nibHalfW, nibHalfH);
+        }
+        double distance = std::numeric_limits<double>::max();
+        for (auto&& [p1, p2]: PairView(this->points)) {
+            distance = std::min(distance, pointToFlatNibSegmentDist(x, y, p1, p2, nibHalfW, nibHalfH));
+            if (distance <= 0.0) {
+                return 0.0;
+            }
+        }
+        return distance;
+    }
+
+    if (this->points.size() == 1) {
+        const double w = (points[0].z == Point::NO_PRESSURE) ? this->width : points[0].z;
+        return std::max(0.0, std::hypot(x - points[0].x, y - points[0].y) - 0.5 * w);
+    }
+
     double distance = std::numeric_limits<double>::max();
     for (auto&& [p1, p2]: PairView(this->points)) {
-        xoj::util::Point<double> v(p2.x - p1.x, p2.y - p1.y);
-        double ratio = std::clamp(((x - p1.x) * v.x + (y - p1.y) * v.y) / (v.x * v.x + v.y * v.y), 0., 1.);
-        /// Projection of (x,y) onto the segment [p1,p2]
-        xoj::util::Point<double> projection(p1.x + ratio * v.x, p1.y + ratio * v.y);
-        double width = p1.z == Point::NO_PRESSURE ? this->width : p1.z;
-        distance = std::clamp(std::hypot(x - projection.x, y - projection.y) - .5 * width, 0., distance);
+        double ratio = 0.0;
+        const double segDist = pointToSegmentDist(x, y, p1, p2, ratio);
+        const double width = (p1.z == Point::NO_PRESSURE)
+                                     ? this->width
+                                     : (p2.z == Point::NO_PRESSURE ? p1.z : (p1.z + ratio * (p2.z - p1.z)));
+        distance = std::clamp(segDist - 0.5 * width, 0.0, distance);
     }
     return distance;
 }
 
-/**
- * @brief Get the interval of length parameters where the line (pq) is in the rectangle.
- * @param p First point
- * @param q Second point
- * @param rectangle The rectangle
- * @return Optional interval res.
- * The line enters the rectangle at the point  res.min * p + (1 - res.min) * q
- * The line leaves the rectangle at the point  res.max * p + (1 - res.max) * q
- */
-static std::optional<Interval<double>> intersectLineWithRectangle(const Point& p, const Point& q,
-                                                                  const Rectangle<double>& rectangle) {
-    auto intersectLineWithStrip = [](double a1, double a2, double stripAMin, double stripWidth) {
-        // a1, a2 are coordinates along an axis orthogonal to the strip
-        double norm = 1.0 / (a2 - a1);
-        double t1 = (stripAMin - a1) * norm;
-        double t2 = t1 + stripWidth * norm;
-        return Interval<double>::getInterval(t1, t2);
-    };
-
-    if (p.x == q.x) {
-        if (p.y == q.y) {
-            // Single dot
-            return std::nullopt;
-        }
-        // Vertical segment
-        if (rectangle.x < p.x && p.x < rectangle.x + rectangle.width) {
-            return intersectLineWithStrip(p.y, q.y, rectangle.y, rectangle.height);
-        }
-        return std::nullopt;
-    }
-
-    if (p.y == q.y) {
-        // Horizontal segment
-        if (rectangle.y < p.y && p.y < rectangle.y + rectangle.height) {
-            return intersectLineWithStrip(p.x, q.x, rectangle.x, rectangle.width);
-        }
-        return std::nullopt;
-    }
-
-    // Generic case
-    Interval<double> verticalIntersections = intersectLineWithStrip(p.y, q.y, rectangle.y, rectangle.height);
-    Interval<double> horizontalIntersections = intersectLineWithStrip(p.x, q.x, rectangle.x, rectangle.width);
-
-    return verticalIntersections.intersect(horizontalIntersections);
-}
-
-/**
- * Same as intersectLineWithRectangle but only returns parameters between 0 and 1
- * (corresponding to points between p and q)
- */
-static TinyVector<double, 2> intersectLineSegmentWithRectangle(const Point& p, const Point& q,
-                                                               const Rectangle<double>& rectangle) {
-    std::optional<Interval<double>> intersections = intersectLineWithRectangle(p, q, rectangle);
-
+static TinyVector<double, 2> clampIntersectionIntervalToSegment(const std::optional<Interval<double>>& intersections) {
     if (intersections) {
         TinyVector<double, 2> result;
         if (intersections->min > 0.0 && intersections->min <= 1.0) {
@@ -597,7 +650,7 @@ static TinyVector<double, 2> intersectLineSegmentWithRectangle(const Point& p, c
 auto Stroke::intersectWithPaddedBox(const PaddedBox& box) const -> IntersectionParametersContainer {
     auto pointCount = this->points.size();
     if (pointCount < 2) {
-        if (pointCount == 1 && this->points.back().isInside(box.getInnerRectangle())) {
+        if (pointCount == 1 && box.isInsideInner(this->points.back())) {
             IntersectionParametersContainer result;
             result.emplace_back(0U, 0.0);
             result.emplace_back(0U, 0.0);
@@ -612,23 +665,20 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
         -> IntersectionParametersContainer {
     xoj_assert(firstIndex <= lastIndex && lastIndex < this->points.size() - 1);
 
-    const auto innerBox = box.getInnerRectangle();
-    const auto outerBox = box.getOuterRectangle();
-
     struct Flags {
         bool isInsideOuter;
         bool wentInsideInner;
         bool lastSegmentEndedOnBoundary;
     };
 
-    auto initializeFlagsFromHalfTangentAtFirstKnot =
-            [&outerBox, &innerBox](const Point& firstKnot, const Point& halfTangentControlPoint) -> Flags {
-        if (firstKnot.isInside(innerBox)) {
+    auto initializeFlagsFromHalfTangentAtFirstKnot = [&box](const Point& firstKnot,
+                                                            const Point& halfTangentControlPoint) -> Flags {
+        if (box.isInsideInner(firstKnot)) {
             return {true, true, false};
-        } else if (firstKnot.isInside(outerBox)) {
+        } else if (box.isInsideOuter(firstKnot)) {
             std::optional<Interval<double>> innerLineIntersections =
-                    intersectLineWithRectangle(firstKnot, halfTangentControlPoint, innerBox);
-            // If the half tangent goes towards to inner box, say we've been inside the inner box
+                    box.intersectLineWithInner(firstKnot, halfTangentControlPoint);
+            // If the half tangent goes towards to inner shape, say we've been inside the inner shape
             return {true, innerLineIntersections && innerLineIntersections.value().max <= 0.0, false};
         }
         return {false, false, false};
@@ -651,11 +701,11 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
 
     IntersectionParametersContainer result;
     if (flags.isInsideOuter) {
-        // We start inside the padded box. Add a fake intersection parameter
+        // We start inside the padded shape. Add a fake intersection parameter
         result.emplace_back(firstIndex, 0.0);
     }
 
-    auto processSegment = [&flags, &outerBox, &innerBox, &result DEBUG_ERASER(COMMA & debugstream)](
+    auto processSegment = [&flags, &box, &result DEBUG_ERASER(COMMA & debugstream)](
                                   const Point& firstKnot, const Point& secondKnot, size_t index) {
         DEBUG_ERASER(debugstream << "| * Segment " << std::setw(3) << index << std::setprecision(5);
                      debugstream << ": (" << std::setw(9) << firstKnot.x;
@@ -666,10 +716,11 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
                                  << std::setprecision(17);  // High precision to detect numerical inaccuracy
         )
 
-        auto outerIntersections = intersectLineSegmentWithRectangle(firstKnot, secondKnot, outerBox);
-        if (!outerIntersections.empty() || firstKnot.isInside(outerBox) || secondKnot.isInside(outerBox)) {
-            // Some part of the segment lies inside the padded box
-            auto innerIntersections = intersectLineSegmentWithRectangle(firstKnot, secondKnot, innerBox);
+        auto outerIntersections = clampIntersectionIntervalToSegment(box.intersectLineWithOuter(firstKnot, secondKnot));
+        if (!outerIntersections.empty() || box.isInsideOuter(firstKnot) || box.isInsideOuter(secondKnot)) {
+            // Some part of the segment lies inside the padded shape
+            auto innerIntersections =
+                    clampIntersectionIntervalToSegment(box.intersectLineWithInner(firstKnot, secondKnot));
             auto itInner = innerIntersections.begin();
             auto itInnerEnd = innerIntersections.end();
 
@@ -689,8 +740,8 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
                     double t = 0.5 * outerIntersections.front();
                     p = firstKnot.relativeLineTo(secondKnot, t);
                 }
-                if (p.isInside(outerBox) != (result.size() % 2 != 0)) {
-                    // The stroke bounced back on the box border and never got in or out
+                if (box.isInsideOuter(p) != (result.size() % 2 != 0)) {
+                    // The stroke bounced back on the border and never got in or out
                     // Remove the last intersection point
                     xoj_assert(!result.empty());
                     result.pop_back();
@@ -738,28 +789,28 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
         processSegment(segmentIt.first(), segmentIt.second(), index);
     }
 
-    auto isHalfTangentAtLastKnotGoingTowardInnerBox =
-            [&innerBox, &outerBox](const Point& lastKnot, const Point& halfTangentControlPoint) -> bool {
-        xoj_assert(lastKnot.isInside(outerBox));
+    auto isHalfTangentAtLastKnotGoingTowardInnerBox = [&box](const Point& lastKnot,
+                                                             const Point& halfTangentControlPoint) -> bool {
+        xoj_assert(box.isInsideOuter(lastKnot));
         std::optional<Interval<double>> innerLineIntersections =
-                intersectLineWithRectangle(lastKnot, halfTangentControlPoint, innerBox);
+                box.intersectLineWithInner(lastKnot, halfTangentControlPoint);
         return innerLineIntersections && innerLineIntersections.value().max < 0.0;
     };
 
     /**
      * Due to numerical imprecision, we could get inconsistent results
-     * (typically when a stroke's point lies on outerBox' boundary).
+     * (typically when a stroke's point lies on outer boundary).
      * We try and detect those cases, and simply drop them
      */
     bool inconsistentResults = false;
     if (result.size() % 2) {
-        // Not necessarily inconsistent: could be the stroke ends in outerBox
+        // Not necessarily inconsistent: could be the stroke ends in outer shape
         --segmentIt;
         const Point& lastPoint = segmentIt.second();
 
         DEBUG_ERASER(debugstream << "|  |  Odd number of intersection points" << std::endl;)
 
-        if (lastPoint.isInside(outerBox)) {
+        if (box.isInsideOuter(lastPoint)) {
             if (flags.wentInsideInner || isHalfTangentAtLastKnotGoingTowardInnerBox(lastPoint, segmentIt.first())) {
                 result.emplace_back(index - 1, 1.0);
                 DEBUG_ERASER(debugstream << "|  |  ** pushing   (" << std::setw(3) << result.back().index << ","
@@ -775,8 +826,8 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
     }
 
     // Returns true if the result is inconsistent
-    auto checkSanity = [&outerBox,
-                        this DEBUG_ERASER(COMMA & debugstream)](const IntersectionParametersContainer& res) -> bool {
+    auto checkSanity = [&box, this DEBUG_ERASER(COMMA & debugstream)](
+                               const IntersectionParametersContainer& res) -> bool {
         for (auto it1 = res.begin(), it2 = std::next(it1), end = res.end(); it1 != end; it1 += 2, it2 += 2) {
             const auto& paramStart = *it1;
             const auto& paramLast = *it2;
@@ -793,7 +844,7 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
                 DEBUG_ERASER(debugstream << "| -------- getting point (" << (paramStart.index + paramLast.index + 1) / 2
                                          << " ; 0.0)" << std::endl;)
             }
-            if (!testPoint.isInside(outerBox)) {
+            if (!box.isInsideOuter(testPoint)) {
                 DEBUG_ERASER(debugstream << "| --------- It is not in !!" << std::endl;)
                 return true;
             }
@@ -805,7 +856,8 @@ auto Stroke::intersectWithPaddedBox(const PaddedBox& box, size_t firstIndex, siz
     inconsistentResults = inconsistentResults || checkSanity(result);
 
     if (inconsistentResults) {
-        DEBUG_ERASER(debugstream << "| Inconsistent results!\n"; debugstream << "| * innerBox = (";
+        DEBUG_ERASER(const auto innerBox = box.getInnerRectangle(); const auto outerBox = box.getOuterRectangle();
+                     debugstream << "| Inconsistent results!\n"; debugstream << "| * innerBox = (";
                      debugstream << std::setprecision(5); debugstream << std::setw(9) << innerBox.x << " ; ";
                      debugstream << std::setw(9) << innerBox.x + innerBox.width << ") -- (";
                      debugstream << std::setw(9) << innerBox.y << " ; ";
@@ -831,12 +883,13 @@ void Stroke::calcSize() const {
     if (this->points.empty()) {
         Element::boundingBox = Rectangle<double>{};
         Element::snappedBounds = Rectangle<double>{};
+        return;
     }
 
     double minSnapX = std::numeric_limits<double>::max();
-    double maxSnapX = std::numeric_limits<double>::min();
+    double maxSnapX = std::numeric_limits<double>::lowest();
     double minSnapY = std::numeric_limits<double>::max();
-    double maxSnapY = std::numeric_limits<double>::min();
+    double maxSnapY = std::numeric_limits<double>::lowest();
 
     auto halfThick = 0.0;
 
@@ -849,12 +902,21 @@ void Stroke::calcSize() const {
         maxSnapY = std::max(maxSnapY, p.y);
     }
 
-    halfThick = points[0].z != Point::NO_PRESSURE ? halfThick / 2.0 : this->width / 2.0;
+    double hx = 0.0;
+    double hy = 0.0;
+    if (isFlatHighlighterNib()) {
+        hx = flatNibHalfWidth(this->width);
+        hy = flatNibHalfHeight(this->width);
+    } else {
+        halfThick = points[0].z != Point::NO_PRESSURE ? halfThick / 2.0 : this->width / 2.0;
+        hx = halfThick;
+        hy = halfThick;
+    }
 
-    auto minX = minSnapX - halfThick;
-    auto minY = minSnapY - halfThick;
-    auto maxX = maxSnapX + halfThick;
-    auto maxY = maxSnapY + halfThick;
+    auto minX = minSnapX - hx;
+    auto minY = minSnapY - hy;
+    auto maxX = maxSnapX + hx;
+    auto maxY = maxSnapY + hy;
 
     Element::boundingBox = Rectangle<double>(minX, minY, maxX - minX, maxY - minY);
     Element::snappedBounds = Rectangle<double>(minSnapX, minSnapY, maxSnapX - minSnapX, maxSnapY - minSnapY);
@@ -866,7 +928,19 @@ void Stroke::setErasable(ErasableStroke* erasable) { this->erasable = erasable; 
 
 auto Stroke::getStrokeCapStyle() const -> StrokeCapStyle { return this->capStyle; }
 
-void Stroke::setStrokeCapStyle(const StrokeCapStyle capStyle) { this->capStyle = capStyle; }
+void Stroke::setStrokeCapStyle(const StrokeCapStyle capStyle) {
+    this->capStyle = capStyle;
+    this->sizeCalculated = false;
+}
+
+double Stroke::flatNibHalfWidth(double strokeWidth) { return std::clamp(strokeWidth * 0.14, 0.8, 4.0); }
+
+double Stroke::flatNibHalfHeight(double strokeWidth) { return std::max(0.5, strokeWidth * 0.5); }
+
+bool Stroke::isFlatHighlighterNib() const {
+    return this->toolType == StrokeTool::HIGHLIGHTER && this->capStyle == StrokeCapStyle::BUTT &&
+           !this->lineStyle.hasDashes();
+}
 
 void Stroke::debugPrint() const {
     g_message("%s", FC(FORMAT_STR("Stroke {1} / hasPressure() = {2}") % (int64_t)this % this->hasPressure()));

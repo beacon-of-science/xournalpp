@@ -31,6 +31,11 @@ bool atomicWriteFileBytes(const fs::path& targetPath, const char* data, size_t s
 bool openEditablePdf(Control* control, const fs::path& pdfPath, std::unique_ptr<Document>& outDoc,
                      std::string& outError);
 
+/// Restore an editable PDF from an autosave .xopp file by stripping old baked overlays/inserted pages from
+/// the on-disk PDF baseline so page indices stay aligned and subsequent saves never double-darken.
+bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, const fs::path& autosaveXoppPath,
+                                    std::unique_ptr<Document>& outDoc, std::string& outError);
+
 /// Save the active Document in-place over targetPdfPath as a single editable Hybrid PDF.
 bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::string& outError);
 

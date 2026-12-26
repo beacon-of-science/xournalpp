@@ -90,7 +90,7 @@ public:
     Stroke* getStroke() const;
 
 protected:
-    [[nodiscard]] static std::unique_ptr<Stroke> createStroke(Control* control);
+    [[nodiscard]] std::unique_ptr<Stroke> createStroke(Control* control) const;
 
     static bool validMotion(Point p, Point q);
 

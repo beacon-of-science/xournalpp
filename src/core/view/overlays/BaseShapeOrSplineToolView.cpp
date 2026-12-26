@@ -7,6 +7,7 @@
 #include "util/Color.h"
 #include "util/Util.h"  // for cairo_set_dash_from_vector
 #include "view/StrokeView.h"
+#include "view/StrokeViewHelper.h"
 
 using namespace xoj::view;
 
@@ -82,5 +83,32 @@ void BaseShapeOrSplineToolView::commitDrawing(cairo_t* cr) const {
         mask.blitTo(cr);
     } else {
         cairo_stroke(cr);
+    }
+}
+
+void BaseShapeOrSplineToolView::commitFlatNibDrawing(cairo_t* cr, const std::vector<Point>& pts) const {
+    if (fillingAlpha != 0.0) {
+        if (mask.isInitialized()) {
+            cairo_fill(mask.get());
+        } else {
+            Util::cairo_set_source_rgbi(cr, strokeColor, fillingAlpha);
+            cairo_fill(cr);
+        }
+    }
+
+    Util::cairo_set_source_argb(cr, this->strokeColor);
+
+    if (mask.isInitialized()) {
+        cairo_t* mcr = mask.get();
+        cairo_new_path(mcr);
+        cairo_set_fill_rule(mcr, CAIRO_FILL_RULE_WINDING);
+        StrokeViewHelper::addFlatNibRibbonToCairo(mcr, pts, this->strokeWidth);
+        cairo_fill(mcr);
+        mask.blitTo(cr);
+    } else {
+        cairo_new_path(cr);
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
+        StrokeViewHelper::addFlatNibRibbonToCairo(cr, pts, this->strokeWidth);
+        cairo_fill(cr);
     }
 }

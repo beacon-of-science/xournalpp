@@ -20,6 +20,12 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <limits.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace AcademicTranslate {
@@ -595,23 +601,71 @@ void collectMatchesFromTable(const TermSpec (&table)[N], const std::string& text
 }
 
 fs::path findInstallRelativeFile(std::initializer_list<const char*> relCandidates) {
+    auto tryBases = [&](const std::vector<fs::path>& bases) -> fs::path {
+        std::error_code ec;
+        for (const fs::path& base: bases) {
+            if (base.empty()) continue;
+            for (const char* rel: relCandidates) {
+                const fs::path candidate = base / rel;
+                if (fs::exists(candidate, ec) && !ec) {
+                    return candidate;
+                }
+                ec.clear();
+            }
+        }
+        return {};
+    };
 #ifdef _WIN32
     wchar_t exeBuf[MAX_PATH]{};
     const DWORD len = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
     if (len > 0) {
         const fs::path exeDir = fs::path(exeBuf).parent_path();
-        for (const fs::path& base: {exeDir.parent_path(), exeDir.parent_path().parent_path(), exeDir}) {
-            if (base.empty()) continue;
-            for (const char* rel: relCandidates) {
-                const fs::path candidate = base / rel;
-                if (fs::exists(candidate)) {
-                    return candidate;
-                }
-            }
+        return tryBases({exeDir.parent_path(), exeDir.parent_path().parent_path(), exeDir});
+    }
+#else
+    std::vector<fs::path> bases;
+    fs::path exePath;
+#ifdef __APPLE__
+    uint32_t bufSize = 0;
+    _NSGetExecutablePath(nullptr, &bufSize);
+    if (bufSize > 0) {
+        std::string buf(bufSize, '\0');
+        if (_NSGetExecutablePath(buf.data(), &bufSize) == 0) {
+            std::error_code ec;
+            exePath = fs::canonical(fs::path(buf.c_str()), ec);
+            if (ec) exePath = fs::path(buf.c_str());
         }
     }
 #else
-    (void)relCandidates;
+    char buf[PATH_MAX]{};
+    const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0) {
+        buf[n] = '\0';
+        exePath = fs::path(buf);
+    }
+#endif
+    if (!exePath.empty()) {
+        const fs::path exeDir = exePath.parent_path();
+        bases.push_back(exeDir.parent_path());
+        bases.push_back(exeDir.parent_path().parent_path());
+        bases.push_back(exeDir);
+#ifdef __APPLE__
+        bases.push_back(exeDir.parent_path() / "Resources");
+#endif
+    }
+    if (const char* userData = g_get_user_data_dir(); userData && *userData) {
+        bases.emplace_back(userData);
+        bases.push_back(fs::path(userData) / "xournalpp");
+    }
+    if (const gchar* const* sysDirs = g_get_system_data_dirs()) {
+        for (size_t i = 0; sysDirs[i] != nullptr; ++i) {
+            if (*sysDirs[i]) {
+                bases.emplace_back(sysDirs[i]);
+                bases.push_back(fs::path(sysDirs[i]) / "xournalpp");
+            }
+        }
+    }
+    return tryBases(bases);
 #endif
     return {};
 }
@@ -1148,8 +1202,6 @@ void LocalAcademicStore::ensureInitializedLocked() {
         return;
     }
     this->initialized = true;
-    loadExternalTsvLocked();
-    buildReverseZhIndexLocked();
 
     const fs::path dbPath = Util::getConfigFile("academic_translate_cache.sqlite3");
     const auto u8 = dbPath.u8string();
@@ -1162,7 +1214,10 @@ void LocalAcademicStore::ensureInitializedLocked() {
         }
         return;
     }
-    sqlite3_busy_timeout(this->db, 1500);
+    sqlite3_busy_timeout(this->db, 3000);
+    char* walErr = nullptr;
+    sqlite3_exec(this->db, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;", nullptr, nullptr, &walErr);
+    if (walErr) sqlite3_free(walErr);
     const char* kSchemaSql =
             "CREATE TABLE IF NOT EXISTS trans_cache ("
             "  cache_key TEXT PRIMARY KEY,"
@@ -1201,6 +1256,15 @@ void LocalAcademicStore::ensureInitializedLocked() {
         }
         sqlite3_finalize(revStmt);
     }
+}
+
+void LocalAcademicStore::ensureExternalDictLoadedLocked() {
+    if (this->externalDictLoaded) {
+        return;
+    }
+    this->externalDictLoaded = true;
+    loadExternalTsvLocked();
+    buildReverseZhIndexLocked();
 }
 
 void LocalAcademicStore::loadExternalTsvLocked() {
@@ -1296,8 +1360,8 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupChineseEntry(const std:
     if (const char* hit = lookupZhConnectorEn(key); hit && *hit) {
         return DictionaryEntry{key, "", "术语", hit, "", true};
     }
-    std::lock_guard<std::mutex> lk(this->mu);
-    ensureInitializedLocked();
+    std::lock_guard<std::mutex> lk(this->dictMu);
+    ensureExternalDictLoadedLocked();
     if (auto it = this->zhToEnIndex.find(key); it != this->zhToEnIndex.end()) {
         return DictionaryEntry{key, "", "", it->second, "", false};
     }
@@ -1566,8 +1630,8 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupDictionaryEntry(const s
 
     // O(1) lookup inside 70k multi-disciplinary external science/medical/academic dictionary
     {
-        std::lock_guard<std::mutex> lk(this->mu);
-        ensureInitializedLocked();
+        std::lock_guard<std::mutex> lk(this->dictMu);
+        ensureExternalDictLoadedLocked();
         for (const auto& cand: cands) {
             if (auto it = this->externalDictIndex.find(cand); it != this->externalDictIndex.end()) {
                 return this->externalDictEntries[it->second];
@@ -1662,8 +1726,8 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             if (!zh.empty() && !en.empty()) revUser.try_emplace(zh, en);
         }
 
-        std::lock_guard<std::mutex> lk(this->mu);
-        ensureInitializedLocked();
+        std::lock_guard<std::mutex> lk(this->dictMu);
+        ensureExternalDictLoadedLocked();
 
         // Split into UTF-8 codepoint slices
         std::vector<std::string> chars;
@@ -2011,8 +2075,8 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
             }
             if (N >= 2) {
                 // Multi-word lookup across 70k dict (including 25k academic phrases)
-                std::lock_guard<std::mutex> lk(this->mu);
-                ensureInitializedLocked();
+                std::lock_guard<std::mutex> lk(this->dictMu);
+                ensureExternalDictLoadedLocked();
                 if (auto it = this->externalDictIndex.find(phraseLow); it != this->externalDictIndex.end()) {
                     const auto& e = this->externalDictEntries[it->second];
                     const std::string shortZh = compactFirstChineseGloss(e.meaning);

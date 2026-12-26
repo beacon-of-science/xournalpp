@@ -63,6 +63,7 @@ private:
     Control* control = nullptr;
     GtkCssProvider* cssTextFild = nullptr;
     GtkWidget* caseBtn = nullptr;
+    GtkWidget* ocrHintBtn = nullptr;
     GtkWidget* resultsRevealer = nullptr;
     GtkWidget* resultsScroll = nullptr;
     GtkWidget* resultsList = nullptr;

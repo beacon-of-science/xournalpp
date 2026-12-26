@@ -539,6 +539,18 @@ toolbar.modern-animated-toolbar button.modern-thickness-btn:checked {
     box-shadow: none;
 }
 
+/* Global baseline sizing so legacy toolbars and ToolbarCustomizeDialog grids never collapse to 0x0 */
+button.modern-thickness-btn {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 2px 3px;
+    border-radius: 9px;
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    box-shadow: none;
+}
+
 toolbar button.modern-thickness-btn:checked {
     background-color: @studio_accent_soft;
     border-color: transparent;
@@ -623,7 +635,20 @@ window.darkMode toolbar button.modern-thickness-btn:checked {
     margin: 5px 3px;
 }
 
-/* Color swatches & color wheel ring (clean double-ring selection, no bounce) */
+/* Color swatches & color wheel ring (global baseline + clean double-ring selection, no bounce) */
+button.modern-color-swatch,
+button.modern-color-swatch:hover,
+button.modern-color-swatch:checked,
+button.modern-color-swatch:active {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    box-shadow: none;
+    padding: 0;
+    min-width: 34px;
+    min-height: 34px;
+}
+
 toolbar button.modern-color-swatch,
 toolbar button.modern-color-swatch:hover,
 toolbar button.modern-color-swatch:checked,
@@ -1277,6 +1302,14 @@ window.darkMode #PreviewLayersToolbar button:not(:disabled) {
 #PreviewPagesToolbar button:disabled,
 #PreviewLayersToolbar button:disabled {
     opacity: 0.35;
+}
+
+window.darkMode #sidebar .sidebar-footer-bar button:disabled,
+window.darkMode #PreviewPagesToolbar button:disabled,
+window.darkMode #PreviewLayersToolbar button:disabled {
+    color: @studio_text_dark;
+    background-color: transparent;
+    opacity: 0.42;
 }
 
 #sidebar .sidebar-footer-bar button:hover,
@@ -2556,6 +2589,93 @@ window.darkMode popover.highlighter-opacity-popover scale slider {
 }
 
 /* =========================================================
+ * Unified Modern Slider (.studio-slider & sidebar scales)
+ * ========================================================= */
+scale.studio-slider,
+#sidebar scale {
+    padding: 8px 2px;
+}
+
+scale.studio-slider trough,
+#sidebar scale trough {
+    min-height: 5px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: #DCE4F0;
+    border: none;
+    box-shadow: none;
+}
+
+scale.studio-slider highlight,
+#sidebar scale highlight {
+    min-height: 5px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: @studio_accent;
+    border: none;
+}
+
+scale.studio-slider slider,
+#sidebar scale slider {
+    min-width: 15px;
+    min-height: 15px;
+    margin: -5px 0;
+    border-radius: 999px;
+    background-color: #FFFFFF;
+    background-image: none;
+    border: 2px solid @studio_accent;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+    transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+
+scale.studio-slider slider:hover,
+#sidebar scale slider:hover {
+    box-shadow: 0 0 0 4px rgba(41, 95, 207, 0.16), 0 1px 4px rgba(15, 23, 42, 0.22);
+}
+
+scale.studio-slider slider:active,
+#sidebar scale slider:active {
+    box-shadow: 0 0 0 6px rgba(41, 95, 207, 0.22), 0 2px 6px rgba(15, 23, 42, 0.24);
+}
+
+scale.studio-slider:disabled trough,
+#sidebar scale:disabled trough {
+    opacity: 0.45;
+}
+
+scale.studio-slider:disabled slider,
+#sidebar scale:disabled slider {
+    opacity: 0.55;
+}
+
+window.darkMode scale.studio-slider trough,
+window.darkMode #sidebar scale trough {
+    background-color: #2A3344;
+}
+
+window.darkMode scale.studio-slider highlight,
+window.darkMode #sidebar scale highlight {
+    background-color: #4C82F5;
+}
+
+window.darkMode scale.studio-slider slider,
+window.darkMode #sidebar scale slider {
+    background-color: #E8EEF8;
+    border-color: #4C82F5;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+
+window.darkMode scale.studio-slider slider:hover,
+window.darkMode #sidebar scale slider:hover {
+    box-shadow: 0 0 0 4px rgba(122, 167, 255, 0.24), 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+
+window.darkMode scale.studio-slider slider:active,
+window.darkMode #sidebar scale slider:active {
+    box-shadow: 0 0 0 6px rgba(122, 167, 255, 0.32), 0 2px 6px rgba(0, 0, 0, 0.52);
+}
+
+/* =========================================================
  * High-DPI Native Tooltip Window
  * ========================================================= */
 tooltip,
@@ -2704,23 +2824,80 @@ button.header-ai-btn {
     transition: background-color 140ms ease;
 }
 
-button.header-ai-btn.ai-capture-active {
+button.header-ai-btn.ai-capture-active,
+button.header-ocr-btn.ai-capture-active,
+button.studio-insert-tools-btn.active {
     background-color: #E7EFFF;
     box-shadow: inset 0 0 0 1px rgba(41, 95, 207, 0.35);
 }
 
-window.darkMode button.header-ai-btn {
+button.header-ocr-btn {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 8px;
+    margin-right: 2px;
+    border-radius: 10px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+button.header-ocr-btn:hover {
+    background-color: rgba(41, 95, 207, 0.08);
+}
+
+button.studio-insert-tools-btn {
+    border-radius: 10px;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+window.darkMode button.header-ai-btn,
+window.darkMode button.header-ocr-btn {
     background-color: transparent;
     border: none;
 }
 
-window.darkMode button.header-ai-btn:hover {
+window.darkMode button.header-ai-btn:hover,
+window.darkMode button.header-ocr-btn:hover {
     background-color: rgba(122, 167, 255, 0.14);
 }
 
-window.darkMode button.header-ai-btn.ai-capture-active {
+window.darkMode button.header-ai-btn.ai-capture-active,
+window.darkMode button.header-ocr-btn.ai-capture-active,
+window.darkMode button.studio-insert-tools-btn.active {
     background-color: rgba(75, 128, 238, 0.25);
     box-shadow: inset 0 0 0 1px rgba(130, 173, 255, 0.45);
+}
+
+button.search-ocr-hint-btn {
+    min-height: 28px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(41, 95, 207, 0.32);
+    background-image: none;
+    background-color: #EDF3FF;
+    color: @studio_accent;
+    font-size: 12.5px;
+    font-weight: 600;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.search-ocr-hint-btn:hover {
+    background-color: #DCE9FF;
+    border-color: rgba(41, 95, 207, 0.55);
+}
+
+window.darkMode button.search-ocr-hint-btn {
+    border-color: rgba(122, 167, 255, 0.42);
+    background-color: rgba(59, 113, 224, 0.22);
+    color: #BFD6FF;
+}
+
+window.darkMode button.search-ocr-hint-btn:hover {
+    background-color: rgba(59, 113, 224, 0.36);
+    border-color: rgba(122, 167, 255, 0.65);
 }
 
 window.darkMode button.header-translate-btn {
@@ -4470,6 +4647,57 @@ button.linear-cmd-btn {
     box-shadow: none;
 }
 
+/* Responsive overrides placed after base stationery/command rules so narrow windows actually shrink */
+.modern-pill-island.pill-size-md toolbar button.stationery-tool-btn {
+    min-width: 34px;
+    min-height: 36px;
+    padding: 2px;
+    margin: 1px;
+    border-radius: 10px;
+}
+
+.modern-pill-island.pill-size-md toolbar button.linear-cmd-btn {
+    min-width: 32px;
+    min-height: 36px;
+    padding: 2px;
+    margin: 1px;
+    border-radius: 9px;
+}
+
+.modern-pill-island.pill-size-sm toolbar button.stationery-tool-btn {
+    min-width: 28px;
+    min-height: 32px;
+    padding: 1px;
+    margin: 1px 0;
+    border-radius: 8px;
+}
+
+.modern-pill-island.pill-size-sm toolbar button.linear-cmd-btn {
+    min-width: 26px;
+    min-height: 32px;
+    padding: 1px;
+    margin: 1px 0;
+    border-radius: 8px;
+}
+
+#floatingToolbox.floating-compact toolbar button.stationery-tool-btn,
+#floatingToolbox.floating-compact toolbar button.linear-cmd-btn {
+    min-width: 36px;
+    min-height: 38px;
+    padding: 2px;
+    margin: 1px;
+    border-radius: 10px;
+}
+
+#floatingToolbox.floating-narrow toolbar button.stationery-tool-btn,
+#floatingToolbox.floating-narrow toolbar button.linear-cmd-btn {
+    min-width: 31px;
+    min-height: 34px;
+    padding: 1px;
+    margin: 1px 0;
+    border-radius: 8px;
+}
+
 /* Shape & Paper Checkbox Popovers */
 popover.shape-picker-popover {
     border-radius: 14px;
@@ -4540,6 +4768,32 @@ window.darkMode button.layer-lock-btn:checked {
     border-color: rgba(122, 167, 255, 0.55);
     background-color: rgba(59, 113, 224, 0.28);
     color: @studio_accent_dark;
+}
+
+.layer-opacity-pct {
+    font-size: 11px;
+    font-weight: 500;
+    color: @studio_muted_light;
+}
+
+window.darkMode .layer-opacity-pct {
+    color: @studio_muted_dark;
+}
+
+.layer-blend-seg {
+    padding: 2px;
+    border-radius: 7px;
+}
+
+button.layer-blend-btn {
+    min-height: 22px;
+    min-width: 0;
+    padding: 1px 4px;
+    font-size: 11.5px;
+}
+
+button.layer-blend-btn label {
+    font-size: 11.5px;
 }
 
 button.shape-picker-row:hover {
@@ -5026,19 +5280,6 @@ window.darkMode #studioFloatingHud button.status-bar-btn:hover {
     background-color: rgba(255, 255, 255, 0.10);
 }
 
-/* Legacy studioStatusBar rules kept harmlessly for fallback */
-#studioStatusBar.studio-status-bar {
-    min-height: 38px;
-    padding: 0 12px;
-    background-color: @studio_sidebar_light;
-    border-top: 1px solid @studio_divider_light;
-}
-
-window.darkMode #studioStatusBar.studio-status-bar {
-    background-color: @studio_sidebar_dark;
-    border-top-color: @studio_divider_dark;
-}
-
 button.status-bar-btn,
 button.status-bar-icon-btn {
     min-height: 28px;
@@ -5186,157 +5427,6 @@ window.darkMode button.status-layout-btn.active {
 window.darkMode button.status-layout-btn.active label {
     color: @studio_accent_dark;
     font-weight: 600;
-}
-
-#studioStatusBar .hud-page-label,
-#studioStatusBar button.hud-zoom-btn,
-#studioStatusBar button.hud-zoom-btn label,
-#studioStatusBar button.hud-fit-btn,
-#studioStatusBar button.hud-fit-btn label,
-#studioStatusBar button.flat.hud-fit-btn,
-#studioStatusBar button.flat.hud-fit-btn label {
-    font-size: 14px;
-    font-weight: 500;
-    min-height: 26px;
-    padding: 1px 7px;
-    color: @studio_muted_light;
-    box-shadow: none;
-    background-image: none;
-}
-
-#studioStatusBar button.hud-page-jump-btn,
-#studioStatusBar button.hud-btn {
-    min-width: 26px;
-    min-height: 26px;
-    padding: 2px 4px;
-    border-radius: 6px;
-    box-shadow: none;
-    background-image: none;
-}
-
-#studioStatusBar button.hud-fit-btn:checked,
-#studioStatusBar button.flat.hud-fit-btn:checked {
-    color: @studio_accent;
-    background-color: @studio_accent_soft;
-}
-
-window.darkMode #studioStatusBar .hud-page-label,
-window.darkMode #studioStatusBar button.hud-zoom-btn,
-window.darkMode #studioStatusBar button.hud-zoom-btn label,
-window.darkMode #studioStatusBar button.hud-fit-btn,
-window.darkMode #studioStatusBar button.hud-fit-btn label,
-window.darkMode #studioStatusBar button.flat.hud-fit-btn,
-window.darkMode #studioStatusBar button.flat.hud-fit-btn label {
-    color: @studio_muted_dark;
-}
-
-window.darkMode #studioStatusBar button.hud-fit-btn:checked,
-window.darkMode #studioStatusBar button.flat.hud-fit-btn:checked {
-    color: @studio_accent_dark;
-    background-color: rgba(41, 95, 207, 0.28);
-}
-
-/* Left Sidebar-Docked Live Translation Panel */
-.docked-translate-panel {
-    padding: 12px;
-    background-color: @studio_sidebar_light;
-}
-
-window.darkMode .docked-translate-panel {
-    background-color: @studio_sidebar_dark;
-}
-
-.docked-translate-title {
-    font-size: 16.5px;
-    font-weight: 700;
-    color: @studio_text_light;
-}
-
-window.darkMode .docked-translate-title {
-    color: @studio_text_dark;
-}
-
-.docked-pin-badge {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: @studio_accent;
-    background-color: @studio_accent_soft;
-    border-radius: 999px;
-    padding: 1px 8px;
-}
-
-window.darkMode .docked-pin-badge {
-    color: @studio_accent_dark;
-    background-color: rgba(41, 95, 207, 0.28);
-}
-
-.docked-section-label {
-    font-size: 13.5px;
-    font-weight: 600;
-    color: @studio_muted_light;
-}
-
-window.darkMode .docked-section-label {
-    color: @studio_muted_dark;
-}
-
-.docked-source-card {
-    background-color: @studio_surface_light;
-    border: 1px solid #DCE4F0;
-    border-radius: 12px;
-    padding: 14px 14px;
-}
-
-window.darkMode .docked-source-card {
-    background-color: @studio_surface_dark;
-    border-color: #2F3849;
-}
-
-.docked-source-quote {
-    font-family: "Georgia", "Times New Roman", serif;
-    font-style: italic;
-    font-size: 15px;
-    color: @studio_text_light;
-}
-
-window.darkMode .docked-source-quote {
-    color: @studio_text_dark;
-}
-
-#sidebar .docked-translate-panel button.translate-primary-btn {
-    background-color: @studio_accent;
-    background-image: none;
-    color: #FFFFFF;
-    border: none;
-    border-radius: 9px;
-    padding: 4px 14px;
-    min-height: 32px;
-    font-size: 14px;
-    font-weight: 600;
-    box-shadow: none;
-}
-
-#sidebar .docked-translate-panel button.translate-primary-btn:hover {
-    background-color: #1E4FAE;
-}
-
-#sidebar .docked-translate-panel button.translate-footer-btn,
-#sidebar .docked-translate-panel button.translate-sel-btn {
-    background-color: rgba(32, 50, 74, 0.05);
-    background-image: none;
-    color: @studio_text_light;
-    border: none;
-    border-radius: 7px;
-    padding: 3px 9px;
-    min-height: 28px;
-    font-size: 13.5px;
-    box-shadow: none;
-}
-
-window.darkMode #sidebar .docked-translate-panel button.translate-footer-btn,
-window.darkMode #sidebar .docked-translate-panel button.translate-sel-btn {
-    background-color: rgba(255, 255, 255, 0.08);
-    color: @studio_text_dark;
 }
 
 

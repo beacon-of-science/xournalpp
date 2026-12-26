@@ -13,11 +13,11 @@ add_library(xournalpp-core STATIC ${xournalpp_sources})
 target_compile_features(xournalpp-core PUBLIC ${PROJECT_CXX_FEATURES})
 target_compile_features(xournalpp-core PUBLIC cxx_std_20)
 target_link_libraries(xournalpp-core
-        PRIVATE xoj::util ${xournalpp_LDFLAGS}
+        PRIVATE xoj::util SQLite3::SQLite3 ${xournalpp_LDFLAGS}
         PUBLIC xoj::defaults xoj::external_modules
         )
 if(WIN32)
-    target_link_libraries(xournalpp-core PRIVATE imm32 winhttp crypt32 bcrypt sqlite3)
+    target_link_libraries(xournalpp-core PRIVATE imm32 winhttp crypt32 bcrypt)
 endif()
 target_include_directories(xournalpp-core PUBLIC ${xournalpp_include_dirs})
 add_library(xoj::core ALIAS xournalpp-core)

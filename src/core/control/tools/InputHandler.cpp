@@ -12,6 +12,7 @@
 #include "control/settings/Settings.h"
 #include "model/Point.h"              // for Point, Point::NO_PRESSURE
 #include "model/Stroke.h"             // for Stroke, StrokeTool::ERASER, STR...
+#include "model/XojPage.h"            // for XojPage
 #include "util/Color.h"               // for Color
 #include "util/safe_casts.h"          // for as_unsigned
 
@@ -23,7 +24,7 @@ InputHandler::~InputHandler() = default;
 
 auto InputHandler::getStroke() const -> Stroke* { return stroke.get(); }
 
-auto InputHandler::createStroke(Control* control) -> std::unique_ptr<Stroke> {
+auto InputHandler::createStroke(Control* control) const -> std::unique_ptr<Stroke> {
     ToolHandler* h = control->getToolHandler();
 
     auto s = std::make_unique<Stroke>();
@@ -55,23 +56,8 @@ auto InputHandler::createStroke(Control* control) -> std::unique_ptr<Stroke> {
         s->setToolType(StrokeTool::ERASER);
         // Whiteout thickness matches circular eraser cursor DIAMETER (2 * halfEraserSize)
         s->setWidth(h->getThickness() * 2.0);
-        // Match active reading paper tint or page background color instead of harsh #FFFFFF scar
-        Color coverCol = Colors::white;
-        if (control->getSettings()) {
-            switch (control->getSettings()->getReadingPaperTheme()) {
-                case 1:
-                    coverCol = Color(0xFFFFFEFAU);
-                    break;
-                case 2:
-                    coverCol = Color(0xFFF8F3E8U);
-                    break;
-                case 3:
-                    coverCol = Color(0xFFF1F3F5U);
-                    break;
-                default:
-                    break;
-            }
-        }
+        // Always bind whiteout ink to the page's persisted background color, never transient screen reading tints
+        const Color coverCol = this->page ? this->page->getBackgroundColor() : Colors::white;
         s->setColor(coverCol);
     } else if (h->getToolType() == TOOL_LASER_POINTER_PEN) {
         s->setToolType(StrokeTool::PEN);

@@ -14,16 +14,31 @@
 
 using std::string;
 
-PopplerGlibAction::PopplerGlibAction(PopplerAction* action, PopplerDocument* document):
-        document(document, xoj::util::ref) {
-    if (gchar* title_cstr = reinterpret_cast<PopplerActionAny*>(action)->title) {
-        title = std::string{title_cstr};
+PopplerGlibAction::PopplerGlibAction(PopplerAction* action, PopplerDocument* document,
+                                     std::shared_ptr<std::recursive_mutex> mutex):
+        mutex(std::move(mutex)) {
+    if (this->mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*this->mutex);
+        this->document.reset(document, xoj::util::ref);
+        if (gchar* title_cstr = reinterpret_cast<PopplerActionAny*>(action)->title) {
+            title = std::string{title_cstr};
+        }
+        destination = getDestination(action);
+    } else {
+        this->document.reset(document, xoj::util::ref);
+        if (gchar* title_cstr = reinterpret_cast<PopplerActionAny*>(action)->title) {
+            title = std::string{title_cstr};
+        }
+        destination = getDestination(action);
     }
-
-    destination = getDestination(action);
 }
 
-PopplerGlibAction::~PopplerGlibAction() = default;
+PopplerGlibAction::~PopplerGlibAction() {
+    if (mutex) {
+        std::lock_guard<std::recursive_mutex> guard(*mutex);
+        document.reset();
+    }
+}
 
 auto PopplerGlibAction::getDestination(PopplerAction* action) -> std::shared_ptr<const LinkDestination> {
     auto dest = std::make_shared<LinkDestination>();
@@ -50,6 +65,10 @@ auto PopplerGlibAction::getDestination(PopplerAction* action) -> std::shared_ptr
 auto PopplerGlibAction::getDestination() -> std::shared_ptr<const LinkDestination> { return destination; }
 
 void PopplerGlibAction::linkFromDest(LinkDestination& link, PopplerDest* pDest) {
+    std::unique_lock<std::recursive_mutex> lock;
+    if (mutex) {
+        lock = std::unique_lock<std::recursive_mutex>(*mutex);
+    }
     switch (pDest->type) {
         case POPPLER_DEST_UNKNOWN:
             g_warning("PDF Contains unknown link destination");

@@ -106,6 +106,10 @@ void BaseShapeHandler::onButtonReleaseEvent(const PositionInputData& pos, double
     }
 
     Layer* layer = page->getSelectedLayer();
+    if (!layer || layer->isLocked()) {
+        this->cancelStroke();
+        return;
+    }
 
     UndoRedoHandler* undo = control->getUndoRedoHandler();
 
@@ -178,7 +182,13 @@ void BaseShapeHandler::modifyModifiersByDrawDir(double width, double height, dou
 auto BaseShapeHandler::getShape() const -> const std::vector<Point>& { return this->shape; }
 
 auto BaseShapeHandler::createView(xoj::view::Repaintable* parent) const -> std::unique_ptr<xoj::view::OverlayView> {
-    return std::make_unique<xoj::view::ShapeToolView>(this, parent);
+    auto view = std::make_unique<xoj::view::ShapeToolView>(this, parent);
+    if (auto* settings = this->control ? this->control->getSettings() : nullptr) {
+        if (const auto& rp = settings->getRecolorParameters(); rp.recolorizeMainView) {
+            view->applyScreenRecolor(rp.recolor);
+        }
+    }
+    return view;
 }
 
 auto BaseShapeHandler::getViewPool() const

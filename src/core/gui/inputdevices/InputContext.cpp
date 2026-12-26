@@ -165,6 +165,14 @@ auto InputContext::handle(GdkEvent* sourceEvent) -> bool {
         return false;
     }
 
+    // Intercept all non-scroll canvas events while eyedropper is active so crosshair persists and no ink is drawn.
+    if (this->view && this->view->getControl() && this->view->getControl()->isEyedropperActive()) {
+        const GdkEventType et = gdk_event_get_event_type(sourceEvent);
+        if (et != GDK_SCROLL) {
+            return this->view->getControl()->handleEyedropperEvent(sourceEvent);
+        }
+    }
+
     InputEvent event = InputEvents::translateEvent(
             sourceEvent, this->getSettings(),
             this->view ?
@@ -185,8 +193,12 @@ auto InputContext::handle(GdkEvent* sourceEvent) -> bool {
         this->getSettings()->transactionEnd();
     }
 
-    // We do not handle scroll events manually but let GTK do it for us
+    // Let active geometry tool handle scroll wheel rotation / Shift+scroll scaling inside its bounds first.
     if (event.type == SCROLL_EVENT) {
+        if (geometryToolInputHandler && sourceEvent && sourceEvent->type == GDK_SCROLL &&
+            geometryToolInputHandler->handleScroll(event, reinterpret_cast<GdkEventScroll*>(sourceEvent))) {
+            return true;
+        }
         // Hand over to standard GTK Scroll / Zoom handling
         return false;
     }

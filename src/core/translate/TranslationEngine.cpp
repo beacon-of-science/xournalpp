@@ -570,6 +570,12 @@ std::string youdaoErrorExplain(const std::string& code) {
 
 #ifdef _WIN32
 using RegisterHttpFn = std::function<std::shared_ptr<HttpCancelToken>(HINTERNET)>;
+using UnregisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
+
+struct SecretStringGuard {
+    std::string& value;
+    ~SecretStringGuard() { TranslateCrypto::secureZero(value); }
+};
 
 void closeHttpTokenOnce(const std::shared_ptr<HttpCancelToken>& tok) {
     if (!tok) {
@@ -578,6 +584,7 @@ void closeHttpTokenOnce(const std::shared_ptr<HttpCancelToken>& tok) {
     HINTERNET h = nullptr;
     {
         std::lock_guard<std::mutex> lk(tok->mu);
+        tok->closed = true;
         h = static_cast<HINTERNET>(std::exchange(tok->handle, nullptr));
     }
     if (h) {
@@ -644,6 +651,7 @@ bool runWinHttpPost(const std::string& url,
                     const std::string& body,
                     std::function<bool(const char*, size_t)> onChunk,
                     const RegisterHttpFn& registerHandle,
+                    const UnregisterHttpFn& unregisterHandle,
                     std::function<bool()> isCancelled,
                     DWORD& outStatusCode,
                     std::string& outErrMsg,
@@ -664,9 +672,10 @@ bool runWinHttpPost(const std::string& url,
         return false;
     }
     if (timeoutMs > 0) {
-        WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs * 2);
+        const int resolveConnMs = std::min(timeoutMs, 4000);
+        WinHttpSetTimeouts(hSession, resolveConnMs, resolveConnMs, timeoutMs, timeoutMs * 2);
     } else {
-        WinHttpSetTimeouts(hSession, 10000, 15000, 20000, 60000);
+        WinHttpSetTimeouts(hSession, 4000, 4000, 12000, 60000);
     }
 
     HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
@@ -693,10 +702,22 @@ bool runWinHttpPost(const std::string& url,
         reqTok = std::make_shared<HttpCancelToken>();
         reqTok->handle = hRequest;
     }
+    struct HandleCleanupGuard {
+        std::shared_ptr<HttpCancelToken>& tok;
+        const UnregisterHttpFn& unregisterFn;
+        HINTERNET hConnect;
+        HINTERNET hSession;
+        ~HandleCleanupGuard() {
+            if (unregisterFn) {
+                unregisterFn(tok);
+            }
+            closeHttpTokenOnce(tok);
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+        }
+    } cleanupGuard{reqTok, unregisterHandle, hConnect, hSession};
+
     if (isCancelled()) {
-        closeHttpTokenOnce(reqTok);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return false;
     }
 
@@ -706,15 +727,20 @@ bool runWinHttpPost(const std::string& url,
         hdrBlock += L"\r\n";
     }
 
+    // Coordinate handle state under reqTok->mu right before WinHttpSendRequest so cancel() never races startup.
+    {
+        std::lock_guard<std::mutex> lk(reqTok->mu);
+        if (reqTok->closed || !reqTok->handle || isCancelled()) {
+            return false;
+        }
+    }
+
     BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
                                  static_cast<DWORD>(hdrBlock.size()),
                                  const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
                                  static_cast<DWORD>(body.size()), 0);
     if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
         const DWORD err = GetLastError();
-        closeHttpTokenOnce(reqTok);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         if (!isCancelled()) {
             outErrMsg = "网络请求失败（WinHTTP 错误 " + std::to_string(err) + "），请检查网络或代理设置。";
         }
@@ -742,9 +768,6 @@ bool runWinHttpPost(const std::string& url,
         }
     }
 
-    closeHttpTokenOnce(reqTok);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return outErrMsg.empty() && !isCancelled();
 }
 #endif
@@ -755,6 +778,7 @@ bool runWinHttpGet(const std::string& url,
                    int timeoutMs,
                    std::string& outBody,
                    const RegisterHttpFn& registerHandle,
+                   const UnregisterHttpFn& unregisterHandle,
                    std::function<bool()> isCancelled,
                    DWORD& outStatusCode,
                    std::string& outErrMsg) {
@@ -771,7 +795,8 @@ bool runWinHttpGet(const std::string& url,
         outErrMsg = "无法初始化 WinHTTP 会话。";
         return false;
     }
-    WinHttpSetTimeouts(hSession, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    const int resolveConnMs = std::min(std::max(timeoutMs, 1), 4000);
+    WinHttpSetTimeouts(hSession, resolveConnMs, resolveConnMs, timeoutMs, timeoutMs);
     HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
     if (!hConnect) {
         WinHttpCloseHandle(hSession);
@@ -794,10 +819,22 @@ bool runWinHttpGet(const std::string& url,
         reqTok = std::make_shared<HttpCancelToken>();
         reqTok->handle = hRequest;
     }
+    struct HandleCleanupGuard {
+        std::shared_ptr<HttpCancelToken>& tok;
+        const UnregisterHttpFn& unregisterFn;
+        HINTERNET hConnect;
+        HINTERNET hSession;
+        ~HandleCleanupGuard() {
+            if (unregisterFn) {
+                unregisterFn(tok);
+            }
+            closeHttpTokenOnce(tok);
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+        }
+    } cleanupGuard{reqTok, unregisterHandle, hConnect, hSession};
+
     if (isCancelled()) {
-        closeHttpTokenOnce(reqTok);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return false;
     }
     std::wstring hdrBlock;
@@ -805,12 +842,17 @@ bool runWinHttpGet(const std::string& url,
         hdrBlock += h;
         hdrBlock += L"\r\n";
     }
+    // Coordinate handle state under reqTok->mu right before WinHttpSendRequest so cancel() never races startup.
+    {
+        std::lock_guard<std::mutex> lk(reqTok->mu);
+        if (reqTok->closed || !reqTok->handle || isCancelled()) {
+            return false;
+        }
+    }
+
     BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
                                  static_cast<DWORD>(hdrBlock.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
     if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
-        closeHttpTokenOnce(reqTok);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         if (!isCancelled()) {
             outErrMsg = "GET 请求失败";
         }
@@ -830,36 +872,13 @@ bool runWinHttpGet(const std::string& url,
             break;
         }
     }
-    closeHttpTokenOnce(reqTok);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return outStatusCode >= 200 && outStatusCode < 300 && !isCancelled();
-}
-
-std::string detectAutoTargetLang(const std::string& utf8) {
-    size_t cjkCount = 0;
-    size_t latinCount = 0;
-    const char* p = utf8.c_str();
-    const char* end = p + utf8.size();
-    while (p < end) {
-        const gunichar ch = g_utf8_get_char(p);
-        if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF)) {
-            ++cjkCount;
-        } else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-            ++latinCount;
-        }
-        const char* next = g_utf8_next_char(p);
-        if (!next || next <= p) {
-            break;
-        }
-        p = next;
-    }
-    return (cjkCount >= 2 && cjkCount * 2 >= latinCount) ? "en" : "zh-CN";
 }
 
 /// Fetches & caches Microsoft Edge anonymous translation JWT token (valid ~10 min; cached for 7 min).
 bool getEdgeFreeToken(std::string& outToken,
                       const RegisterHttpFn& registerHandle,
+                      const UnregisterHttpFn& unregisterHandle,
                       std::function<bool()> isCancelled) {
     static std::mutex tokMu;
     static std::string cachedTok;
@@ -878,8 +897,8 @@ bool getEdgeFreeToken(std::string& outToken,
     DWORD status = 0;
     std::string err;
     std::vector<std::wstring> hdrs = {L"Accept: text/plain, */*"};
-    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 1800, body, registerHandle, isCancelled,
-                       status, err)) {
+    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 1800, body, registerHandle, unregisterHandle,
+                       isCancelled, status, err)) {
         return false;
     }
     while (!body.empty() && (body.back() == '\r' || body.back() == '\n' || body.back() == ' ' || body.back() == '"')) {
@@ -926,9 +945,10 @@ bool translateViaEdgeFree(const std::string& text,
                           const std::string& targetLang,
                           std::string& outTranslated,
                           const RegisterHttpFn& registerHandle,
+                          const UnregisterHttpFn& unregisterHandle,
                           std::function<bool()> isCancelled) {
     std::string tok;
-    if (!getEdgeFreeToken(tok, registerHandle, isCancelled)) {
+    if (!getEdgeFreeToken(tok, registerHandle, unregisterHandle, isCancelled)) {
         return false;
     }
     std::string body = "[{\"Text\":\"" + jsonEscape(text) + "\"}]";
@@ -947,7 +967,7 @@ bool translateViaEdgeFree(const std::string& text,
                             resp.append(d, n);
                             return true;
                         },
-                        registerHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
+                        registerHandle, unregisterHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
         status < 200 || status >= 300) {
         return false;
     }
@@ -994,6 +1014,7 @@ bool translateViaGoogleGtxOnce(const std::string& text,
                                const std::string& targetLang,
                                std::string& outTranslated,
                                const RegisterHttpFn& registerHandle,
+                               const UnregisterHttpFn& unregisterHandle,
                                std::function<bool()> isCancelled) {
     const std::string sl = sourceLang.empty() ? "auto" : sourceLang;
     const std::string tl = targetLang.empty() ? "zh-CN" : targetLang;
@@ -1012,7 +1033,7 @@ bool translateViaGoogleGtxOnce(const std::string& text,
                                 resp.append(d, n);
                                 return true;
                             },
-                            registerHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
+                            registerHandle, unregisterHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
             status < 200 || status >= 300) {
             return false;
         }
@@ -1020,7 +1041,7 @@ bool translateViaGoogleGtxOnce(const std::string& text,
         const std::string url =
                 "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + urlEncode(sl) +
                 "&tl=" + urlEncode(tl) + "&dt=t&q=" + urlEncode(text);
-        if (!runWinHttpGet(url, {}, 3800, resp, registerHandle, isCancelled, status, err)) {
+        if (!runWinHttpGet(url, {}, 3800, resp, registerHandle, unregisterHandle, isCancelled, status, err)) {
             return false;
         }
     }
@@ -1031,14 +1052,17 @@ bool translateViaGoogleGtx(const std::string& text,
                            const std::string& targetLang,
                            std::string& outTranslated,
                            const RegisterHttpFn& registerHandle,
+                           const UnregisterHttpFn& unregisterHandle,
                            std::function<bool()> isCancelled) {
-    if (translateViaGoogleGtxOnce(text, "auto", targetLang, outTranslated, registerHandle, isCancelled) &&
+    if (translateViaGoogleGtxOnce(text, "auto", targetLang, outTranslated, registerHandle, unregisterHandle,
+                                  isCancelled) &&
         !isUntranslatedEcho(text, outTranslated)) {
         return true;
     }
     if (isCancelled()) return false;
     const std::string explicitSl = (targetLang == "en") ? "zh-CN" : "en";
-    if (translateViaGoogleGtxOnce(text, explicitSl, targetLang, outTranslated, registerHandle, isCancelled) &&
+    if (translateViaGoogleGtxOnce(text, explicitSl, targetLang, outTranslated, registerHandle, unregisterHandle,
+                                  isCancelled) &&
         !isUntranslatedEcho(text, outTranslated)) {
         return true;
     }
@@ -1049,13 +1073,14 @@ bool translateViaGoogleGtx(const std::string& text,
 bool translateViaYoudaoPublic(const std::string& text,
                               std::string& outZh,
                               const RegisterHttpFn& registerHandle,
+                              const UnregisterHttpFn& unregisterHandle,
                               std::function<bool()> isCancelled) {
     const std::string url =
             "https://fanyi.youdao.com/translate?&doctype=json&type=AUTO&i=" + urlEncode(text);
     std::string resp;
     DWORD status = 0;
     std::string err;
-    if (!runWinHttpGet(url, {}, 3000, resp, registerHandle, isCancelled, status, err)) {
+    if (!runWinHttpGet(url, {}, 3000, resp, registerHandle, unregisterHandle, isCancelled, status, err)) {
         return false;
     }
     outZh.clear();
@@ -1075,6 +1100,7 @@ bool translateViaYoudaoPublic(const std::string& text,
 bool lookupYoudaoPublicDict(const std::string& word,
                             std::string& outExplain,
                             const RegisterHttpFn& registerHandle,
+                            const UnregisterHttpFn& unregisterHandle,
                             std::function<bool()> isCancelled) {
     auto normLow = [](const std::string& s) {
         std::string clean = LocalAcademicStore::stripOuterPunct(s);
@@ -1106,7 +1132,7 @@ bool lookupYoudaoPublicDict(const std::string& word,
     std::string resp;
     DWORD status = 0;
     std::string err;
-    if (!runWinHttpGet(url, {}, 2200, resp, registerHandle, isCancelled, status, err)) {
+    if (!runWinHttpGet(url, {}, 2200, resp, registerHandle, unregisterHandle, isCancelled, status, err)) {
         return false;
     }
 
@@ -1140,7 +1166,26 @@ bool lookupYoudaoPublicDict(const std::string& word,
 
 #endif
 
-
+std::string detectAutoTargetLang(const std::string& utf8) {
+    size_t cjkCount = 0;
+    size_t latinCount = 0;
+    const char* p = utf8.c_str();
+    const char* end = p + utf8.size();
+    while (p < end) {
+        const gunichar ch = g_utf8_get_char(p);
+        if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF)) {
+            ++cjkCount;
+        } else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            ++latinCount;
+        }
+        const char* next = g_utf8_next_char(p);
+        if (!next || next <= p) {
+            break;
+        }
+        p = next;
+    }
+    return (cjkCount >= 2 && cjkCount * 2 >= latinCount) ? "en" : "zh-CN";
+}
 
 }  // namespace
 
@@ -1157,7 +1202,77 @@ const ProviderPreset& findProviderPreset(const std::string& providerId) {
 
 TranslationEngine::TranslationEngine(): state(std::make_shared<SharedState>()) {}
 
-TranslationEngine::~TranslationEngine() { cancel(); }
+TranslationEngine::~TranslationEngine() {
+    cancel();
+    std::vector<WorkerSlot> pending;
+    {
+        std::lock_guard<std::mutex> lk(this->workersMu);
+        pending.swap(this->workers);
+    }
+    // Cap teardown wait to 300ms total so DNS/WPAD-blocked WinHTTP threads never freeze window close.
+    // Worker closures only capture shared_ptr<SharedState> (never `this`), so detaching overdue threads is UAF-free.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    for (auto& slot: pending) {
+        if (!slot.thread.joinable()) {
+            continue;
+        }
+        bool done = slot.finished && slot.finished->load();
+        if (!done && slot.doneMu && slot.doneCv) {
+            std::unique_lock<std::mutex> lk(*slot.doneMu);
+            done = slot.doneCv->wait_until(lk, deadline, [&]() { return slot.finished->load(); });
+        }
+        if (done) {
+            slot.thread.join();
+        } else {
+            slot.thread.detach();
+        }
+    }
+}
+
+void TranslationEngine::reapFinishedWorkers() {
+    std::vector<std::thread> done;
+    {
+        std::lock_guard<std::mutex> lk(this->workersMu);
+        auto it = this->workers.begin();
+        while (it != this->workers.end()) {
+            if (it->finished && it->finished->load()) {
+                done.push_back(std::move(it->thread));
+                it = this->workers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& t: done) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+}
+
+void TranslationEngine::spawnWorker(std::function<void()> fn) {
+    reapFinishedWorkers();
+    auto finished = std::make_shared<std::atomic<bool>>(false);
+    auto doneMu = std::make_shared<std::mutex>();
+    auto doneCv = std::make_shared<std::condition_variable>();
+    std::thread t([fn = std::move(fn), finished, doneMu, doneCv]() mutable {
+        struct DoneGuard {
+            std::shared_ptr<std::atomic<bool>> flag;
+            std::shared_ptr<std::mutex> mu;
+            std::shared_ptr<std::condition_variable> cv;
+            ~DoneGuard() {
+                {
+                    std::lock_guard<std::mutex> lk(*mu);
+                    flag->store(true);
+                }
+                cv->notify_all();
+            }
+        } guard{finished, doneMu, doneCv};
+        fn();
+    });
+    std::lock_guard<std::mutex> lk(this->workersMu);
+    this->workers.push_back(WorkerSlot{std::move(t), std::move(finished), std::move(doneMu), std::move(doneCv)});
+}
 
 void TranslationEngine::cancel() {
     if (!this->state) {
@@ -1328,14 +1443,11 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
     }
 
     auto st = this->state;
-    std::thread([st, gen, req = std::move(req)]() mutable {
-#ifndef _WIN32
-        emitError(st, gen, "当前构建环境暂未启用 WinHTTP 翻译传输。", false);
-        return;
-#else
+    spawnWorker([st, gen, req = std::move(req)]() mutable {
         const auto& preset = findProviderPreset(req.config.provider);
         const std::string provider = preset.id;
         auto isCancelled = [&]() { return st->activeGen.load() != gen; };
+#ifdef _WIN32
         auto setHandle = [&](HINTERNET h) -> std::shared_ptr<HttpCancelToken> {
             auto tok = std::make_shared<HttpCancelToken>();
             tok->handle = h;
@@ -1353,6 +1465,14 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
             return tok;
         };
+        auto unsetHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
+            if (!tok) return;
+            std::lock_guard<std::mutex> lk(st->handleMu);
+            if (st->activeHttpToken == tok) {
+                st->activeHttpToken.reset();
+            }
+        };
+#endif
 
         const bool isVisionReq = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
         const std::string domainId =
@@ -1373,7 +1493,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 req.text, effectiveTarget, provider, domainId, req.config.includePaperContext, sessSig,
                 extraContextSig);
 
-        // 0. SQLite local cache lookup (instantaneous, zero network / zero compute)
+        // 0. SQLite local cache lookup (instantaneous, cross-platform, zero network / zero compute)
         if (!isVisionReq && req.config.enableLocalCache && !req.bypassCache) {
             std::string cachedProviderTag;
             if (auto hit = LocalAcademicStore::instance().lookupCache(cacheKey, &cachedProviderTag)) {
@@ -1384,7 +1504,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
         }
 
-        // 0.5 Zero-Key Smart Routing & Local Offline Academic Dictionary/Glossary
+        // 0.5 Zero-Key Smart Routing & Local Offline Academic Dictionary/Glossary (offline_local works on all OSes)
         if (provider == "smart_free" || provider == "edge_free" || provider == "offline_local") {
             if (isVisionReq && req.text.empty()) {
                 emitError(st, gen, "免 Key 文本通道不支持纯图片公式识别，请切至通义千问 / 硅基流动 / 本地 Ollama。", false);
@@ -1402,11 +1522,13 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             if (isWordOrShortTerm && effectiveTarget != "en") {
                 auto localEntry = LocalAcademicStore::instance().lookupDictionaryEntry(req.text, domainId);
                 std::string onlineExplain;
+#ifdef _WIN32
                 if (provider != "offline_local" && (!localEntry || req.fetchOnlineDictExtra)) {
                     lookupYoudaoPublicDict(LocalAcademicStore::stripOuterPunct(req.text), onlineExplain, setHandle,
-                                           isCancelled);
+                                           unsetHandle, isCancelled);
                     if (isCancelled()) return;
                 }
+#endif
                 if (localEntry || !onlineExplain.empty()) {
                     std::ostringstream oss;
                     if (localEntry) {
@@ -1447,31 +1569,37 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 return;
             }
 
+#ifndef _WIN32
+            emitError(st, gen, "当前构建环境暂未启用 WinHTTP/libcurl 在线翻译传输，请切换至「仅本地」离线词库。", false);
+            return;
+#else
             std::string translated;
             std::string hitBadge;
             if (provider == "edge_free") {
-                if (translateViaEdgeFree(req.text, effectiveTarget, translated, setHandle, isCancelled) &&
+                if (translateViaEdgeFree(req.text, effectiveTarget, translated, setHandle, unsetHandle, isCancelled) &&
                     !isUntranslatedEcho(req.text, translated)) {
                     hitBadge = "在线翻译";
                 } else if (!isCancelled() &&
-                           translateViaGoogleGtx(req.text, effectiveTarget, translated, setHandle, isCancelled)) {
+                           translateViaGoogleGtx(req.text, effectiveTarget, translated, setHandle, unsetHandle,
+                                                 isCancelled)) {
                     hitBadge = "在线翻译";
                 } else if (!isCancelled() &&
-                           translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled) &&
+                           translateViaYoudaoPublic(req.text, translated, setHandle, unsetHandle, isCancelled) &&
                            !isUntranslatedEcho(req.text, translated)) {
                     hitBadge = "在线翻译";
                 } else {
                     translated.clear();
                 }
             } else {
-                if (translateViaGoogleGtx(req.text, effectiveTarget, translated, setHandle, isCancelled)) {
+                if (translateViaGoogleGtx(req.text, effectiveTarget, translated, setHandle, unsetHandle, isCancelled)) {
                     hitBadge = "在线翻译";
                 } else if (!isCancelled() &&
-                           translateViaEdgeFree(req.text, effectiveTarget, translated, setHandle, isCancelled) &&
+                           translateViaEdgeFree(req.text, effectiveTarget, translated, setHandle, unsetHandle,
+                                                isCancelled) &&
                            !isUntranslatedEcho(req.text, translated)) {
                     hitBadge = "在线翻译";
                 } else if (!isCancelled() &&
-                           translateViaYoudaoPublic(req.text, translated, setHandle, isCancelled) &&
+                           translateViaYoudaoPublic(req.text, translated, setHandle, unsetHandle, isCancelled) &&
                            !isUntranslatedEcho(req.text, translated)) {
                     hitBadge = "在线翻译";
                 } else {
@@ -1499,7 +1627,13 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                     LocalAcademicStore::instance().buildOfflineFallbackText(req.text, domainId, req.context.glossary);
             emitDone(st, gen, fb, false, "离线词块释义");
             return;
+#endif
         }
+
+#ifndef _WIN32
+        emitError(st, gen, "当前构建环境暂未启用 WinHTTP/libcurl 云端翻译传输，请切换至「仅本地」离线词库。", false);
+        return;
+#else
 
         // 1. Baidu Translate Open Platform (MD5 signed)
         if (provider == "baidu") {
@@ -1509,9 +1643,9 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
             const std::string appId = req.config.baiduAppId;
             std::string secret;
+            SecretStringGuard secretGuard{secret};
             const bool decOk = TranslateCrypto::decryptSecret(req.config.baiduSecretEnc, secret);
             if (appId.empty() || !decOk || secret.empty()) {
-                TranslateCrypto::secureZero(secret);
                 emitError(st, gen, decOk ? "请先填写百度翻译 AppID 和密钥。" : "当前设备无法解密百度密钥，请重新填写。",
                           true);
                 return;
@@ -1537,7 +1671,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                                     resp.append(d, n);
                                     return true;
                                 },
-                                setHandle, isCancelled, status, errMsg)) {
+                                setHandle, unsetHandle, isCancelled, status, errMsg)) {
                 if (!errMsg.empty()) emitError(st, gen, errMsg, false);
                 return;
             }
@@ -1581,9 +1715,9 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
             const std::string appKey = req.config.youdaoAppKey;
             std::string secret;
+            SecretStringGuard secretGuard{secret};
             const bool decOk = TranslateCrypto::decryptSecret(req.config.youdaoSecretEnc, secret);
             if (appKey.empty() || !decOk || secret.empty()) {
-                TranslateCrypto::secureZero(secret);
                 emitError(st, gen, decOk ? "请先填写有道智云 AppKey 和应用密钥。" : "当前设备无法解密有道密钥，请重新填写。",
                           true);
                 return;
@@ -1612,7 +1746,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                                     resp.append(d, n);
                                     return true;
                                 },
-                                setHandle, isCancelled, status, errMsg)) {
+                                setHandle, unsetHandle, isCancelled, status, errMsg)) {
                 if (!errMsg.empty()) emitError(st, gen, errMsg, false);
                 return;
             }
@@ -1658,9 +1792,9 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
 
         // 3. OpenAI-Compatible SSE Streaming LLM (DeepSeek / Qwen / SiliconFlow / Ollama / Custom)
         std::string apiKey;
+        SecretStringGuard keyGuard{apiKey};
         const bool decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
         if (preset.requiresKey && (!decOk || apiKey.empty())) {
-            TranslateCrypto::secureZero(apiKey);
             emitError(st, gen,
                       decOk ? (std::string("请先填写 ") + preset.displayName + " 的 API Key（或切到本地 Ollama / 百度 / 有道）。")
                             : "当前设备无法解密 API Key，请重新填写。",
@@ -1670,7 +1804,6 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
 
         const bool useVision = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
         if (useVision && !preset.supportsVision && req.config.visionModel.empty()) {
-            TranslateCrypto::secureZero(apiKey);
             emitError(st, gen, std::string(preset.displayName) + " 为纯文本模型，公式截图识别请切至通义千问 / 硅基流动 / 本地 Ollama。",
                       false);
             return;
@@ -1766,7 +1899,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                     }
                     return true;
                 },
-                setHandle, isCancelled, statusCode, errMsg);
+                setHandle, unsetHandle, isCancelled, statusCode, errMsg);
 
         if (isCancelled()) {
             return;
@@ -1808,7 +1941,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         }
         emitDone(st, gen, fullResponse, usedCtx, preset.displayName);
 #endif
-    }).detach();
+    });
 }
 
 const std::vector<AiProviderPreset>& getAiProviderPresets() { return kAiPresets; }
@@ -1893,6 +2026,10 @@ std::string buildAiSystemPrompt(AiTaskKind kind, const std::string& overview, co
         case AiTaskKind::VisionAsk:
             oss << "\n当前任务：【框选识图与手写查错】所附截图可能同时包含印刷原题/公式/图表以及用户的手写演算笔迹（红/蓝/黑等墨水）。请先简要确认识别到的关键内容，再直接回应用户的具体问题；若是手写解题查错，请明确指出哪一步开始出错、为什么错以及正确的修正步骤。";
             break;
+        case AiTaskKind::VisionOcr:
+            oss << "\n当前任务：【纯净 OCR 文字提取】请严格忠实识别截图中的全部印刷体与手写文字（中文、英文、数字、标点与符号），按原有阅读顺序与段落换行直接输出正文。\n"
+                << "严格禁止输出任何开场白、寒暄、解释、总结或“识别结果如下”之类提示语；若包含少量行内数学公式，直接用清晰易读的 Unicode 数学符号输出；无法辨认的个别字用 `[?]` 标出。";
+            break;
         case AiTaskKind::SelectionExplain:
             oss << "\n当前任务：【划词精解与追问】用户正在阅读文档并选中了一段内容提问。请结合提供的文章背景与上下文，用准确又通俗的方式回答，并允许自然衔接后续追问。";
             break;
@@ -1956,9 +2093,9 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
     }
 
     auto st = this->state;
-    std::thread([st, gen, req = std::move(req)]() mutable {
+    spawnWorker([st, gen, req = std::move(req)]() mutable {
 #ifndef _WIN32
-        emitError(st, gen, "当前构建环境暂未启用 WinHTTP 网络传输。", false);
+        emitError(st, gen, "当前构建环境暂未启用 WinHTTP/libcurl 网络传输。", false);
         return;
 #else
         const auto& preset = findAiProviderPreset(req.config.aiProvider);
@@ -1980,8 +2117,16 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             }
             return tok;
         };
+        auto unsetHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
+            if (!tok) return;
+            std::lock_guard<std::mutex> lk(st->handleMu);
+            if (st->activeHttpToken == tok) {
+                st->activeHttpToken.reset();
+            }
+        };
 
         std::string apiKey;
+        SecretStringGuard keyGuard{apiKey};
         bool decOk = true;
         if (!req.config.aiApiKeyEnc.empty()) {
             decOk = TranslateCrypto::decryptSecret(req.config.aiApiKeyEnc, apiKey);
@@ -1989,7 +2134,6 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
         }
         if (preset.requiresKey && (!decOk || apiKey.empty())) {
-            TranslateCrypto::secureZero(apiKey);
             emitError(st, gen,
                       decOk ? (std::string("尚未配置 ") + preset.shortLabel +
                                " 的 API Key。请在上方「模型设置」填写并保存 Key（或切换本地 Ollama 免 Key 端口）。")
@@ -2013,7 +2157,6 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                 (lastUserTurnIdx != std::string::npos && !req.history[lastUserTurnIdx].imagePngBase64.empty());
         const bool hasImage = currentTurnHasImage;
         if (hasImage && !preset.supportsVision && req.config.aiVisionModel.empty()) {
-            TranslateCrypto::secureZero(apiKey);
             emitError(st, gen,
                       std::string(preset.shortLabel) +
                               " 官方接口暂不支持图片识别，请在模型设置中切换至「硅基流动」「Google Gemini」或「通义千问」。",
@@ -2035,7 +2178,6 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             model = hasImage ? preset.defaultVisionModel : preset.defaultTextModel;
         }
         if (model.empty()) {
-            TranslateCrypto::secureZero(apiKey);
             emitError(st, gen, "未指定模型名称，请在高级参数中填写模型名。", true);
             return;
         }
@@ -2047,10 +2189,10 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
         if (!apiKey.empty()) {
             headers.push_back(L"Authorization: Bearer " + utf8ToWide(apiKey));
         }
-        TranslateCrypto::secureZero(apiKey);
 
         // Connection test (fast non-streaming ping for text AND vision model when configured)
         if (req.taskKind == AiTaskKind::ConnectionTest) {
+            TranslateCrypto::secureZero(apiKey);
             const auto t0 = std::chrono::steady_clock::now();
             std::ostringstream pingBody;
             pingBody << "{\"model\":\"" << jsonEscape(textModelName)
@@ -2064,7 +2206,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                         rawResp.append(d, n);
                         return rawResp.size() < 16384;
                     },
-                    setHandle, isCancelled, statusCode, errMsg, 12000);
+                    setHandle, unsetHandle, isCancelled, statusCode, errMsg, 12000);
             if (isCancelled()) return;
             if (statusCode >= 400) {
                 emitError(st, gen, "文本模型测试失败：" + formatAiHttpError(statusCode, rawResp),
@@ -2107,7 +2249,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                             vResp.append(d, n);
                             return vResp.size() < 16384;
                         },
-                        setHandle, isCancelled, vStatus, vErr, 15000);
+                        setHandle, unsetHandle, isCancelled, vStatus, vErr, 15000);
                 if (isCancelled()) return;
                 const auto totalMs =
                         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
@@ -2155,6 +2297,8 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             if (!apiKey.empty()) {
                 mapHeaders.push_back(L"Authorization: Bearer " + utf8ToWide(apiKey));
             }
+            // All request headers (including mapHeaders) are now constructed; wipe plaintext key immediately.
+            TranslateCrypto::secureZero(apiKey);
             const size_t totalChunks = req.deepChunks.size();
             const size_t totalPages = req.docTotalPages;
             size_t cumAnalyzed = 0;
@@ -2175,9 +2319,9 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                         "你是严谨的学术文献研读助手。请严格依据本段原文（`=== [P.x] ===`），用 3～5 条精炼中文要点总结核心论点、方法/公式与结论。每条要点末尾务必附上原文真实出现的 `[P.x]` 页码锚点，严禁编造未出现的页码。";
                 std::ostringstream mapBody;
                 mapBody << "{\"model\":\"" << jsonEscape(textModelName)
-                        << "\",\"stream\":false,\"temperature\":0.2,\"max_tokens\":900,\"messages\":["
-                        << "{\"role\":\"system\",\"content\":\"" << jsonEscape(mapSys) << "\"},"
-                        << "{\"role\":\"user\",\"content\":\"" << jsonEscape(ch.text) << "\"}]}";
+                        << "\",\"stream\":false,\"temperature\":0.2,\"max_tokens\":900,\"messages\":[";
+                mapBody << "{\"role\":\"system\",\"content\":\"" << jsonEscape(mapSys) << "\"},";
+                mapBody << "{\"role\":\"user\",\"content\":\"" << jsonEscape(ch.text) << "\"}]}";
 
                 std::string mapResp;
                 DWORD mapStatus = 0;
@@ -2188,7 +2332,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                             mapResp.append(d, n);
                             return mapResp.size() < 262144;
                         },
-                        setHandle, isCancelled, mapStatus, mapErr, 45000);
+                        setHandle, unsetHandle, isCancelled, mapStatus, mapErr, 45000);
                 if (isCancelled()) return;
                 if (mapStatus >= 400) {
                     emitError(st, gen,
@@ -2232,6 +2376,9 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             req.history.push_back({"user", reduceUser.str(), {}, {}});
             req.docAnalyzedPages = cumAnalyzed;
         }
+
+        // Single-stage / Reduce headers are ready; clear plaintext key before blocking network I/O.
+        TranslateCrypto::secureZero(apiKey);
 
         const std::string sysPrompt = buildAiSystemPrompt(req.taskKind, req.paperOverview, req.contextSnippet);
         std::ostringstream body;
@@ -2322,7 +2469,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                     }
                     return true;
                 },
-                setHandle, isCancelled, statusCode, errMsg);
+                setHandle, unsetHandle, isCancelled, statusCode, errMsg);
 
         if (isCancelled()) return;
         if (statusCode >= 400) {
@@ -2357,7 +2504,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
         }
         emitDone(st, gen, fullResponse, true, activeBadge);
 #endif
-    }).detach();
+    });
 }
 
 }  // namespace AcademicTranslate
