@@ -72,6 +72,13 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnTranslate), "pdf-sel-translate-btn");
     g_signal_connect(this->btnTranslate, "clicked", G_CALLBACK(this->translateCb), this);
 
+    this->btnAskAi = gtk_button_new_with_label("✦ 问 AI");
+    gtk_button_set_relief(GTK_BUTTON(this->btnAskAi), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->btnAskAi, FALSE);
+    gtk_widget_set_tooltip_text(this->btnAskAi, "AI 学术助手解读与追问 (Q)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->btnAskAi), "pdf-sel-ai-btn");
+    g_signal_connect(this->btnAskAi, "clicked", G_CALLBACK(this->askAiCb), this);
+
     this->pillSep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
     gtk_widget_set_margin_top(this->pillSep, 4);
     gtk_widget_set_margin_bottom(this->pillSep, 4);
@@ -243,6 +250,7 @@ void PdfFloatingToolbox::applyPillOrder() {
         }
     };
     take(this->btnTranslate);
+    take(this->btnAskAi);
     take(this->pillSep);
     take(this->btnHl);
     take(this->btnUl);
@@ -276,8 +284,10 @@ void PdfFloatingToolbox::applyPillOrder() {
         pack(this->btnChg);
         pack(this->pillSep);
         pack(this->btnTranslate);
+        pack(this->btnAskAi);
     } else {
         pack(this->btnTranslate);
+        pack(this->btnAskAi);
         pack(this->pillSep);
         pack(this->btnCopy);
         pack(this->btnHl);
@@ -348,6 +358,51 @@ bool PdfFloatingToolbox::triggerTranslate(bool hideToolbox) {
     }
     pop->showForSelection(pageIdx, pdfPageNr, text, anchor, wx, wy);
     return true;
+}
+
+bool PdfFloatingToolbox::triggerAskAi(bool hideToolbox) {
+    if (!this->pdfElemSelection) {
+        return false;
+    }
+    const std::string text = this->pdfElemSelection->getSelectedText();
+    if (text.empty()) {
+        return false;
+    }
+    auto* pop = this->theMainWindow->getTranslatePopover();
+    if (!pop) {
+        return false;
+    }
+    const size_t pdfPageNr = this->pdfElemSelection->getSelectionPageNr();
+    const size_t pageIdx = this->theMainWindow->getXournal()->getCurrentPage();
+    const auto rects = this->pdfElemSelection->getSelectedTextRects();
+    XojPdfRectangle anchor{100.0, 100.0, 300.0, 120.0};
+    if (!rects.empty()) {
+        anchor = rects.front();
+        for (const auto& r: rects) {
+            anchor.x1 = std::min(anchor.x1, std::min(r.x1, r.x2));
+            anchor.y1 = std::min(anchor.y1, std::min(r.y1, r.y2));
+            anchor.x2 = std::max(anchor.x2, std::max(r.x1, r.x2));
+            anchor.y2 = std::max(anchor.y2, std::max(r.y1, r.y2));
+        }
+    }
+    int wx = this->position.x;
+    int wy = this->position.y;
+    GtkWidget* scrolledWindow =
+            gtk_widget_get_ancestor(this->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
+    if (scrolledWindow) {
+        gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(this->overlay.get()), wx, wy, &wx, &wy);
+    }
+    if (hideToolbox) {
+        this->hide();
+    }
+    pop->showAiForSelection(pageIdx, pdfPageNr, text, anchor, wx, wy);
+    return true;
+}
+
+void PdfFloatingToolbox::askAiCb(GtkButton*, PdfFloatingToolbox* pft) {
+    if (pft) {
+        pft->triggerAskAi(true);
+    }
 }
 
 bool PdfFloatingToolbox::applySelectionMarkup(PdfMarkupKind kind) {

@@ -75,6 +75,9 @@ public:
     /// Triggers AcademicTranslatePopover for the current active PDF text selection (returns true if handled).
     bool triggerTranslate(bool hideToolbox = true);
 
+    /// Triggers AI Assistant explanation for the current active PDF text selection (returns true if handled).
+    bool triggerAskAi(bool hideToolbox = true);
+
     /// Applies highlight/underline/strikeout to the active selection and clears it.
     bool applySelectionMarkup(PdfMarkupKind kind);
 
@@ -97,6 +100,7 @@ private:
                                        PdfFloatingToolbox* self);
 
     static void translateCb(GtkButton* button, PdfFloatingToolbox* pft);
+    static void askAiCb(GtkButton* button, PdfFloatingToolbox* pft);
     static void switchSelectTypeCb(GtkButton* button, PdfFloatingToolbox* pft);
     static void strikethroughCb(GtkButton* button, PdfFloatingToolbox* pft);
     static void underlineCb(GtkButton* button, PdfFloatingToolbox* pft);
@@ -126,6 +130,7 @@ private:
     GtkWidget* pillBox = nullptr;
     GtkWidget* pillSep = nullptr;
     GtkWidget* btnTranslate = nullptr;
+    GtkWidget* btnAskAi = nullptr;
     GtkWidget* btnCopy = nullptr;
     GtkWidget* btnHl = nullptr;
     GtkWidget* btnUl = nullptr;

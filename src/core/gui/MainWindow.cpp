@@ -1892,6 +1892,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
 #endif
                 const bool editableActive =
                         (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (win->isAiRegionCaptureMode()) {
+                    win->cancelAiRegionCaptureMode();
+                    return TRUE;
+                }
                 if (win->translatePopover && win->translatePopover->isVisible()) {
                     win->translatePopover->hide();
                     return TRUE;
@@ -1949,6 +1953,27 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     win->control->getNavigationHistory()->canNavigate(1)) {
                     win->control->getNavigationHistory()->navigate(1);
                     return TRUE;
+                }
+            }
+            if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_J || key->keyval == GDK_KEY_j)) {
+                if (win->translatePopover) {
+                    if (win->translatePopover->isVisible() && win->translatePopover->isAiMode()) {
+                        win->translatePopover->hide();
+                    } else {
+                        win->translatePopover->showAiHome();
+                    }
+                    return TRUE;
+                }
+            }
+            if ((mods == 0 || mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) &&
+                (key->keyval == GDK_KEY_Q || key->keyval == GDK_KEY_q)) {
+                const bool textEditorOpen = win->xournal && win->xournal->getTextEditor() != nullptr;
+                const bool editableActive =
+                        (focused && (GTK_IS_EDITABLE(focused) || GTK_IS_TEXT_VIEW(focused))) || textEditorOpen;
+                if (!editableActive && win->pdfFloatingToolBox && win->pdfFloatingToolBox->hasSelection()) {
+                    if (win->pdfFloatingToolBox->triggerAskAi()) {
+                        return TRUE;
+                    }
                 }
             }
             if ((mods == 0 || mods == GDK_CONTROL_MASK) && (key->keyval == GDK_KEY_T || key->keyval == GDK_KEY_t)) {
@@ -2348,6 +2373,9 @@ void MainWindow::updateColorscheme() {
     }
     if (this->winCloseBtn) {
         gtk_widget_queue_draw(this->winCloseBtn);
+    }
+    if (this->translatePopover) {
+        this->translatePopover->refreshThemeColors();
     }
     for (auto& anim: this->toolbarAnimators) {
         anim->queueRedraw();
@@ -4898,7 +4926,7 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
                              if (self->translatePopover) {
-                                 if (self->translatePopover->isVisible()) {
+                                 if (self->translatePopover->isVisible() && !self->translatePopover->isAiMode()) {
                                      self->translatePopover->hide();
                                  } else {
                                      self->translatePopover->showSettingsOnly();
@@ -4907,9 +4935,74 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          }),
                          this);
 
+        this->btnHeaderAi = gtk_button_new();
+        gtk_widget_set_name(this->btnHeaderAi, "btnHeaderAi");
+        gtk_button_set_relief(GTK_BUTTON(this->btnHeaderAi), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(this->btnHeaderAi, FALSE);
+        gtk_widget_set_valign(this->btnHeaderAi, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(this->btnHeaderAi, "AI 学术助手：全文导读 / 本页精讲 / 框选公式与手写提问 (Ctrl+J)");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderAi), "header-ai-btn");
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderAi), "modern-header-btn");
+        GtkWidget* aiIcon = gtk_drawing_area_new();
+        gtk_widget_set_size_request(aiIcon, 24, 24);
+        g_signal_connect(
+                aiIcon, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
+                    auto* self = static_cast<MainWindow*>(selfPtr);
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double sc = (std::min(ww, hh) * 0.78) / 24.0;
+                    const bool dark = self && self->isDarkTheme();
+                    const bool active = self && self->aiRegionCaptureMode;
+                    cairo_save(cr);
+                    cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
+                    cairo_scale(cr, sc, sc);
+                    if (active) {
+                        cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                    } else if (dark) {
+                        cairo_set_source_rgba(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0, 0.96);
+                    } else {
+                        cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.95);
+                    }
+                    // Primary 4-point sparkle star
+                    cairo_move_to(cr, 11.0, 3.0);
+                    cairo_curve_to(cr, 11.6, 8.2, 13.8, 10.4, 19.0, 11.0);
+                    cairo_curve_to(cr, 13.8, 11.6, 11.6, 13.8, 11.0, 19.0);
+                    cairo_curve_to(cr, 10.4, 13.8, 8.2, 11.6, 3.0, 11.0);
+                    cairo_curve_to(cr, 8.2, 10.4, 10.4, 8.2, 11.0, 3.0);
+                    cairo_close_path(cr);
+                    cairo_fill(cr);
+                    // Secondary corner sparkle
+                    cairo_move_to(cr, 18.5, 14.5);
+                    cairo_curve_to(cr, 18.8, 16.5, 19.5, 17.2, 21.5, 17.5);
+                    cairo_curve_to(cr, 19.5, 17.8, 18.8, 18.5, 18.5, 20.5);
+                    cairo_curve_to(cr, 18.2, 18.5, 17.5, 17.8, 15.5, 17.5);
+                    cairo_curve_to(cr, 17.5, 17.2, 18.2, 16.5, 18.5, 14.5);
+                    cairo_close_path(cr);
+                    cairo_fill(cr);
+                    cairo_restore(cr);
+                    return FALSE;
+                }),
+                this);
+        gtk_container_add(GTK_CONTAINER(this->btnHeaderAi), aiIcon);
+        gtk_widget_show(aiIcon);
+        g_signal_connect(this->btnHeaderAi, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                             auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->translatePopover) {
+                                 if (self->translatePopover->isVisible() && self->translatePopover->isAiMode()) {
+                                     self->translatePopover->hide();
+                                 } else {
+                                     self->translatePopover->showAiHome();
+                                 }
+                             }
+                         }),
+                         this);
+
         gtk_box_pack_start(GTK_BOX(controls), this->modeSegmentEventBox, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->headerModeSep, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderTranslate, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderAi, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), btnSearch, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderMode, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->btnHeaderTheme, FALSE, FALSE, 0);
@@ -6962,6 +7055,36 @@ FloatingHud* MainWindow::getFloatingHud() const { return this->floatingHud.get()
 
 AcademicTranslatePopover* MainWindow::getTranslatePopover() const { return this->translatePopover.get(); }
 
+void MainWindow::startAiRegionCaptureMode() {
+    this->aiRegionCaptureMode = true;
+    if (this->btnHeaderAi) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderAi), "ai-capture-active");
+        gtk_widget_queue_draw(this->btnHeaderAi);
+    }
+    if (this->xournal && this->xournal->getWidget()) {
+        if (GdkWindow* gw = gtk_widget_get_window(this->xournal->getWidget())) {
+            GdkCursor* cur = gdk_cursor_new_from_name(gtk_widget_get_display(this->xournal->getWidget()), "crosshair");
+            gdk_window_set_cursor(gw, cur);
+            if (cur) g_object_unref(cur);
+        }
+    }
+    showQuickToolToast("框选公式、图表或手写区域提问（Esc 取消）", Color{0xFF295FCFU}, false);
+}
+
+void MainWindow::cancelAiRegionCaptureMode() {
+    if (!this->aiRegionCaptureMode) {
+        return;
+    }
+    this->aiRegionCaptureMode = false;
+    if (this->btnHeaderAi) {
+        gtk_style_context_remove_class(gtk_widget_get_style_context(this->btnHeaderAi), "ai-capture-active");
+        gtk_widget_queue_draw(this->btnHeaderAi);
+    }
+    if (this->xournal && this->xournal->getCursor()) {
+        this->xournal->getCursor()->updateCursor();
+    }
+}
+
 void MainWindow::refreshAnnotationsSidebar() {
     if (this->control && this->control->getSidebar()) {
         this->control->getSidebar()->refreshAnnotationsTab();
@@ -7856,9 +7979,14 @@ void MainWindow::startMiniInkAnim(double targetOpacity, double targetMarginTop, 
                                                                   baseTop - StudioDpi::dp(4.0, this->window)));
     (void)targetMarginTop;
 
+    if (!this->miniInkEventBox || !this->mainOverlayWidget) {
+        return;
+    }
     if (isReduceMotionEnabled() || durationMs <= 0.0) {
         this->miniInkOpacity = targetOpacity;
-        gtk_widget_set_opacity(this->miniInkEventBox, targetOpacity);
+        if (gtk_widget_get_realized(this->miniInkEventBox)) {
+            gtk_widget_set_opacity(this->miniInkEventBox, targetOpacity);
+        }
         gtk_widget_set_margin_top(this->miniInkEventBox, static_cast<gint>(std::lround(resolvedTargetTop)));
         if (targetOpacity <= 0.01) {
             this->miniInkVisible = false;
@@ -8573,6 +8701,9 @@ void MainWindow::startTopPillSlideAnim(bool show, bool immediate) {
     if (!this->topPillShelf || !this->canvasOverlayWidget) {
         return;
     }
+    if (!this->topPillShelf || !this->canvasOverlayWidget) {
+        return;
+    }
     this->topPillTargetVisible = show;
     stopTopPillSlideAnim();
 
@@ -8581,7 +8712,9 @@ void MainWindow::startTopPillSlideAnim(bool show, bool immediate) {
     if (immediate) {
         this->topPillAnimOpacity = targetOpacity;
         this->topPillAnimMargin = targetMargin;
-        gtk_widget_set_opacity(this->topPillShelf, targetOpacity);
+        if (gtk_widget_get_realized(this->topPillShelf)) {
+            gtk_widget_set_opacity(this->topPillShelf, targetOpacity);
+        }
         gtk_widget_set_margin_top(this->topPillShelf, static_cast<gint>(std::lround(targetMargin)));
         gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->topPillShelf, !show);
         gtk_widget_set_visible(this->topPillShelf, show);

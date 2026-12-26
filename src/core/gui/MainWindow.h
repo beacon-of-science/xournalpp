@@ -129,6 +129,9 @@ public:
     void refreshAnnotationsSidebar();
     void refreshModeSegment();
     bool isSpacePanHeld() const { return spacePanHeld; }
+    void startAiRegionCaptureMode();
+    void cancelAiRegionCaptureMode();
+    bool isAiRegionCaptureMode() const { return aiRegionCaptureMode; }
 
     void toggleStudioMode();
     void toggleDarkTheme();
@@ -526,6 +529,8 @@ private:
     gint64 targetPulseStartUs = 0;
     guint targetPulseTickId = 0;
     GtkWidget* btnHeaderTranslate = nullptr;
+    GtkWidget* btnHeaderAi = nullptr;
+    bool aiRegionCaptureMode = false;
     std::unique_ptr<AcademicTranslatePopover> translatePopover;
     GtkWidget* jumpBackChipBtn = nullptr;
     guint jumpBackHideTimerId = 0;

@@ -231,10 +231,12 @@ button.header-win-ctrl-btn {
 }
 
 .modern-header-bar.header-ultra-compact button.modern-header-btn,
-.modern-header-bar.header-ultra-compact button.header-brand-btn {
+.modern-header-bar.header-ultra-compact button.header-brand-btn,
+.modern-header-bar.header-ultra-compact button.header-translate-btn,
+.modern-header-bar.header-ultra-compact button.header-ai-btn {
     min-width: 34px;
     min-height: 36px;
-    padding: 3px;
+    padding: 3px 5px;
     margin: 0 1px;
 }
 
@@ -2427,8 +2429,41 @@ button.header-translate-btn {
     transition: background-color 120ms ease;
 }
 
-button.header-translate-btn:hover {
+button.header-translate-btn:hover,
+button.header-ai-btn:hover {
     background-color: rgba(36, 52, 74, 0.08);
+}
+
+button.header-ai-btn {
+    min-width: 42px;
+    min-height: 42px;
+    padding: 0 9px;
+    margin-right: 2px;
+    border-radius: 10px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    transition: background-color 140ms ease;
+}
+
+button.header-ai-btn.ai-capture-active {
+    background-color: #E7EFFF;
+    box-shadow: inset 0 0 0 1px rgba(41, 95, 207, 0.35);
+}
+
+window.darkMode button.header-ai-btn {
+    background-color: transparent;
+    border: none;
+}
+
+window.darkMode button.header-ai-btn:hover {
+    background-color: rgba(122, 167, 255, 0.14);
+}
+
+window.darkMode button.header-ai-btn.ai-capture-active {
+    background-color: rgba(75, 128, 238, 0.25);
+    box-shadow: inset 0 0 0 1px rgba(130, 173, 255, 0.45);
 }
 
 window.darkMode button.header-translate-btn {
@@ -2523,9 +2558,9 @@ button.pdf-sel-translate-btn {
     background-image: none;
     color: #FFFFFF;
     border-radius: 10px;
-    padding: 6px 18px;
-    min-height: 42px;
-    font-size: 16.5px;
+    padding: 5px 15px;
+    min-height: 38px;
+    font-size: 15px;
     font-weight: 600;
     border: none;
     box-shadow: none;
@@ -2533,6 +2568,415 @@ button.pdf-sel-translate-btn {
 
 button.pdf-sel-translate-btn:hover {
     background-color: #1F4FB2;
+}
+
+button.pdf-sel-ai-btn {
+    background-color: #ECF3FF;
+    background-image: none;
+    color: #1D4ED8;
+    border-radius: 10px;
+    padding: 5px 13px;
+    min-height: 38px;
+    font-size: 15px;
+    font-weight: 600;
+    border: 1px solid rgba(41, 95, 207, 0.20);
+    box-shadow: none;
+}
+
+button.pdf-sel-ai-btn:hover {
+    background-color: #DCE9FF;
+    border-color: rgba(41, 95, 207, 0.38);
+}
+
+window.darkMode button.pdf-sel-ai-btn {
+    background-color: rgba(75, 128, 238, 0.20);
+    color: #B8D0FF;
+    border-color: rgba(130, 173, 255, 0.28);
+}
+
+window.darkMode button.pdf-sel-ai-btn:hover {
+    background-color: rgba(75, 128, 238, 0.32);
+}
+
+/* =========================================================
+ * Integrated Dual-Mode Panel (译 速查 | ✦ AI 助手)
+ * ========================================================= */
+
+.panel-mode-seg {
+    background-color: #EEF2F7;
+    border-radius: 10px;
+    padding: 3px;
+}
+
+window.darkMode .panel-mode-seg {
+    background-color: #272F3E;
+}
+
+button.panel-mode-seg-btn {
+    min-height: 30px;
+    padding: 3px 11px;
+    border-radius: 8px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    color: #52627A;
+    font-size: 13.5px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.panel-mode-seg-btn:hover {
+    color: #1E293B;
+}
+
+button.panel-mode-seg-btn:checked {
+    background-color: #FFFFFF;
+    color: #1E40AF;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+}
+
+window.darkMode button.panel-mode-seg-btn {
+    color: #94A3B8;
+}
+
+window.darkMode button.panel-mode-seg-btn:hover {
+    color: #E2E8F0;
+}
+
+window.darkMode button.panel-mode-seg-btn:checked {
+    background-color: #1B212B;
+    color: #A8C7FF;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35);
+}
+
+button.ai-provider-chip {
+    min-height: 28px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #EEF2F9;
+    color: #334155;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    box-shadow: none;
+}
+
+button.ai-provider-chip:hover {
+    background-color: #E2EAF8;
+    color: #1D4ED8;
+}
+
+button.ai-provider-chip.needs-key {
+    background-color: #FEF3C7;
+    color: #92400E;
+    border-color: rgba(217, 119, 6, 0.32);
+}
+
+window.darkMode button.ai-provider-chip {
+    background-color: #283142;
+    color: #CBD5E1;
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+window.darkMode button.ai-provider-chip.needs-key {
+    background-color: rgba(217, 119, 6, 0.22);
+    color: #FCD34D;
+    border-color: rgba(251, 191, 36, 0.35);
+}
+
+.ai-body-box {
+    padding-top: 2px;
+}
+
+.ai-config-drawer {
+    background-color: #F6F8FC;
+    border: 1px solid #DDE5F0;
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+window.darkMode .ai-config-drawer {
+    background-color: #242B38;
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+label.ai-cfg-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #1E293B;
+}
+
+window.darkMode label.ai-cfg-title {
+    color: #F1F5F9;
+}
+
+label.ai-cfg-lbl {
+    font-size: 13px;
+    font-weight: 600;
+    color: #475569;
+}
+
+window.darkMode label.ai-cfg-lbl {
+    color: #CBD5E1;
+}
+
+label.ai-cfg-hint {
+    font-size: 12px;
+    color: #64748B;
+}
+
+window.darkMode label.ai-cfg-hint {
+    color: #94A3B8;
+}
+
+.ai-provider-combo button {
+    min-height: 34px;
+    padding: 3px 10px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #FFFFFF;
+    color: #1E293B;
+    border: 1px solid #D5DEEC;
+    box-shadow: none;
+}
+
+.ai-provider-combo button:hover {
+    background-color: #F4F7FC;
+    border-color: #93B4E8;
+}
+
+window.darkMode .ai-provider-combo button {
+    background-color: #202735;
+    color: #E2E8F0;
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+window.darkMode .ai-provider-combo button:hover {
+    background-color: #2A3344;
+    border-color: rgba(130, 173, 255, 0.40);
+}
+
+button.ai-adv-toggle {
+    min-height: 24px;
+    padding: 1px 4px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    color: #475569;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.ai-adv-toggle:hover {
+    color: #1D4ED8;
+}
+
+window.darkMode button.ai-adv-toggle {
+    color: #94A3B8;
+}
+
+label.ai-test-status {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #64748B;
+}
+
+label.ai-test-status.status-ok {
+    color: #138563;
+}
+
+label.ai-test-status.status-err {
+    color: #C93B34;
+}
+
+window.darkMode label.ai-test-status.status-ok {
+    color: #48D996;
+}
+
+window.darkMode label.ai-test-status.status-err {
+    color: #FF779D;
+}
+
+button.ai-chip-btn {
+    min-height: 29px;
+    padding: 2px 8px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #F2F5FA;
+    color: #24344A;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    box-shadow: none;
+}
+
+button.ai-chip-btn:hover {
+    background-color: #E7EFFF;
+    color: #1D4ED8;
+    border-color: rgba(41, 95, 207, 0.34);
+}
+
+button.ai-chip-primary {
+    min-height: 29px;
+    padding: 2px 8px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #EAF2FF;
+    color: #1D4ED8;
+    border: 1px solid rgba(41, 95, 207, 0.28);
+    box-shadow: none;
+}
+
+button.ai-chip-primary:hover {
+    background-color: #D8E7FF;
+}
+
+window.darkMode button.ai-chip-btn {
+    background-color: #272F3F;
+    color: #DCE5F2;
+    border-color: rgba(255, 255, 255, 0.11);
+}
+
+window.darkMode button.ai-chip-btn:hover {
+    background-color: rgba(75, 128, 238, 0.22);
+    color: #B8D0FF;
+}
+
+window.darkMode button.ai-chip-primary {
+    background-color: rgba(59, 118, 246, 0.24);
+    color: #A8C7FF;
+    border-color: rgba(130, 173, 255, 0.34);
+}
+
+label.ai-quote-strip {
+    padding: 6px 10px;
+    border-left: 3px solid #295FCF;
+    background-color: #F4F7FC;
+    border-radius: 0 8px 8px 0;
+    color: #334155;
+    font-size: 13px;
+}
+
+window.darkMode label.ai-quote-strip {
+    border-left-color: #7AA7FF;
+    background-color: #242C3A;
+    color: #CBD5E1;
+}
+
+.ai-thumb-card {
+    background-color: #F4F7FC;
+    border: 1px solid #E1E8F2;
+    border-radius: 10px;
+    padding: 6px;
+}
+
+window.darkMode .ai-thumb-card {
+    background-color: #242C3A;
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+textview.ai-transcript-view,
+textview.ai-transcript-view text {
+    background-color: transparent;
+    color: #1E293B;
+    font-size: 14.5px;
+    border-radius: 0;
+}
+
+window.darkMode textview.ai-transcript-view,
+window.darkMode textview.ai-transcript-view text {
+    background-color: transparent;
+    color: #E2E8F0;
+}
+
+.ai-page-jump-row {
+    padding-top: 2px;
+}
+
+label.ai-jump-lbl {
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748B;
+}
+
+button.ai-page-jump-chip {
+    min-height: 24px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #EBF2FF;
+    color: #1D4ED8;
+    border: 1px solid rgba(41, 95, 207, 0.24);
+    box-shadow: none;
+}
+
+button.ai-page-jump-chip:hover {
+    background-color: #D7E6FF;
+}
+
+window.darkMode button.ai-page-jump-chip {
+    background-color: rgba(75, 128, 238, 0.22);
+    color: #A8C7FF;
+    border-color: rgba(130, 173, 255, 0.30);
+}
+
+entry.ai-prompt-entry {
+    min-height: 36px;
+    padding: 4px 10px;
+    border-radius: 10px;
+    font-size: 14px;
+    background-color: #F8FAFD;
+    border: 1px solid #D5DEEC;
+}
+
+entry.ai-prompt-entry:focus {
+    border-color: #295FCF;
+    background-color: #FFFFFF;
+}
+
+window.darkMode entry.ai-prompt-entry {
+    background-color: #252C3A;
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #F1F5F9;
+}
+
+button.ai-stop-btn {
+    background-color: #C93B34;
+    color: #FFFFFF;
+}
+
+button.ai-stop-btn:hover {
+    background-color: #A92C26;
+}
+
+button.ai-link-btn {
+    min-height: 30px;
+    border-radius: 8px;
+    padding: 3px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #EEF4FF;
+    color: #1D4ED8;
+    border: none;
+    box-shadow: none;
+}
+
+button.ai-link-btn:hover {
+    background-color: #DCE9FF;
+}
+
+window.darkMode button.ai-link-btn {
+    background-color: rgba(75, 128, 238, 0.20);
+    color: #A8C7FF;
 }
 
 button.pdf-sel-action-btn {

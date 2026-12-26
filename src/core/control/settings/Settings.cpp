@@ -611,6 +611,16 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->translateConfig.youdaoAppKey = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateYoudaoSecretEnc")) == 0) {
         this->translateConfig.youdaoSecretEnc = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantProvider")) == 0) {
+        this->translateConfig.aiProvider = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantApiBase")) == 0) {
+        this->translateConfig.aiApiBase = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantTextModel")) == 0) {
+        this->translateConfig.aiTextModel = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantVisionModel")) == 0) {
+        this->translateConfig.aiVisionModel = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantApiKeyEnc")) == 0) {
+        this->translateConfig.aiApiKeyEnc = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlightPosition")) == 0) {
         this->highlightPosition = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("cursorHighlightColor")) == 0) {
@@ -1374,6 +1384,11 @@ void Settings::save() {
     saveProperty("translateBaiduSecretEnc", this->translateConfig.baiduSecretEnc.c_str(), root);
     saveProperty("translateYoudaoAppKey", this->translateConfig.youdaoAppKey.c_str(), root);
     saveProperty("translateYoudaoSecretEnc", this->translateConfig.youdaoSecretEnc.c_str(), root);
+    saveProperty("aiAssistantProvider", this->translateConfig.aiProvider.c_str(), root);
+    saveProperty("aiAssistantApiBase", this->translateConfig.aiApiBase.c_str(), root);
+    saveProperty("aiAssistantTextModel", this->translateConfig.aiTextModel.c_str(), root);
+    saveProperty("aiAssistantVisionModel", this->translateConfig.aiVisionModel.c_str(), root);
+    saveProperty("aiAssistantApiKeyEnc", this->translateConfig.aiApiKeyEnc.c_str(), root);
 
     SAVE_BOOL_PROP(disableScrollbarFadeout);
     SAVE_BOOL_PROP(disableAudio);

@@ -446,6 +446,12 @@ public:
         std::string baiduSecretEnc;
         std::string youdaoAppKey;
         std::string youdaoSecretEnc;
+        // Independent AI Academic Assistant configuration (zero-impact on free translate/dict mode)
+        std::string aiProvider = "siliconflow";  // siliconflow|gemini|qwen|deepseek|ollama|custom_openai
+        std::string aiApiBase;
+        std::string aiTextModel;
+        std::string aiVisionModel;
+        std::string aiApiKeyEnc;
     };
 
     const TranslateConfig& getTranslateConfig() const;

@@ -31,6 +31,12 @@ public:
     /// Builds a complete context bundle for the given document, page and selection.
     DocumentContextSnapshot buildSnapshot(Document* doc, size_t pageNr, const std::string& selectedText);
 
+    /// Builds a bounded (<=14KB) multi-page digest with outline & [P.x] anchors for full-doc AI summary.
+    std::string buildDocumentSummaryDigest(Document* doc, size_t* outTotalPages = nullptr);
+
+    /// Extracts text for a single page (0-based pageIdx); renders PNG base64 fallback for scanned/handwritten pages.
+    std::string extractPageDigest(Document* doc, size_t pageIdx, std::string* outRenderedPngBase64 = nullptr);
+
     /// Records a user-pinned terminology translation for the current document session (max 24 entries).
     void pinTerm(const std::string& docKey, const std::string& term, const std::string& translation);
 

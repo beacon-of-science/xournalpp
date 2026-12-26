@@ -238,7 +238,7 @@ void Sidebar::showDockedTranslation(GtkWidget* panel) {
     if (this->sidebarStack) {
         gtk_widget_hide(this->sidebarStack);
     }
-    gtk_widget_show_all(panel);
+    gtk_widget_show(panel);
 }
 
 void Sidebar::hideDockedTranslation() {

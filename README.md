@@ -26,7 +26,7 @@
 
 > **English Summary & Upstream Attribution**
 >
-> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking, bilingual academic paper reading, and seamless Windows PDF annotation workflows. Highlights in `v1.3.8-studio.2` include: a dual **Handwriting / Reader** segmented workspace with SmartInk stylus quick-bar, **in-place bidirectional PDF `/Subtype /Ink` & text-markup persistence** plus a unified Annotations Center, a zero-key **70,000+ entry offline science dictionary** with local SQLite cache and EN↔ZH contextual translation (Baidu / Youdao / OpenAI-compatible streaming LLM / Ollama), dual independent pen/highlighter palettes with **Multiply** compositing and selectable **Flat / Round highlighter tips**, a rewritten **single-stroke shape recognizer**, 4 eye-care reading paper themes, **high-refresh adaptive scroll pacing** with non-blocking PDF cache eviction, a 3-state floating HUD, dynamic `100%–250%+` DPI scaling, full non-ASCII/CJK install path support, and native Windows 10/11 Aero Snap &amp; Win11 Snap Layout flyout.
+> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking, bilingual academic paper reading, and seamless Windows PDF annotation workflows. Highlights in `v1.3.8-studio.3` include: a **zero-bloat cloud-API multimodal AI Academic Assistant** (full-document summary with clickable `[↗ P.x]` jump chips, page explanation with rendered fallback for scanned/handwritten pages, contextual selection Q&amp;A, and composite PDF + handwriting region capture via `Alt+drag` or single-shot capture across 6 OpenAI-compatible presets with Windows DPAPI key encryption), a dual **Handwriting / Reader** segmented workspace with SmartInk stylus quick-bar, **in-place bidirectional PDF `/Subtype /Ink` &amp; text-markup persistence** plus a unified Annotations Center, a zero-key **70,000+ entry offline science dictionary** with local SQLite cache and EN↔ZH contextual translation (Baidu / Youdao / OpenAI-compatible streaming LLM / Ollama), dual independent pen/highlighter palettes with **Multiply** compositing and selectable **Flat / Round highlighter tips**, a rewritten **single-stroke shape recognizer**, 4 eye-care reading paper themes, **high-refresh adaptive scroll pacing** with non-blocking PDF cache eviction, a 3-state floating HUD, dynamic `100%–250%+` DPI scaling, full non-ASCII/CJK install path support, and native Windows 10/11 Aero Snap &amp; Win11 Snap Layout flyout.
 >
 > Huge thanks to the Xournal++ Core Team and original Xournal contributors. **Please do NOT report bugs or request features for this fork in the upstream `xournalpp/xournalpp` repository** — open issues [here](https://github.com/beacon-of-science/xournalpp/issues) instead.
 
@@ -45,6 +45,21 @@
 ### 荧光笔不透明度（20%～70%）与实时正片叠底预览
 
 ![Xournal++ Studio 荧光笔不透明度调参卡片](readme/studio-palette-popover.png)
+
+### 多模态 AI 学术助手 · 框选识图查错与左侧栏全文导读
+
+<table>
+  <tr>
+    <td align="center" width="52%">
+      <img src="readme/studio-ai-vision.png" alt="多模态 AI 框选提问与手写步骤查错" /><br/>
+      <sub>框选原题与手写演算双层合成识图查错（含 ↻ 重框与 LaTeX 公式块）</sub>
+    </td>
+    <td align="center" width="48%">
+      <img src="readme/studio-ai-dock.png" alt="左侧栏停靠全文导读与页码跳转胶囊" /><br/>
+      <sub>左侧栏停靠全文导读（含 Cambria Math 算子渲染与 [↗ P.x] 跳转胶囊）</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -65,7 +80,16 @@
 - 同时支持 **百度翻译**、**有道翻译**、**OpenAI 兼容流式 LLM 接口**及本地 **Ollama**，自动识别中英互译（EN↔ZH）并严格保持目标语种与缓存键一致。
 - 提供**悬浮对照卡片**（未钉住时滚动或数位笔落笔自动收起，避免遮挡新页面）与**侧栏停靠（Dock）**两种视图，内置一键隐私开关；右上角悬浮搜索卡完整支持中文输入法（IME）、跨页绿色结果高亮与清空自动收起。
 
-### 4. 钢笔 / 荧光笔双色板与「平头 / 圆头」荧光笔自由选型
+### 4. 多模态 AI 学术助手（纯云端 API · 轻薄本零负担）
+- **零额外体积膨胀**：不捆绑任何本地大模型权重或新增第三方 DLL，100% 复用 Windows 原生 `WinHTTP`、`DPAPI` 密钥加密、`Cairo` 与 `GTK3`；与原有免 Key 7 万词离线/速查翻译完全独立并存，互不干扰。
+- **双态统一面板（`译 速查 | ✦ AI 助手`）**：支持顶栏 `✦` 按钮 / `Ctrl+J` 唤醒，支持悬浮卡片与左侧栏停靠（Dock）两种形态并随浅色 / 深色主题动态切换富文本公式配色（含 `Cambria Math` 数学算子回退）。
+- **三大核心学习工作流**：
+  - **全文导读 & 本页精讲**：自动抽样目录书签、首页、末页及代表页生成结构化导读，并附可点击 `[↗ P.x]` 页码跳转胶囊；本页文字过少（纯扫描或手写页）时自动渲染含笔迹高清图交给视觉模型讲解。
+  - **划词随手问 & 连续追问**：阅读模式划词浮条紧邻 `[翻译]` 提供 `[✦ 问 AI]`（快捷键 `Q` / `Ctrl+Shift+Q`），自动挂载文档背景与局部上下文，提供 `讲通俗点` / `推导逻辑` / `举个例子` 快捷芯片与流式停止（`■ 停止`）。
+  - **框选公式/图表/手写查错**：支持 `Alt+拖拽` 或点击「框选提问」（单次零键盘模式，`Esc` 取消），将 PDF 底图、高亮标记与所有可见手写图层合成在同一张高清 PNG 中（支持空白手写页），提供 `解析公式` / `检查手写` / `提取 LaTeX` 快捷芯片与一键存为本页便签。
+- **6 大 OpenAI 兼容预设与本机加密**：内置硅基流动（推荐默认：DeepSeek-V3 + Qwen2.5-VL-72B）、Google Gemini（`gemini-2.5-flash`）、阿里云百炼（`qwen-plus` + `qwen-vl-max`）、DeepSeek 官方（仅文本，发图时自动友好拦截提示）、本地 Ollama（免 Key 端口）与自定义 OpenAI；内联配置抽屉支持 `测试连接`（含毫秒耗时与 HTTP 401/402/403/404/429 中文说明），API Key 采用 **Windows DPAPI** 本机加密保存，绝不明文落盘。
+
+### 5. 钢笔 / 荧光笔双色板与「平头 / 圆头」荧光笔自由选型
 - **双色系独立记忆**：钢笔（圆形色块，默认墨黑 `#222F40`）与荧光笔（圆角矩形色块）分别记忆各自的颜色与粗细，互不干扰，切换时带 `150ms` RGB 渐变与形态缩放过渡。
 - **暖→冷 6 色荧光笔预设**：
   | 颜色 | 色值 | 推荐用途 |
@@ -82,11 +106,11 @@
   - **圆头模式（Round）**：经典圆润胶囊轨迹、工具栏**圆头胶囊**粗细预览与画布圆形光标。
 - **线型联动与橡皮自动隐藏**：粗细按钮实时跟随当前选中色绘制；切换到橡皮擦时自动隐藏线型选择区与前置分隔线；开启直线模式后，画布工具岛下方显示可点击的 `直线绘制 · 钢笔 / 荧光笔 ×` 胶囊并切换为带当前色指示的十字准星光标（点胶囊、再点画笔或按 `Esc` 退出）。
 
-### 5. 全新单笔几何识别引擎与护眼纸色主题
+### 6. 全新单笔几何识别引擎与护眼纸色主题
 - 重写一笔成型几何识别算法，支持**直线、单翼/双翼一笔箭头、矩形、正圆、椭圆、折线与直角三角形**（轴对齐直角三角形精准保持 90°，停顿吸附不污染原有笔宽，配备图形快捷面板与动态图形图标）。
 - 新增 **4 款阅读护眼纸色**：原白 / 象牙白（`#FFFEFA`）/ 暖米白（`#F8F3E8`）/ 雾灰白（`#F1F3F5`），与手写纸张样式及深浅色主题无缝联动。
 
-### 6. 高刷流畅滚动、三态悬浮 HUD 与 Windows 10/11 原生高分屏体验
+### 7. 高刷流畅滚动、三态悬浮 HUD 与 Windows 10/11 原生高分屏体验
 - **自适应高刷滚动与异步缓存**：滚动期间维持帧时钟泵、四边窄条阴影无损加速（亮/暗背景逐像素一致，显著降低合成耗时）、`PdfCache` 非阻塞延迟淘汰（避免扫描版 PDF 跨页锁竞争卡死主线程）与首页顶部留白精确锚定。
 - **三态悬浮页码/缩放 HUD**：右下角支持完整展开、紧凑胶囊与窄窗自动折叠三种形态。
 - **动态高分屏与窄窗自适应**：`100%～250%+` 动态 DPI UI 缩放；顶栏支持多级紧凑折叠，窗口可流畅收窄至 `860×660`。
@@ -97,7 +121,7 @@
 
 ## 下载与使用（Windows 10/11 x64）
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.2-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.3-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装、已随附全部 GTK3 / Poppler / QPDF / SQLite / Fontconfig 运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选始终使用。

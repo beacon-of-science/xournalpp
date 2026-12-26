@@ -47,6 +47,24 @@ const std::vector<ProviderPreset> kPresets = {
          true, false},
 };
 
+const std::vector<AiProviderPreset> kAiPresets = {
+        {"siliconflow", "硅基流动（推荐 · 单 Key 双模型）", "硅基流动",
+         "https://api.siliconflow.cn/v1/chat/completions", "deepseek-ai/DeepSeek-V3",
+         "Qwen/Qwen2.5-VL-72B-Instruct", true, true},
+        {"gemini", "Google Gemini", "Gemini",
+         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash",
+         "gemini-2.5-flash", true, true},
+        {"qwen", "阿里云百炼（通义千问）", "通义千问",
+         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus", "qwen-vl-max", true,
+         true},
+        {"deepseek", "DeepSeek 官方（仅文本）", "DeepSeek", "https://api.deepseek.com/chat/completions",
+         "deepseek-chat", "", false, true},
+        {"ollama", "本地 Ollama（免 Key 端口）", "Ollama", "http://127.0.0.1:11434/v1/chat/completions",
+         "qwen3-vl:4b", "qwen3-vl:4b", true, false},
+        {"custom_openai", "自定义 OpenAI 接口", "自定义", "https://api.openai.com/v1/chat/completions", "gpt-4o-mini",
+         "gpt-4o-mini", true, false},
+};
+
 std::string jsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -1159,6 +1177,8 @@ void TranslationEngine::cancel() {
 #endif
     std::lock_guard<std::mutex> uiLk(this->state->uiMu);
     this->state->pendingDelta.clear();
+    this->state->hasSourceInfo = false;
+    this->state->pendingSourceBadge.clear();
     this->state->hasFinal = false;
     this->state->hasError = false;
 }
@@ -1186,6 +1206,8 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                     return G_SOURCE_REMOVE;
                 }
                 std::string delta;
+                bool doSourceInfo = false;
+                std::string pendingSrcBadge;
                 bool doDone = false;
                 std::string finalTxt;
                 bool usedCtx = false;
@@ -1202,6 +1224,11 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                         return G_SOURCE_REMOVE;
                     }
                     delta.swap(s->pendingDelta);
+                    if (s->hasSourceInfo) {
+                        doSourceInfo = true;
+                        pendingSrcBadge.swap(s->pendingSourceBadge);
+                        s->hasSourceInfo = false;
+                    }
                     if (s->hasFinal) {
                         doDone = true;
                         finalTxt.swap(s->finalText);
@@ -1218,6 +1245,9 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                     cbs = s->callbacks;
                 }
 
+                if (doSourceInfo && !pendingSrcBadge.empty() && cbs.onSourceInfo) {
+                    cbs.onSourceInfo(pendingSrcBadge);
+                }
                 if (!delta.empty() && cbs.onDelta) {
                     cbs.onDelta(delta);
                 }
@@ -1234,6 +1264,19 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                 return G_SOURCE_REMOVE;
             },
             payload, [](gpointer ptr) { delete static_cast<Payload*>(ptr); });
+}
+
+void TranslationEngine::emitSourceInfo(const std::shared_ptr<SharedState>& st, uint64_t gen,
+                                       const std::string& sourceBadge) {
+    if (st->activeGen.load() != gen || sourceBadge.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->uiMu);
+        st->hasSourceInfo = true;
+        st->pendingSourceBadge = sourceBadge;
+    }
+    scheduleFlushOnMain(st, gen);
 }
 
 void TranslationEngine::emitDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta) {
@@ -1764,6 +1807,381 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                                                     fullResponse);
         }
         emitDone(st, gen, fullResponse, usedCtx, preset.displayName);
+#endif
+    }).detach();
+}
+
+const std::vector<AiProviderPreset>& getAiProviderPresets() { return kAiPresets; }
+
+const AiProviderPreset& findAiProviderPreset(const std::string& providerId) {
+    for (const auto& p: kAiPresets) {
+        if (providerId == p.id) {
+            return p;
+        }
+    }
+    return kAiPresets.front();
+}
+
+namespace {
+
+std::string utf8SafeTruncate(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) {
+        return s;
+    }
+    size_t pos = maxBytes;
+    while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0U) == 0x80U) {
+        --pos;
+    }
+    return s.substr(0, pos);
+}
+
+bool extractSseDeltaField(const std::string& json, const std::string& fieldName, std::string& outDelta) {
+    outDelta.clear();
+    const size_t choicesPos = json.find("\"choices\"");
+    if (choicesPos != std::string::npos) {
+        size_t deltaKey = json.find("\"delta\"", choicesPos);
+        if (deltaKey != std::string::npos) {
+            size_t braceOpen = json.find('{', deltaKey + 7);
+            if (braceOpen != std::string::npos) {
+                size_t braceEnd = findMatchingJsonObjectEnd(json, braceOpen);
+                if (findJsonStringField(json, fieldName, outDelta, braceOpen, braceEnd)) {
+                    return true;
+                }
+            }
+        }
+        size_t msgKey = json.find("\"message\"", choicesPos);
+        if (msgKey != std::string::npos) {
+            size_t braceOpen = json.find('{', msgKey + 9);
+            if (braceOpen != std::string::npos) {
+                size_t braceEnd = findMatchingJsonObjectEnd(json, braceOpen);
+                if (findJsonStringField(json, fieldName, outDelta, braceOpen, braceEnd)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return findJsonStringField(json, fieldName, outDelta);
+}
+
+std::string buildAiSystemPrompt(AiTaskKind kind, const std::string& overview, const std::string& ctxSnippet) {
+    std::ostringstream oss;
+    oss << "你是嵌入在 Xournal++ Studio PDF 阅读与手写批注软件中的学术与理工学习助手。\n"
+        << "回答规范：\n"
+        << "- 默认使用清晰、自然的简体中文，直击要害，拒绝空泛套话；\n"
+        << "- 结构紧凑易读，可用 ## 小标题、**重点**、• 要点列表与 `行内公式/代码`（必要时用 $$公式块$$）；\n"
+        << "- 数学与物理推理尽量写出关键中间步骤，不确定处坦诚说明，不要臆造。";
+
+    switch (kind) {
+        case AiTaskKind::DocSummary:
+            oss << "\n当前任务：【全文导读】请基于文档目录与各页抽样内容，依次输出：\n"
+                << "1. ## 核心问题（1～2 句）\n"
+                << "2. ## 主要方法与关键概念（分点精炼）\n"
+                << "3. ## 关键结论与重点页\n"
+                << "凡提到具体章节或结论，请务必在句末附上 `[P.页码]` 锚点（例如 `[P.4]`），便于读者点击跳转。";
+            break;
+        case AiTaskKind::PageSummary:
+            oss << "\n当前任务：【本页精讲】请结合当前页内容（或渲染图片中的印刷与手写笔迹），用通俗清晰的语言梳理本页核心概念、推导主线与容易忽略的细节。";
+            break;
+        case AiTaskKind::VisionAsk:
+            oss << "\n当前任务：【框选识图与手写查错】所附截图可能同时包含印刷原题/公式/图表以及用户的手写演算笔迹（红/蓝/黑等墨水）。请先简要确认识别到的关键内容，再直接回应用户的具体问题；若是手写解题查错，请明确指出哪一步开始出错、为什么错以及正确的修正步骤。";
+            break;
+        case AiTaskKind::SelectionExplain:
+            oss << "\n当前任务：【划词精解与追问】用户正在阅读文档并选中了一段内容提问。请结合提供的文章背景与上下文，用准确又通俗的方式回答，并允许自然衔接后续追问。";
+            break;
+        case AiTaskKind::FreeChat:
+        case AiTaskKind::ConnectionTest:
+            break;
+    }
+
+    if (!overview.empty() && kind != AiTaskKind::DocSummary && kind != AiTaskKind::ConnectionTest) {
+        oss << "\n\n【文档背景摘录】\n" << utf8SafeTruncate(overview, 1200);
+    }
+    if (!ctxSnippet.empty() && kind == AiTaskKind::SelectionExplain) {
+        oss << "\n\n【当前选区上下文】\n" << utf8SafeTruncate(ctxSnippet, 1400);
+    }
+    return oss.str();
+}
+
+std::string formatAiHttpError(DWORD statusCode, const std::string& rawBody) {
+    std::string apiErr;
+    findJsonStringField(rawBody, "message", apiErr);
+    if (apiErr.empty()) {
+        apiErr = utf8SafeTruncate(rawBody, 220);
+    }
+    switch (statusCode) {
+        case 401:
+            return "鉴权失败（HTTP 401）：API Key 无效或已过期，请在模型配置中核对 Key。\n详情：" + apiErr;
+        case 402:
+            return "余额或额度不足（HTTP 402）：请检查服务商账户余额，或切换其他可用预设。\n详情：" + apiErr;
+        case 403:
+            return "访问被拒绝（HTTP 403）：当前 Key 可能无权调用所选模型。\n详情：" + apiErr;
+        case 404:
+            return "接口或模型不存在（HTTP 404）：请检查 API 地址与模型名称是否正确。\n详情：" + apiErr;
+        case 429:
+            return "请求过于频繁或配额已满（HTTP 429）：请稍后重试或切换其他模型。\n详情：" + apiErr;
+        default:
+            return "接口返回 HTTP " + std::to_string(statusCode) + "：" + apiErr;
+    }
+}
+
+}  // namespace
+
+void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle callbacks) {
+    cancel();
+    const uint64_t gen = this->state->activeGen.load();
+    {
+        std::lock_guard<std::mutex> lk(this->state->uiMu);
+        this->state->callbacks = std::move(callbacks);
+    }
+
+    auto st = this->state;
+    std::thread([st, gen, req = std::move(req)]() mutable {
+#ifndef _WIN32
+        emitError(st, gen, "当前构建环境暂未启用 WinHTTP 网络传输。", false);
+        return;
+#else
+        const auto& preset = findAiProviderPreset(req.config.aiProvider);
+        auto isCancelled = [&]() { return st->activeGen.load() != gen; };
+        auto setHandle = [&](HINTERNET h) -> std::shared_ptr<HttpCancelToken> {
+            auto tok = std::make_shared<HttpCancelToken>();
+            tok->handle = h;
+            bool closeNow = false;
+            {
+                std::lock_guard<std::mutex> lk(st->handleMu);
+                if (isCancelled()) {
+                    closeNow = true;
+                } else {
+                    st->activeHttpToken = tok;
+                }
+            }
+            if (closeNow) {
+                closeHttpTokenOnce(tok);
+            }
+            return tok;
+        };
+
+        std::string apiKey;
+        bool decOk = true;
+        if (!req.config.aiApiKeyEnc.empty()) {
+            decOk = TranslateCrypto::decryptSecret(req.config.aiApiKeyEnc, apiKey);
+        } else if (!req.config.llmApiKeyEnc.empty() && req.config.aiProvider == req.config.provider) {
+            decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
+        }
+        if (preset.requiresKey && (!decOk || apiKey.empty())) {
+            TranslateCrypto::secureZero(apiKey);
+            emitError(st, gen,
+                      decOk ? (std::string("尚未配置 ") + preset.shortLabel +
+                               " 的 API Key。请在上方「模型设置」填写并保存 Key（或切换本地 Ollama 免 Key 端口）。")
+                            : "当前设备无法解密已保存的 API Key，请重新输入保存。",
+                      true);
+            return;
+        }
+
+        // Only inspect the latest user turn for vision capability & only upload the newest image bytes
+        size_t lastImageTurnIdx = std::string::npos;
+        size_t lastUserTurnIdx = std::string::npos;
+        for (size_t i = 0; i < req.history.size(); ++i) {
+            if (req.history[i].role != "assistant") {
+                lastUserTurnIdx = i;
+                if (!req.history[i].imagePngBase64.empty()) {
+                    lastImageTurnIdx = i;
+                }
+            }
+        }
+        const bool currentTurnHasImage =
+                (lastUserTurnIdx != std::string::npos && !req.history[lastUserTurnIdx].imagePngBase64.empty());
+        const bool hasImage = currentTurnHasImage;
+        if (hasImage && !preset.supportsVision && req.config.aiVisionModel.empty()) {
+            TranslateCrypto::secureZero(apiKey);
+            emitError(st, gen,
+                      std::string(preset.shortLabel) +
+                              " 官方接口暂不支持图片识别，请在模型设置中切换至「硅基流动」「Google Gemini」或「通义千问」。",
+                      true);
+            return;
+        }
+
+        const std::string url = !req.config.aiApiBase.empty() ? req.config.aiApiBase : preset.defaultBaseUrl;
+        std::string model = hasImage ? (!req.config.aiVisionModel.empty() ? req.config.aiVisionModel
+                                                                          : preset.defaultVisionModel)
+                                     : (!req.config.aiTextModel.empty() ? req.config.aiTextModel
+                                                                        : preset.defaultTextModel);
+        if (model.empty()) {
+            model = hasImage ? preset.defaultVisionModel : preset.defaultTextModel;
+        }
+        if (model.empty()) {
+            TranslateCrypto::secureZero(apiKey);
+            emitError(st, gen, "未指定模型名称，请在高级参数中填写模型名。", true);
+            return;
+        }
+
+        std::vector<std::wstring> headers = {L"Content-Type: application/json"};
+        if (req.taskKind != AiTaskKind::ConnectionTest) {
+            headers.push_back(L"Accept: text/event-stream");
+        }
+        if (!apiKey.empty()) {
+            headers.push_back(L"Authorization: Bearer " + utf8ToWide(apiKey));
+        }
+        TranslateCrypto::secureZero(apiKey);
+
+        // Connection test (fast non-streaming ping)
+        if (req.taskKind == AiTaskKind::ConnectionTest) {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::ostringstream pingBody;
+            pingBody << "{\"model\":\"" << jsonEscape(model)
+                     << "\",\"stream\":false,\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"回复 OK\"}]}";
+            std::string rawResp;
+            DWORD statusCode = 0;
+            std::string errMsg;
+            const bool ok = runWinHttpPost(
+                    url, headers, pingBody.str(),
+                    [&](const char* d, size_t n) {
+                        rawResp.append(d, n);
+                        return rawResp.size() < 16384;
+                    },
+                    setHandle, isCancelled, statusCode, errMsg, 12000);
+            if (isCancelled()) return;
+            if (statusCode >= 400) {
+                emitError(st, gen, formatAiHttpError(statusCode, rawResp),
+                          statusCode == 401 || statusCode == 402 || statusCode == 403 || statusCode == 404);
+                return;
+            }
+            if (!ok && !errMsg.empty()) {
+                emitError(st, gen, errMsg, false);
+                return;
+            }
+            std::string content;
+            const bool hasContent = extractSseDeltaField(rawResp, "content", content) ||
+                                    extractSseDeltaField(rawResp, "reasoning_content", content);
+            const bool hasChoicesJson = (rawResp.find("\"choices\"") != std::string::npos &&
+                                         rawResp.find('{') != std::string::npos);
+            const auto ms =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            if (statusCode == 200 && (hasContent || hasChoicesJson)) {
+                emitDone(st, gen, "✓ 已连通（" + std::to_string(ms) + " ms）· " + model, false,
+                         preset.shortLabel);
+            } else {
+                emitError(st, gen, "已连通地址但未收到合法 OpenAI JSON 响应，请核对 API 地址。", true);
+            }
+            return;
+        }
+
+        const std::string sysPrompt = buildAiSystemPrompt(req.taskKind, req.paperOverview, req.contextSnippet);
+        std::ostringstream body;
+        body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":true,\"temperature\":0.3,\"messages\":[";
+        body << "{\"role\":\"system\",\"content\":\"" << jsonEscape(sysPrompt) << "\"}";
+        for (size_t i = 0; i < req.history.size(); ++i) {
+            const auto& turn = req.history[i];
+            const std::string role = (turn.role == "assistant") ? "assistant" : "user";
+            body << ",{\"role\":\"" << role << "\",\"content\":";
+            if (role == "user" && !turn.imagePngBase64.empty() && i == lastImageTurnIdx &&
+                (preset.supportsVision || !req.config.aiVisionModel.empty())) {
+                body << "[{\"type\":\"text\",\"text\":\"" << jsonEscape(turn.text) << "\"},"
+                     << "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"
+                     << turn.imagePngBase64 << "\"}}]";
+            } else if (role == "user" && !turn.imagePngBase64.empty()) {
+                body << "\"" << jsonEscape("[历史选区截图]\n" + turn.text) << "\"";
+            } else {
+                body << "\"" << jsonEscape(turn.text) << "\"";
+            }
+            body << "}";
+        }
+        body << "]}";
+
+        const std::string activeBadge = std::string(preset.shortLabel) + " · " + model;
+        std::string sseLineBuffer;
+        std::string utf8TailBuffer;
+        std::string fullResponse;
+        std::string reasoningFallback;
+        std::string rawErrorBody;
+        bool notifiedThinking = false;
+        DWORD statusCode = 0;
+        std::string errMsg;
+
+        auto processLine = [&](const std::string& lineRaw) -> bool {
+            if (isCancelled()) return false;
+            std::string line = lineRaw;
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.rfind("data:", 0) == 0) {
+                std::string payload = line.substr(5);
+                if (!payload.empty() && payload.front() == ' ') {
+                    payload.erase(0, 1);
+                }
+                if (payload == "[DONE]") {
+                    return false;
+                }
+                std::string delta;
+                if (extractSseDeltaField(payload, "content", delta) && !delta.empty()) {
+                    fullResponse.append(delta);
+                    emitDelta(st, gen, delta);
+                    return true;
+                }
+                std::string reasoning;
+                if (extractSseDeltaField(payload, "reasoning_content", reasoning) && !reasoning.empty()) {
+                    reasoningFallback.append(reasoning);
+                    if (!notifiedThinking && fullResponse.empty()) {
+                        notifiedThinking = true;
+                        emitSourceInfo(st, gen, "思考推理中…");
+                    }
+                }
+            }
+            return true;
+        };
+
+        const bool httpOk = runWinHttpPost(
+                url, headers, body.str(),
+                [&](const char* data, size_t len) -> bool {
+                    if (statusCode >= 400) {
+                        rawErrorBody.append(data, len);
+                        return rawErrorBody.size() < 4096;
+                    }
+                    std::string safeChunk = splitValidUtf8Chunk(utf8TailBuffer, std::string(data, len));
+                    sseLineBuffer.append(safeChunk);
+                    size_t nl = 0;
+                    while ((nl = sseLineBuffer.find('\n')) != std::string::npos) {
+                        std::string oneLine = sseLineBuffer.substr(0, nl);
+                        sseLineBuffer.erase(0, nl + 1);
+                        if (!processLine(oneLine)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+                setHandle, isCancelled, statusCode, errMsg);
+
+        if (isCancelled()) return;
+        if (statusCode >= 400) {
+            emitError(st, gen, formatAiHttpError(statusCode, rawErrorBody),
+                      statusCode == 401 || statusCode == 402 || statusCode == 403 || statusCode == 404);
+            return;
+        }
+        if (!httpOk && !errMsg.empty()) {
+            emitError(st, gen, errMsg, false);
+            return;
+        }
+        if (!utf8TailBuffer.empty()) {
+            sseLineBuffer.append(splitValidUtf8Chunk(utf8TailBuffer, ""));
+        }
+        if (!sseLineBuffer.empty()) {
+            if (sseLineBuffer.rfind("data:", 0) == 0) {
+                processLine(sseLineBuffer);
+            } else if (fullResponse.empty()) {
+                std::string content;
+                if (extractSseDeltaField(sseLineBuffer, "content", content) && !content.empty()) {
+                    fullResponse = content;
+                    emitDelta(st, gen, content);
+                }
+            }
+        }
+        if (fullResponse.empty() && !reasoningFallback.empty()) {
+            fullResponse = reasoningFallback;
+        }
+        if (fullResponse.empty()) {
+            emitError(st, gen, "未收到有效 AI 回复，请检查模型名称与接口地址。", false);
+            return;
+        }
+        emitDone(st, gen, fullResponse, true, activeBadge);
 #endif
     }).detach();
 }

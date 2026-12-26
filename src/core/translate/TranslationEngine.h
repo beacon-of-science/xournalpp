@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "AcademicTextCleaner.h"
 #include "DocumentContextExtractor.h"
@@ -27,6 +28,45 @@ struct ProviderPreset {
 /// Returns all built-in provider presets (DeepSeek, Qwen, SiliconFlow, Baidu, Youdao, Ollama, Custom).
 const std::vector<ProviderPreset>& getProviderPresets();
 const ProviderPreset& findProviderPreset(const std::string& providerId);
+
+struct AiProviderPreset {
+    const char* id;
+    const char* displayName;
+    const char* shortLabel;
+    const char* defaultBaseUrl;
+    const char* defaultTextModel;
+    const char* defaultVisionModel;
+    bool supportsVision;
+    bool requiresKey;
+};
+
+/// Returns all built-in OpenAI-compatible AI Assistant presets.
+const std::vector<AiProviderPreset>& getAiProviderPresets();
+const AiProviderPreset& findAiProviderPreset(const std::string& providerId);
+
+enum class AiTaskKind {
+    SelectionExplain,
+    VisionAsk,
+    PageSummary,
+    DocSummary,
+    FreeChat,
+    ConnectionTest,
+};
+
+struct AiChatTurn {
+    std::string role;            // "user" | "assistant"
+    std::string text;            // Full payload sent to the model API (may include document digest/context)
+    std::string displayText;     // Optional concise text shown in UI transcript bubble (falls back to `text`)
+    std::string imagePngBase64;  // Optional PNG base64 (PDF + handwriting overlay)
+};
+
+struct AiChatRequest {
+    Settings::TranslateConfig config;
+    AiTaskKind taskKind = AiTaskKind::FreeChat;
+    std::string paperOverview;
+    std::string contextSnippet;
+    std::vector<AiChatTurn> history;
+};
 
 struct TranslationRequest {
     Settings::TranslateConfig config;
@@ -66,6 +106,9 @@ public:
     /// Starts a translation request on a background thread. All callbacks run strictly on the GTK main thread.
     void start(TranslationRequest req, TranslationCallbackBundle callbacks);
 
+    /// Starts a multi-turn multimodal OpenAI-compatible AI assistant chat/summary/test request on a background thread.
+    void startAiChat(AiChatRequest req, TranslationCallbackBundle callbacks);
+
 private:
     struct SharedState {
         std::atomic<uint64_t> activeGen{0};
@@ -75,6 +118,8 @@ private:
         std::mutex uiMu;
         bool idleScheduled = false;
         std::string pendingDelta;
+        bool hasSourceInfo = false;
+        std::string pendingSourceBadge;
         bool hasFinal = false;
         std::string finalText;
         bool finalUsedContext = false;
@@ -90,6 +135,7 @@ private:
     std::shared_ptr<SharedState> state;
 
     static void scheduleFlushOnMain(const std::shared_ptr<SharedState>& st, uint64_t gen);
+    static void emitSourceInfo(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& sourceBadge);
     static void emitDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta);
     static void emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full, bool usedCtx,
                          const std::string& sourceBadge = {});

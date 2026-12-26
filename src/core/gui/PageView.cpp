@@ -53,6 +53,8 @@
 #include "gui/SearchBar.h"                          // for SearchBar
 #include "gui/translate/AcademicTranslatePopover.h"
 #include "translate/Win32DpapiSecret.h"
+#include "view/DocumentView.h"
+#include "view/background/BackgroundFlags.h"
 #include "undo/StickyNoteUndoAction.h"
 #include "undo/TextMarkupUndoAction.h"
 #include "undo/UndoRedoHandler.h"
@@ -261,8 +263,11 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
     x /= zoom;
     y /= zoom;
 
-    // Tier 0: Alt+Left-Drag captures a rectangular formula/figure snapshot for VLM translation in both modes.
-    if (pos.isAltDown()) {
+    // Tier 0: Alt+Left-Drag (or single-shot AI region capture mode) captures a composite snapshot
+    // (PDF + highlights + visible handwriting layers) for multimodal AI Q&A.
+    const bool aiCapture = this->xournal && this->xournal->getControl() && this->xournal->getControl()->getWindow() &&
+                           this->xournal->getControl()->getWindow()->isAiRegionCaptureMode();
+    if (pos.isAltDown() || aiCapture) {
         this->altVisionSelecting = true;
         this->altSelX1 = x;
         this->altSelY1 = y;
@@ -734,47 +739,60 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         const double rx2 = std::max(this->altSelX1, this->altSelX2);
         const double ry2 = std::max(this->altSelY1, this->altSelY2);
         repaintPage();
-        if ((rx2 - rx1) >= 12.0 && (ry2 - ry1) >= 12.0 && this->page->getPdfPageNr() != npos) {
+        if (MainWindow* mw = control->getWindow(); mw && mw->isAiRegionCaptureMode()) {
+            mw->cancelAiRegionCaptureMode();
+        }
+        if ((rx2 - rx1) >= 12.0 && (ry2 - ry1) >= 12.0) {
             Document* doc = control->getDocument();
+            const size_t pdfPageNr = this->page->getPdfPageNr();
             doc->lock_shared();
-            auto pdfPg = doc->getPdfPage(this->page->getPdfPageNr());
+            auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
+            size_t pageIdx = doc->indexOf(this->page);
             doc->unlock_shared();
+
+            constexpr double kScale = 2.5;
+            const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 24, 1600);
+            const int imgH = std::clamp(static_cast<int>(std::ceil((ry2 - ry1) * kScale)), 24, 1600);
+            const double effScale = std::min(static_cast<double>(imgW) / (rx2 - rx1),
+                                             static_cast<double>(imgH) / (ry2 - ry1));
+            cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+            cairo_t* cr = cairo_create(surf);
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_paint(cr);
+            cairo_save(cr);
+            cairo_scale(cr, effScale, effScale);
+            cairo_translate(cr, -rx1, -ry1);
             if (pdfPg) {
-                constexpr double kScale = 2.5;
-                const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 16, 2048);
-                const int imgH = std::clamp(static_cast<int>(std::ceil((ry2 - ry1) * kScale)), 16, 2048);
-                cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
-                cairo_t* cr = cairo_create(surf);
-                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-                cairo_paint(cr);
-                cairo_scale(cr, kScale, kScale);
-                cairo_translate(cr, -rx1, -ry1);
                 pdfPg->render(cr);
-                cairo_destroy(cr);
+            }
+            DocumentView localView;
+            xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
+                                                xoj::view::SHOW_RULING_BACKGROUND,
+                                                xoj::view::DONT_FORCE_BACKGROUND_COLOR,
+                                                xoj::view::USE_DOCUMENT_VISIBILITY};
+            localView.drawPage(this->page, cr, true, noPdf);
+            cairo_restore(cr);
+            cairo_destroy(cr);
 
-                std::string pngBytes;
-                cairo_surface_write_to_png_stream(
-                        surf,
-                        +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                            static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                            return CAIRO_STATUS_SUCCESS;
-                        },
-                        &pngBytes);
-                cairo_surface_destroy(surf);
+            std::string pngBytes;
+            cairo_surface_write_to_png_stream(
+                    surf,
+                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                        return CAIRO_STATUS_SUCCESS;
+                    },
+                    &pngBytes);
+            cairo_surface_destroy(surf);
 
-                const std::string b64 = TranslateCrypto::base64Encode(pngBytes);
-                const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
-                const std::string fallbackText = pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area);
+            const std::string b64 = TranslateCrypto::base64Encode(pngBytes);
+            const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
+            const std::string fallbackText =
+                    pdfPg ? pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area) : std::string();
 
-                size_t pageIdx = 0;
-                doc->lock_shared();
-                pageIdx = doc->indexOf(this->page);
-                doc->unlock_shared();
-                if (auto* pop = control->getWindow()->getTranslatePopover()) {
-                    auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
-                    auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
-                    pop->showVisionSelection(pageIdx, this->page->getPdfPageNr(), b64, fallbackText, rect, q.x, q.y);
-                }
+            if (auto* pop = control->getWindow()->getTranslatePopover()) {
+                auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
+                auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
+                pop->showVisionSelection(pageIdx, pdfPageNr, b64, fallbackText, rect, q.x, q.y);
             }
         }
         return true;
