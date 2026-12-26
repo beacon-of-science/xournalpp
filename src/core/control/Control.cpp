@@ -1231,15 +1231,15 @@ void Control::toolChanged() {
 
     this->actionDB->setActionState(Action::SELECT_TOOL, type);
 
-    // Keep Draw Line always clickable so clicking it from Eraser/Hand/Select switches back to the active pen
+    // Keep all geometry drawing actions clickable so picking any shape from Eraser/Hand/Select switches back to the active pen
     this->actionDB->enableAction(Action::TOOL_DRAW_LINE, true);
-    this->actionDB->enableAction(Action::TOOL_DRAW_RECTANGLE, toolHandler->hasCapability(TOOL_CAP_RECTANGLE));
-    this->actionDB->enableAction(Action::TOOL_DRAW_ELLIPSE, toolHandler->hasCapability(TOOL_CAP_ELLIPSE));
-    this->actionDB->enableAction(Action::TOOL_DRAW_ARROW, toolHandler->hasCapability(TOOL_CAP_ARROW));
-    this->actionDB->enableAction(Action::TOOL_DRAW_DOUBLE_ARROW, toolHandler->hasCapability(TOOL_CAP_DOUBLE_ARROW));
-    this->actionDB->enableAction(Action::TOOL_DRAW_COORDINATE_SYSTEM, toolHandler->hasCapability(TOOL_CAP_ARROW));
-    this->actionDB->enableAction(Action::TOOL_DRAW_SPLINE, toolHandler->hasCapability(TOOL_CAP_SPLINE));
-    this->actionDB->enableAction(Action::TOOL_DRAW_SHAPE_RECOGNIZER, toolHandler->hasCapability(TOOL_CAP_RECOGNIZER));
+    this->actionDB->enableAction(Action::TOOL_DRAW_RECTANGLE, true);
+    this->actionDB->enableAction(Action::TOOL_DRAW_ELLIPSE, true);
+    this->actionDB->enableAction(Action::TOOL_DRAW_ARROW, true);
+    this->actionDB->enableAction(Action::TOOL_DRAW_DOUBLE_ARROW, true);
+    this->actionDB->enableAction(Action::TOOL_DRAW_COORDINATE_SYSTEM, true);
+    this->actionDB->enableAction(Action::TOOL_DRAW_SPLINE, true);
+    this->actionDB->enableAction(Action::TOOL_DRAW_SHAPE_RECOGNIZER, true);
 
     DrawingType dt = toolHandler->getDrawingType();
     this->actionDB->setActionState(Action::TOOL_DRAW_LINE, dt == DRAWING_TYPE_LINE);

@@ -123,8 +123,10 @@ GtkWidget* createColorWheelWidget(GAction* action, Color initialColor) {
             area, "draw", G_CALLBACK(onColorWheelDraw), data,
             [](gpointer ptr, GClosure*) {
                 auto* d = static_cast<ColorRingData*>(ptr);
-                if (d->tickId != 0 && d->area) {
-                    gtk_widget_remove_tick_callback(d->area, d->tickId);
+                if (d->tickId != 0) {
+                    if (d->area && GTK_IS_WIDGET(d->area) && !gtk_widget_in_destruction(d->area)) {
+                        gtk_widget_remove_tick_callback(d->area, d->tickId);
+                    }
                     d->tickId = 0;
                 }
                 g_colorRings.erase(std::remove(g_colorRings.begin(), g_colorRings.end(), d), g_colorRings.end());
@@ -164,7 +166,9 @@ void ColorSelectorToolItem::setGlobalHighlighterMode(bool isHighlighter, bool an
         }
         if (!animEnabled) {
             if (d->tickId != 0) {
-                gtk_widget_remove_tick_callback(d->area, d->tickId);
+                if (GTK_IS_WIDGET(d->area) && !gtk_widget_in_destruction(d->area)) {
+                    gtk_widget_remove_tick_callback(d->area, d->tickId);
+                }
                 d->tickId = 0;
             }
             d->shapeMorph = target;

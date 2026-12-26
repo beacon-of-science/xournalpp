@@ -141,6 +141,7 @@ private:
     std::unique_ptr<StylePopoverFactory> penLineStylePopover;
     std::unique_ptr<PopoverFactory> eraserTypePopover;
     std::unique_ptr<PopoverFactory> highlighterPopover;
+    std::unique_ptr<PopoverFactory> shapeDrawingPopover;
 
     xoj::util::GObjectSPtr<GSimpleAction> gAction;
 };

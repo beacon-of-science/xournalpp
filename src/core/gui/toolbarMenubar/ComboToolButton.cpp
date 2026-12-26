@@ -59,7 +59,7 @@ static void setProminentIconCallback(GObject* a, GParamSpec*, ComboToolInstanceD
                            [s = state.get()](const auto& e) { return g_variant_equal(e.target.get(), s); });
     if (it != data->entries->end()) {
         gtk_image_set_from_icon_name(data->btnImage, it->icon.c_str(), GTK_ICON_SIZE_LARGE_TOOLBAR);
-        gtk_image_set_pixel_size(data->btnImage, data->integratedPopover ? 20 : 27);
+        gtk_image_set_pixel_size(data->btnImage, data->integratedPopover ? 24 : 27);
         std::string tip = it->name;
         if (data->integratedPopover) {
             tip += "（再次点击或右键切换选择方式）";
@@ -95,7 +95,7 @@ auto ComboToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
         const Entry& e = entries.front();  // Select the first entry by default
         data->btn = GTK_BUTTON(createEmptyButton(gAction.get(), e));
         GtkWidget* img = gtk_image_new_from_icon_name(e.icon.c_str(), GTK_ICON_SIZE_LARGE_TOOLBAR);
-        gtk_image_set_pixel_size(GTK_IMAGE(img), data->integratedPopover ? 20 : 27);
+        gtk_image_set_pixel_size(GTK_IMAGE(img), data->integratedPopover ? 24 : 27);
         data->btnImage = GTK_IMAGE(img);
         gtk_button_set_child(data->btn, img);
     }

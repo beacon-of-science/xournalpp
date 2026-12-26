@@ -272,10 +272,10 @@ window.darkMode .studio-pill-shelf {
 
 .modern-pill-island {
     background-color: @studio_surface_light;
-    border-radius: 18px;
+    border-radius: 20px;
     border: 1px solid @studio_divider_light;
     box-shadow: 0 6px 18px rgba(24, 38, 63, 0.08), 0 1px 3px rgba(24, 38, 63, 0.04);
-    padding: 5px 11px;
+    padding: 6px 16px;
     margin: 2px 4px;
 }
 
@@ -472,9 +472,9 @@ toolbar button.modern-color-swatch:active {
     border-color: transparent;
     box-shadow: none;
     padding: 0;
-    margin: 0 2px;
-    min-width: 44px;
-    min-height: 48px;
+    margin: 0 3px;
+    min-width: 40px;
+    min-height: 44px;
 }
 
 .modern-pill-island.pill-size-md toolbar button.modern-color-swatch,
@@ -507,7 +507,7 @@ toolbar separator {
     background-color: @studio_divider_light;
     min-width: 1px;
     min-height: 26px;
-    margin: 8px 8px;
+    margin: 9px 11px;
 }
 
 window.darkMode toolbar separator {
@@ -3437,11 +3437,11 @@ button.mini-ink-swatch-btn:hover {
 .modern-pill-island toolbar button.stationery-tool-btn,
 #floatingToolbox toolbar button.stationery-tool-btn,
 button.stationery-tool-btn {
-    min-width: 40px;
-    min-height: 44px;
-    padding: 2px 3px;
-    margin: 1px 1px;
-    border-radius: 11px;
+    min-width: 44px;
+    min-height: 46px;
+    padding: 2px 4px;
+    margin: 2px 4px;
+    border-radius: 12px;
     background-color: transparent;
     background-image: none;
     border: none;
@@ -3451,15 +3451,79 @@ button.stationery-tool-btn {
 .modern-pill-island toolbar button.linear-cmd-btn,
 #floatingToolbox toolbar button.linear-cmd-btn,
 button.linear-cmd-btn {
-    min-width: 34px;
-    min-height: 36px;
-    padding: 3px;
-    margin: 1px 1px;
-    border-radius: 10px;
+    min-width: 42px;
+    min-height: 42px;
+    padding: 4px;
+    margin: 2px 4px;
+    border-radius: 11px;
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
+}
+
+/* Shape & Paper Checkbox Popovers */
+popover.shape-picker-popover {
+    border-radius: 14px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+
+button.shape-picker-freehand-btn {
+    min-height: 24px;
+    padding: 1px 8px;
+    border-radius: 7px;
+    border: none;
+    background-image: none;
+    background-color: rgba(32, 50, 74, 0.06);
+    font-size: 12px;
+    font-weight: 500;
+    color: @studio_muted_light;
+}
+
+button.shape-picker-freehand-btn:hover {
+    background-color: rgba(41, 95, 207, 0.12);
+    color: @studio_accent;
+}
+
+window.darkMode button.shape-picker-freehand-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: @studio_muted_dark;
+}
+
+button.shape-picker-row {
+    min-height: 32px;
+    padding: 3px 9px;
+    border-radius: 8px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: @studio_text_light;
+}
+
+button.shape-picker-row:hover {
+    background-color: rgba(32, 50, 74, 0.06);
+}
+
+button.shape-picker-row.active {
+    background-color: @studio_accent_soft;
+    color: @studio_accent;
+    font-weight: 600;
+}
+
+window.darkMode button.shape-picker-row {
+    color: @studio_text_dark;
+}
+
+window.darkMode button.shape-picker-row:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+window.darkMode button.shape-picker-row.active {
+    background-color: rgba(41, 95, 207, 0.28);
+    color: @studio_accent_dark;
 }
 
 button.stationery-tool-btn:checked,
@@ -3686,7 +3750,228 @@ window.darkMode button.annot-footer-btn:hover {
     color: @studio_text_dark;
 }
 
-/* 38px Independent Bottom Status Bar */
+/* Three-State Floating Bottom-Right Navigation Capsule */
+#studioFloatingHud .studio-hud-capsule {
+    min-height: 38px;
+    padding: 3px 6px;
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.96);
+    border: 1px solid #D5DFEC;
+    box-shadow: 0 8px 24px rgba(24, 38, 63, 0.14), 0 1px 4px rgba(24, 38, 63, 0.06);
+}
+
+window.darkMode #studioFloatingHud .studio-hud-capsule {
+    background-color: #232832;
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
+}
+
+#studioFloatingHud button.hud-capsule-left-gray-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin-right: 2px;
+    border-radius: 999px;
+    border: 1px solid rgba(100, 116, 139, 0.16);
+    background-image: none;
+    background-color: #EFF2F6;
+    box-shadow: none;
+}
+
+#studioFloatingHud button.hud-capsule-left-gray-btn:hover {
+    background-color: #E3E8EF;
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-left-gray-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-left-gray-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+#studioFloatingHud button.hud-capsule-right-blue-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    margin-left: 3px;
+    border-radius: 999px;
+    border: 1px solid rgba(41, 95, 207, 0.24);
+    background-image: none;
+    background-color: #E6EFFD;
+    box-shadow: none;
+}
+
+#studioFloatingHud button.hud-capsule-right-blue-btn:hover {
+    background-color: #D4E4FC;
+    border-color: rgba(41, 95, 207, 0.38);
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-right-blue-btn {
+    background-color: rgba(41, 95, 207, 0.28);
+    border-color: rgba(94, 151, 255, 0.36);
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-right-blue-btn:hover {
+    background-color: rgba(41, 95, 207, 0.42);
+}
+
+#studioFloatingHud button.hud-capsule-icon-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px 4px;
+    border-radius: 8px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+#studioFloatingHud button.hud-capsule-icon-btn:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+#studioFloatingHud button.hud-capsule-edge-btn {
+    min-width: 20px;
+    min-height: 26px;
+    padding: 0 2px;
+    border-radius: 7px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    opacity: 0.72;
+}
+
+#studioFloatingHud button.hud-capsule-edge-btn:hover {
+    opacity: 1.0;
+    background-color: rgba(32, 50, 74, 0.07);
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-edge-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+#studioFloatingHud button.hud-collapsed-tab-btn {
+    min-width: 30px;
+    min-height: 32px;
+    padding: 0;
+    border-radius: 10px;
+    background-color: #EEF4FE;
+    background-image: none;
+    border: 1px solid rgba(41, 95, 207, 0.28);
+    box-shadow: 0 6px 18px rgba(24, 38, 63, 0.14);
+}
+
+#studioFloatingHud button.hud-collapsed-tab-btn:hover {
+    background-color: #DCE9FD;
+}
+
+window.darkMode #studioFloatingHud button.hud-collapsed-tab-btn {
+    background-color: rgba(33, 45, 68, 0.94);
+    border-color: rgba(94, 151, 255, 0.36);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
+}
+
+window.darkMode #studioFloatingHud button.hud-collapsed-tab-btn:hover {
+    background-color: rgba(41, 60, 94, 0.96);
+}
+
+#studioFloatingHud .hud-page-label,
+#studioFloatingHud button.hud-zoom-btn,
+#studioFloatingHud button.hud-zoom-btn label,
+#studioFloatingHud button.hud-capsule-fit-btn,
+#studioFloatingHud button.hud-capsule-fit-btn label {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: @studio_text_light;
+    min-height: 26px;
+    padding: 1px 6px;
+    box-shadow: none;
+    background-image: none;
+    border: none;
+}
+
+#studioFloatingHud button.hud-page-jump-btn,
+#studioFloatingHud button.hud-zoom-btn,
+#studioFloatingHud button.hud-capsule-fit-btn {
+    min-height: 26px;
+    border-radius: 7px;
+    background-color: transparent;
+}
+
+#studioFloatingHud button.hud-page-jump-btn:hover,
+#studioFloatingHud button.hud-zoom-btn:hover,
+#studioFloatingHud button.hud-capsule-fit-btn:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+}
+
+#studioFloatingHud button.hud-capsule-fit-btn:checked {
+    background-color: @studio_accent_soft;
+    color: @studio_accent;
+}
+
+#studioFloatingHud button.hud-capsule-fit-btn:checked label {
+    color: @studio_accent;
+}
+
+window.darkMode #studioFloatingHud .hud-page-label,
+window.darkMode #studioFloatingHud button.hud-zoom-btn,
+window.darkMode #studioFloatingHud button.hud-zoom-btn label,
+window.darkMode #studioFloatingHud button.hud-capsule-fit-btn,
+window.darkMode #studioFloatingHud button.hud-capsule-fit-btn label {
+    color: #ECF1F8;
+}
+
+window.darkMode #studioFloatingHud button.hud-page-jump-btn:hover,
+window.darkMode #studioFloatingHud button.hud-zoom-btn:hover,
+window.darkMode #studioFloatingHud button.hud-capsule-fit-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-fit-btn:checked {
+    background-color: rgba(41, 95, 207, 0.30);
+    color: @studio_accent_dark;
+}
+
+window.darkMode #studioFloatingHud button.hud-capsule-fit-btn:checked label {
+    color: @studio_accent_dark;
+}
+
+#studioFloatingHud separator.hud-sep {
+    background-color: rgba(32, 50, 74, 0.14);
+    min-width: 1px;
+    min-height: 16px;
+}
+
+window.darkMode #studioFloatingHud separator.hud-sep {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+#studioFloatingHud button.status-bar-btn {
+    min-height: 26px;
+    padding: 1px 7px;
+    border-radius: 7px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+#studioFloatingHud button.status-bar-btn:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+}
+
+window.darkMode #studioFloatingHud button.status-bar-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+/* Legacy studioStatusBar rules kept harmlessly for fallback */
 #studioStatusBar.studio-status-bar {
     min-height: 38px;
     padding: 0 12px;

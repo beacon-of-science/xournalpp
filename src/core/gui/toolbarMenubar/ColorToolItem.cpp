@@ -287,8 +287,10 @@ GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, bool is
                      st);
     g_object_set_data_full(G_OBJECT(area), "swatch-anim-state", st, [](gpointer data) {
         auto* s = static_cast<SwatchAnimState*>(data);
-        if (s->tickId != 0 && s->area) {
-            gtk_widget_remove_tick_callback(s->area, s->tickId);
+        if (s->tickId != 0) {
+            if (s->area && GTK_IS_WIDGET(s->area) && !gtk_widget_in_destruction(s->area)) {
+                gtk_widget_remove_tick_callback(s->area, s->tickId);
+            }
             s->tickId = 0;
         }
         delete s;
@@ -311,7 +313,14 @@ ColorToolItem::ColorToolItem(NamedColor namedColor, const std::optional<Recolor>
     }
 }
 
-ColorToolItem::~ColorToolItem() = default;
+ColorToolItem::~ColorToolItem() {
+    for (const auto& r: this->instances) {
+        if (r.btn && G_IS_OBJECT(r.btn)) {
+            g_signal_handlers_disconnect_by_data(r.btn, this);
+        }
+    }
+    this->instances.clear();
+}
 
 auto ColorToolItem::getColor() const -> Color { return this->namedColor.getColor(); }
 

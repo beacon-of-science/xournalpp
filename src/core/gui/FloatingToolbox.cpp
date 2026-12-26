@@ -192,8 +192,11 @@ FloatingToolbox::FloatingToolbox(MainWindow* theMainWindow, GtkOverlay* overlay)
 FloatingToolbox::~FloatingToolbox() { stopSnapAnimation(); }
 
 void FloatingToolbox::stopSnapAnimation() {
-    if (this->snapTickId != 0 && this->floatingToolbox) {
-        gtk_widget_remove_tick_callback(this->floatingToolbox, this->snapTickId);
+    if (this->snapTickId != 0) {
+        if (this->floatingToolbox && GTK_IS_WIDGET(this->floatingToolbox) &&
+            !gtk_widget_in_destruction(this->floatingToolbox)) {
+            gtk_widget_remove_tick_callback(this->floatingToolbox, this->snapTickId);
+        }
         this->snapTickId = 0;
     }
 }

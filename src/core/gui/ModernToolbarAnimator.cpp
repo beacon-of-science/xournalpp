@@ -150,7 +150,15 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
         const double barX = this->currX + (this->currW - barW) * 0.5;
         const double barY = this->currY + this->currH - barH - 3.0;
 
-        if (state.isDrawLine) {
+        if (state.isDrawShape && !state.isDrawLine) {
+            drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
+            if (dark) {
+                cairo_set_source_rgba(cr, 0.478, 0.655, 1.0, 0.95 * this->currAlpha);
+            } else {
+                cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.96 * this->currAlpha);
+            }
+            cairo_fill(cr);
+        } else if (state.isDrawLine) {
             // Draw-line mode: crisp straight line bar with endpoint dots
             const double cy = barY + barH * 0.5;
             cairo_set_source_rgba(cr, dark ? 0.478 : 0.161, dark ? 0.655 : 0.373, dark ? 1.0 : 0.812,
@@ -324,8 +332,23 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
     bool needTick = false;
     GdkRectangle toolRect{};
     bool foundTool = false;
-    if (state.isDrawLine) {
-        foundTool = self->findActiveRectForAction("win.tool-draw-line", toolRect);
+    if (state.isDrawShape || state.isDrawLine) {
+        static constexpr const char* kShapeActions[] = {
+                "win.tool-draw-line",
+                "win.tool-draw-rectangle",
+                "win.tool-draw-ellipse",
+                "win.tool-draw-arrow",
+                "win.tool-draw-double-arrow",
+                "win.tool-draw-coordinate-system",
+                "win.tool-draw-spline",
+                "win.tool-draw-shape-recognizer",
+        };
+        for (const char* act: kShapeActions) {
+            if (self->findActiveRectForAction(act, toolRect)) {
+                foundTool = true;
+                break;
+            }
+        }
     }
     if (!foundTool) {
         foundTool = self->findActiveRectForAction(self->toolTrack.actionName, toolRect);
@@ -400,8 +423,8 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
     self->toolTrack.draw(cr, dark, state);
     self->sizeTrack.draw(cr, dark, state);
 
-    // Subtle ink/highlighter micro-indicator beneath Pen/Highlighter when Draw Line owns the primary pill
-    if (state.isDrawLine && (state.isPen || state.isHighlighter)) {
+    // Subtle ink/highlighter micro-indicator beneath Pen/Highlighter when a shape tool owns the primary pill
+    if ((state.isDrawLine || state.isDrawShape) && (state.isPen || state.isHighlighter)) {
         GdkRectangle penRect{};
         if (self->findActiveRectForAction("win.select-tool", penRect)) {
             const double uw = std::min(16.0, std::max(12.0, penRect.width * 0.36));

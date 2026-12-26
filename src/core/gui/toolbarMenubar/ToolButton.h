@@ -41,6 +41,7 @@ public:
         Color highlighterColor{0xFFF3CE45U};
         bool reduceMotion = false;
         bool darkMode = false;
+        int activeDrawingType = 0;  // DrawingType enum value (0 = default freehand)
     };
 
     ToolButton(std::string id, Category cat, Action action, std::string iconName, std::string description, bool toggle);

@@ -1681,8 +1681,9 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     st.eraserType = (et == ERASER_TYPE_DELETE_STROKE) ? 1 : ((et == ERASER_TYPE_WHITEOUT) ? 2 : 0);
                 }
                 st.isHighlighter = (tt == TOOL_HIGHLIGHTER);
-                st.isDrawLine = ((tt == TOOL_PEN || tt == TOOL_HIGHLIGHTER) &&
-                                 th->getDrawingType(SelectedTool::toolbar) == DRAWING_TYPE_LINE);
+                const DrawingType dt = th->getDrawingType(SelectedTool::toolbar);
+                st.isDrawLine = ((tt == TOOL_PEN || tt == TOOL_HIGHLIGHTER) && dt == DRAWING_TYPE_LINE);
+                st.isDrawShape = ((tt == TOOL_PEN || tt == TOOL_HIGHLIGHTER) && dt != DRAWING_TYPE_DEFAULT);
                 st.activeColor = th->getColorMaskAlpha();
                 if (st.isPen) {
                     st.penDashes = th->getLineStyle().getDashes();
@@ -1712,6 +1713,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 st.penColor.alpha = 0xFFU;
                 st.highlighterColor = th->getTool(TOOL_HIGHLIGHTER).getColor();
                 st.highlighterColor.alpha = 0xFFU;
+                const ToolType tt = th->getToolType();
+                if (tt == TOOL_PEN || tt == TOOL_HIGHLIGHTER) {
+                    st.activeDrawingType = static_cast<int>(th->getDrawingType(SelectedTool::toolbar));
+                }
             }
         }
         return st;
@@ -2374,7 +2379,12 @@ void MainWindow::initXournalWidget() {
 
     if (this->floatingHud && this->floatingHud->getWidget() &&
         gtk_widget_get_parent(this->floatingHud->getWidget()) == nullptr) {
-        gtk_box_pack_end(GTK_BOX(boxContents), this->floatingHud->getWidget(), FALSE, FALSE, 0);
+        GtkWidget* hudW = this->floatingHud->getWidget();
+        gtk_widget_set_halign(hudW, GTK_ALIGN_END);
+        gtk_widget_set_valign(hudW, GTK_ALIGN_END);
+        gtk_widget_set_hexpand(hudW, FALSE);
+        gtk_widget_set_vexpand(hudW, FALSE);
+        gtk_overlay_add_overlay(canvasOverlay, hudW);
     }
 
     scrollHandling = std::make_unique<ScrollHandling>(GTK_SCROLLED_WINDOW(winXournal));
@@ -4868,10 +4878,14 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
     }
 
     this->floatingHud = std::make_unique<FloatingHud>(this, overlay, this->control, [this]() { toggleStudioMode(); });
-    if (GtkWidget* boxContents = get("boxContents");
-        boxContents && this->floatingHud->getWidget() &&
+    if (this->canvasOverlayWidget && this->floatingHud->getWidget() &&
         gtk_widget_get_parent(this->floatingHud->getWidget()) == nullptr) {
-        gtk_box_pack_end(GTK_BOX(boxContents), this->floatingHud->getWidget(), FALSE, FALSE, 0);
+        GtkWidget* hudW = this->floatingHud->getWidget();
+        gtk_widget_set_halign(hudW, GTK_ALIGN_END);
+        gtk_widget_set_valign(hudW, GTK_ALIGN_END);
+        gtk_widget_set_hexpand(hudW, FALSE);
+        gtk_widget_set_vexpand(hudW, FALSE);
+        gtk_overlay_add_overlay(this->canvasOverlayWidget, hudW);
     }
 
     // Non-interactive quick tool-switch micro-toast badge
@@ -6970,6 +6984,12 @@ void MainWindow::flashTargetRect(size_t pageIdx, const XojPdfRectangle& pdfRect)
 }
 
 void MainWindow::initFavoritePenCluster() {
+    // Removed per user design review: keep top floating toolbar clean and airy, ending at color wheel.
+    return;
+}
+
+#if 0
+void MainWindow::initFavoritePenCluster_unused() {
     if (!this->topPillContainer || this->favPenCluster) {
         return;
     }
@@ -7176,6 +7196,7 @@ void MainWindow::initFavoritePenCluster() {
     gtk_box_reorder_child(GTK_BOX(this->topPillContainer), this->favPenCluster, 1);
     syncFavoritePenSelection();
 }
+#endif
 
 void MainWindow::swapFavoritePenSlots(size_t a, size_t b) {
     if (!this->control || !this->control->getSettings() || a >= Settings::FAVORITE_PEN_COUNT ||

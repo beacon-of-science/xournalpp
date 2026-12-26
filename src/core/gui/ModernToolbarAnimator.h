@@ -22,6 +22,7 @@ public:
         bool isHighlighter = false;
         bool isEraser = false;
         bool isDrawLine = false;
+        bool isDrawShape = false;
         int eraserType = 0;  // 0=default, 1=delete stroke, 2=whiteout
         Color activeColor{0xFF222F40U};
         std::vector<double> penDashes;

@@ -179,6 +179,372 @@ private:
     Control* control = nullptr;
 };
 
+class ShapeDrawingPopoverFactory: public PopoverFactory {
+public:
+    explicit ShapeDrawingPopoverFactory(Control* control): control(control) {}
+
+    GtkWidget* createPopover() const override {
+        GtkWidget* popover = gtk_popover_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(popover), "shape-picker-popover");
+
+        GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_widget_set_size_request(root, 240, -1);
+        gtk_widget_set_margin_start(root, 10);
+        gtk_widget_set_margin_end(root, 10);
+        gtk_widget_set_margin_top(root, 10);
+        gtk_widget_set_margin_bottom(root, 10);
+
+        GtkWidget* header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget* title = gtk_label_new("绘制常见图形");
+        gtk_widget_set_halign(title, GTK_ALIGN_START);
+        gtk_style_context_add_class(gtk_widget_get_style_context(title), "hl-opacity-title");
+        GtkWidget* exitBtn = gtk_button_new_with_label("自由手写");
+        gtk_button_set_relief(GTK_BUTTON(exitBtn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(exitBtn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(exitBtn), "shape-picker-freehand-btn");
+        struct ExitFreehandCtx {
+            Control* control;
+            GtkWidget* popover;
+        };
+        g_signal_connect_data(
+                exitBtn, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer p) {
+                    auto* ctx = static_cast<ExitFreehandCtx*>(p);
+                    ctx->control->setToolDrawingType(DRAWING_TYPE_DEFAULT);
+                    gtk_popover_popdown(GTK_POPOVER(ctx->popover));
+                }),
+                new ExitFreehandCtx{this->control, popover},
+                [](gpointer p, GClosure*) { delete static_cast<ExitFreehandCtx*>(p); },
+                GConnectFlags(0));
+        gtk_box_pack_start(GTK_BOX(header), title, TRUE, TRUE, 0);
+        gtk_box_pack_end(GTK_BOX(header), exitBtn, FALSE, FALSE, 0);
+        gtk_widget_set_margin_bottom(header, 4);
+        gtk_box_pack_start(GTK_BOX(root), header, FALSE, FALSE, 0);
+
+        struct ShapeSpec {
+            DrawingType type;
+            Action action;
+            const char* label;
+            bool isToggleOption;
+        };
+        static constexpr std::array<ShapeSpec, 8> kShapes{{
+                {DRAWING_TYPE_LINE, Action::TOOL_DRAW_LINE, "直线", false},
+                {DRAWING_TYPE_RECTANGLE, Action::TOOL_DRAW_RECTANGLE, "矩形", false},
+                {DRAWING_TYPE_ELLIPSE, Action::TOOL_DRAW_ELLIPSE, "圆形 / 椭圆", false},
+                {DRAWING_TYPE_ARROW, Action::TOOL_DRAW_ARROW, "单向箭头", false},
+                {DRAWING_TYPE_DOUBLE_ARROW, Action::TOOL_DRAW_DOUBLE_ARROW, "双向箭头", false},
+                {DRAWING_TYPE_COORDINATE_SYSTEM, Action::TOOL_DRAW_COORDINATE_SYSTEM, "直角坐标系", false},
+                {DRAWING_TYPE_SPLINE, Action::TOOL_DRAW_SPLINE, "平滑曲线", false},
+                {DRAWING_TYPE_SHAPE_RECOGNIZER, Action::TOOL_DRAW_SHAPE_RECOGNIZER, "一笔自动识别图形", true},
+        }};
+
+        struct PopState {
+            Control* control = nullptr;
+            GtkWidget* popover = nullptr;
+            std::array<GtkWidget*, 8> checkAreas{};
+            std::array<GtkWidget*, 8> rowBtns{};
+            GtkWidget* fillCheckArea = nullptr;
+            GtkWidget* fillRowBtn = nullptr;
+        };
+        auto* st = new PopState{this->control, popover};
+
+        auto drawCheckGlyph = +[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+            auto* ps = static_cast<PopState*>(p);
+            const int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "shape-check-key"));
+            bool checked = false;
+            if (ps->control && ps->control->getToolHandler()) {
+                ToolHandler* th = ps->control->getToolHandler();
+                if (key == 99) {
+                    checked = th->getActiveTool()->getFill();
+                } else {
+                    checked = (th->getDrawingType(SelectedTool::toolbar) == static_cast<DrawingType>(key));
+                }
+            }
+            GtkWidget* top = gtk_widget_get_toplevel(ps->popover);
+            const bool dark = top && gtk_style_context_has_class(gtk_widget_get_style_context(top), "darkMode");
+            const double ww = gtk_widget_get_allocated_width(w);
+            const double hh = gtk_widget_get_allocated_height(w);
+            const double sz = 15.0;
+            const double x = (ww - sz) * 0.5;
+            const double y = (hh - sz) * 0.5;
+            const double r = 4.0;
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, x + sz - r, y + r, r, -M_PI * 0.5, 0.0);
+            cairo_arc(cr, x + sz - r, y + sz - r, r, 0.0, M_PI * 0.5);
+            cairo_arc(cr, x + r, y + sz - r, r, M_PI * 0.5, M_PI);
+            cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+            cairo_close_path(cr);
+            if (checked) {
+                cairo_set_source_rgb(cr, dark ? 0x4E / 255.0 : 0x29 / 255.0, dark ? 0x84 / 255.0 : 0x5F / 255.0,
+                                     dark ? 0xF0 / 255.0 : 0xCF / 255.0);
+                cairo_fill(cr);
+                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                cairo_set_line_width(cr, 1.9);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                cairo_move_to(cr, x + 3.6, y + 7.8);
+                cairo_line_to(cr, x + 6.5, y + 10.6);
+                cairo_line_to(cr, x + 11.4, y + 4.8);
+                cairo_stroke(cr);
+            } else {
+                if (dark) {
+                    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.28);
+                } else {
+                    cairo_set_source_rgba(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0, 0.36);
+                }
+                cairo_set_line_width(cr, 1.3);
+                cairo_stroke(cr);
+            }
+            return FALSE;
+        };
+
+        auto drawShapeIcon = +[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+            auto* ps = static_cast<PopState*>(p);
+            const auto dt = static_cast<DrawingType>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "shape-icon-dt")));
+            const bool active = ps->control && ps->control->getToolHandler() &&
+                                (ps->control->getToolHandler()->getDrawingType(SelectedTool::toolbar) == dt);
+            GtkWidget* top = gtk_widget_get_toplevel(ps->popover);
+            const bool dark = top && gtk_style_context_has_class(gtk_widget_get_style_context(top), "darkMode");
+            if (active) {
+                cairo_set_source_rgb(cr, dark ? 0x99 / 255.0 : 0x29 / 255.0, dark ? 0xBC / 255.0 : 0x5F / 255.0,
+                                     dark ? 1.0 : 0xCF / 255.0);
+            } else if (dark) {
+                cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+            } else {
+                cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+            }
+            const double ww = gtk_widget_get_allocated_width(w);
+            const double hh = gtk_widget_get_allocated_height(w);
+            const double sc = std::min(ww, hh) / 20.0;
+            cairo_save(cr);
+            cairo_translate(cr, (ww - 20.0 * sc) * 0.5, (hh - 20.0 * sc) * 0.5);
+            cairo_scale(cr, sc, sc);
+            cairo_set_line_width(cr, 1.55);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+            switch (dt) {
+                case DRAWING_TYPE_LINE:
+                    cairo_move_to(cr, 3.5, 16.5);
+                    cairo_line_to(cr, 16.5, 3.5);
+                    cairo_stroke(cr);
+                    cairo_arc(cr, 3.5, 16.5, 1.5, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 16.5, 3.5, 1.5, 0.0, 2.0 * M_PI);
+                    cairo_fill(cr);
+                    break;
+                case DRAWING_TYPE_RECTANGLE:
+                    cairo_rectangle(cr, 3.0, 4.5, 14.0, 11.0);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_ELLIPSE:
+                    cairo_arc(cr, 10.0, 10.0, 6.8, 0.0, 2.0 * M_PI);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_ARROW:
+                    cairo_move_to(cr, 3.5, 16.5);
+                    cairo_line_to(cr, 16.0, 4.0);
+                    cairo_move_to(cr, 10.5, 4.0);
+                    cairo_line_to(cr, 16.0, 4.0);
+                    cairo_line_to(cr, 16.0, 9.5);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_DOUBLE_ARROW:
+                    cairo_move_to(cr, 3.5, 16.5);
+                    cairo_line_to(cr, 16.5, 3.5);
+                    cairo_move_to(cr, 11.2, 3.5);
+                    cairo_line_to(cr, 16.5, 3.5);
+                    cairo_line_to(cr, 16.5, 8.8);
+                    cairo_move_to(cr, 8.8, 16.5);
+                    cairo_line_to(cr, 3.5, 16.5);
+                    cairo_line_to(cr, 3.5, 11.2);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_COORDINATE_SYSTEM:
+                    cairo_move_to(cr, 4.0, 16.5);
+                    cairo_line_to(cr, 4.0, 3.0);
+                    cairo_move_to(cr, 2.2, 5.2);
+                    cairo_line_to(cr, 4.0, 3.0);
+                    cairo_line_to(cr, 5.8, 5.2);
+                    cairo_move_to(cr, 3.2, 15.8);
+                    cairo_line_to(cr, 17.0, 15.8);
+                    cairo_move_to(cr, 14.8, 14.0);
+                    cairo_line_to(cr, 17.0, 15.8);
+                    cairo_line_to(cr, 14.8, 17.6);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_SPLINE:
+                    cairo_move_to(cr, 3.0, 15.0);
+                    cairo_curve_to(cr, 6.5, 2.5, 13.5, 17.5, 17.0, 5.0);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_SHAPE_RECOGNIZER:
+                    cairo_rectangle(cr, 3.0, 7.0, 8.8, 8.8);
+                    cairo_stroke(cr);
+                    cairo_move_to(cr, 14.8, 3.0);
+                    cairo_line_to(cr, 15.7, 5.3);
+                    cairo_line_to(cr, 18.0, 6.2);
+                    cairo_line_to(cr, 15.7, 7.1);
+                    cairo_line_to(cr, 14.8, 9.4);
+                    cairo_line_to(cr, 13.9, 7.1);
+                    cairo_line_to(cr, 11.6, 6.2);
+                    cairo_line_to(cr, 13.9, 5.3);
+                    cairo_close_path(cr);
+                    cairo_fill(cr);
+                    break;
+                default:
+                    break;
+            }
+            cairo_restore(cr);
+            return FALSE;
+        };
+
+        auto syncAll = [st]() {
+            if (!st->control || !st->control->getToolHandler()) return;
+            const DrawingType cur = st->control->getToolHandler()->getDrawingType(SelectedTool::toolbar);
+            for (size_t i = 0; i < kShapes.size(); ++i) {
+                if (st->checkAreas[i]) gtk_widget_queue_draw(st->checkAreas[i]);
+                if (st->rowBtns[i]) {
+                    GtkStyleContext* sc = gtk_widget_get_style_context(st->rowBtns[i]);
+                    if (cur == kShapes[i].type) gtk_style_context_add_class(sc, "active");
+                    else gtk_style_context_remove_class(sc, "active");
+                }
+            }
+            if (st->fillCheckArea) gtk_widget_queue_draw(st->fillCheckArea);
+            if (st->fillRowBtn) {
+                GtkStyleContext* sc = gtk_widget_get_style_context(st->fillRowBtn);
+                if (st->control->getToolHandler()->getActiveTool()->getFill()) gtk_style_context_add_class(sc, "active");
+                else gtk_style_context_remove_class(sc, "active");
+            }
+        };
+
+        for (size_t i = 0; i < kShapes.size(); ++i) {
+            if (i == 7) {
+                GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+                gtk_widget_set_margin_top(sep, 4);
+                gtk_widget_set_margin_bottom(sep, 4);
+                gtk_box_pack_start(GTK_BOX(root), sep, FALSE, FALSE, 0);
+            }
+            GtkWidget* btn = gtk_button_new();
+            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(btn, FALSE);
+            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "shape-picker-row");
+            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+
+            GtkWidget* chk = gtk_drawing_area_new();
+            gtk_widget_set_size_request(chk, 18, 18);
+            gtk_widget_set_valign(chk, GTK_ALIGN_CENTER);
+            g_object_set_data(G_OBJECT(chk), "shape-check-key", GINT_TO_POINTER(static_cast<int>(kShapes[i].type)));
+            g_signal_connect(chk, "draw", G_CALLBACK(drawCheckGlyph), st);
+
+            GtkWidget* ico = gtk_drawing_area_new();
+            gtk_widget_set_size_request(ico, 20, 20);
+            gtk_widget_set_valign(ico, GTK_ALIGN_CENTER);
+            g_object_set_data(G_OBJECT(ico), "shape-icon-dt", GINT_TO_POINTER(static_cast<int>(kShapes[i].type)));
+            g_signal_connect(ico, "draw", G_CALLBACK(drawShapeIcon), st);
+
+            GtkWidget* lbl = gtk_label_new(kShapes[i].label);
+            gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+            gtk_box_pack_start(GTK_BOX(hb), chk, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(hb), ico, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(hb), lbl, TRUE, TRUE, 0);
+            gtk_container_add(GTK_CONTAINER(btn), hb);
+
+            struct ClickCtx {
+                PopState* ps;
+                DrawingType type;
+                Action action;
+                bool keepOpen;
+            };
+            g_signal_connect_data(
+                    btn, "clicked",
+                    G_CALLBACK(+[](GtkButton*, gpointer cp) {
+                        auto* c = static_cast<ClickCtx*>(cp);
+                        if (!c->ps->control || !c->ps->control->getToolHandler()) return;
+                        const bool already = (c->ps->control->getToolHandler()->getDrawingType(SelectedTool::toolbar) ==
+                                              c->type);
+                        c->ps->control->getActionDatabase()->fireChangeActionState(c->action, !already);
+                        gtk_widget_queue_draw(c->ps->popover);
+                        if (!c->keepOpen) {
+                            gtk_popover_popdown(GTK_POPOVER(c->ps->popover));
+                        }
+                    }),
+                    new ClickCtx{st, kShapes[i].type, kShapes[i].action, kShapes[i].isToggleOption},
+                    [](gpointer cp, GClosure*) { delete static_cast<ClickCtx*>(cp); }, GConnectFlags(0));
+
+            st->checkAreas[i] = chk;
+            st->rowBtns[i] = btn;
+            gtk_box_pack_start(GTK_BOX(root), btn, FALSE, FALSE, 0);
+        }
+
+        // Fill toggle row (checkbox)
+        GtkWidget* fillBtn = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(fillBtn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(fillBtn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(fillBtn), "shape-picker-row");
+        GtkWidget* fhb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+        GtkWidget* fchk = gtk_drawing_area_new();
+        gtk_widget_set_size_request(fchk, 18, 18);
+        g_object_set_data(G_OBJECT(fchk), "shape-check-key", GINT_TO_POINTER(99));
+        g_signal_connect(fchk, "draw", G_CALLBACK(drawCheckGlyph), st);
+        GtkWidget* fLbl = gtk_label_new("图形半透明填充");
+        gtk_label_set_xalign(GTK_LABEL(fLbl), 0.0f);
+        gtk_box_pack_start(GTK_BOX(fhb), fchk, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(fhb), fLbl, TRUE, TRUE, 0);
+        gtk_container_add(GTK_CONTAINER(fillBtn), fhb);
+        g_signal_connect(fillBtn, "clicked",
+                         G_CALLBACK(+[](GtkButton*, gpointer p) {
+                             auto* ps = static_cast<PopState*>(p);
+                             if (!ps->control || !ps->control->getToolHandler()) return;
+                             const bool nextFill = !ps->control->getToolHandler()->getActiveTool()->getFill();
+                             ps->control->getActionDatabase()->fireChangeActionState(Action::TOOL_FILL, nextFill);
+                             gtk_widget_queue_draw(ps->fillCheckArea);
+                             if (ps->fillRowBtn) {
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(ps->fillRowBtn);
+                                 if (nextFill) gtk_style_context_add_class(sc, "active");
+                                 else gtk_style_context_remove_class(sc, "active");
+                             }
+                         }),
+                         st);
+        st->fillCheckArea = fchk;
+        st->fillRowBtn = fillBtn;
+        gtk_box_pack_start(GTK_BOX(root), fillBtn, FALSE, FALSE, 0);
+
+        g_signal_connect(popover, "show",
+                         G_CALLBACK(+[](GtkWidget*, gpointer p) {
+                             auto* ps = static_cast<PopState*>(p);
+                             if (!ps->control || !ps->control->getToolHandler()) return;
+                             const DrawingType cur = ps->control->getToolHandler()->getDrawingType(SelectedTool::toolbar);
+                             for (size_t i = 0; i < kShapes.size(); ++i) {
+                                 if (ps->checkAreas[i]) gtk_widget_queue_draw(ps->checkAreas[i]);
+                                 if (ps->rowBtns[i]) {
+                                     GtkStyleContext* sc = gtk_widget_get_style_context(ps->rowBtns[i]);
+                                     if (cur == kShapes[i].type) gtk_style_context_add_class(sc, "active");
+                                     else gtk_style_context_remove_class(sc, "active");
+                                 }
+                             }
+                             if (ps->fillCheckArea) gtk_widget_queue_draw(ps->fillCheckArea);
+                             if (ps->fillRowBtn) {
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(ps->fillRowBtn);
+                                 if (ps->control->getToolHandler()->getActiveTool()->getFill())
+                                     gtk_style_context_add_class(sc, "active");
+                                 else
+                                     gtk_style_context_remove_class(sc, "active");
+                             }
+                         }),
+                         st);
+        g_signal_connect_data(
+                popover, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) {}), st,
+                [](gpointer p, GClosure*) { delete static_cast<PopState*>(p); }, GConnectFlags(0));
+
+        (void)syncAll;
+        gtk_container_add(GTK_CONTAINER(popover), root);
+        gtk_widget_show_all(root);
+        return popover;
+    }
+
+private:
+    Control* control = nullptr;
+};
+
 class HighlighterOpacityPopoverFactory: public PopoverFactory {
 public:
     explicit HighlighterOpacityPopoverFactory(Control* control): control(control) {}
@@ -902,7 +1268,10 @@ void ToolMenuHandler::initToolItems() {
                          _("Draw Double Arrow"));
     emplaceCustomItemTgl("DRAW_COORDINATE_SYSTEM", Cat::TOOLS, Action::TOOL_DRAW_COORDINATE_SYSTEM,
                          "draw-coordinate-system", _("Draw Coordinate System"));
-    emplaceCustomItemTgl("RULER", Cat::TOOLS, Action::TOOL_DRAW_LINE, "draw-line", _("Draw Line"));
+    this->shapeDrawingPopover = std::make_unique<ShapeDrawingPopoverFactory>(this->control);
+    auto& rulerItem = emplaceItem<ToolButton>("RULER", Cat::TOOLS, Action::TOOL_DRAW_LINE, iconName("draw-line"),
+                                              _("Draw Line"), true);
+    rulerItem.setPopoverFactory(this->shapeDrawingPopover.get());
     emplaceCustomItemTgl("DRAW_SPLINE", Cat::TOOLS, Action::TOOL_DRAW_SPLINE, "draw-spline", _("Draw Spline"));
 
     emplaceCustomItemWithTarget("SELECT_REGION", Cat::SELECTION, Action::SELECT_TOOL, TOOL_SELECT_REGION,

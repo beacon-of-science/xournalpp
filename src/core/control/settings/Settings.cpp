@@ -83,7 +83,7 @@ void Settings::loadDefault() {
     this->layoutRightToLeft = false;
     this->layoutBottomToTop = false;
 
-    this->numPairsOffset = 1;
+    this->numPairsOffset = 0;
 
     this->emptyLastPageAppend = EmptyLastPageAppendType::Disabled;
 

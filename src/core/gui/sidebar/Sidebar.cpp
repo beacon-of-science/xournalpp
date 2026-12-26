@@ -52,6 +52,7 @@ Sidebar::Sidebar(GladeGui* gui, Control* control): control(control) {
     this->sidebarContents = gui->get("sidebarContents");
 
     if (this->tbSelectTab) {
+        g_object_add_weak_pointer(G_OBJECT(this->tbSelectTab), reinterpret_cast<gpointer*>(&this->tbSelectTab));
         gtk_widget_set_hexpand(GTK_WIDGET(this->tbSelectTab), TRUE);
         gtk_box_set_homogeneous(this->tbSelectTab, TRUE);
         this->segDrawHandlerId = g_signal_connect(this->tbSelectTab, "draw", G_CALLBACK(onSegDraw), this);
@@ -64,9 +65,13 @@ Sidebar::Sidebar(GladeGui* gui, Control* control): control(control) {
 
 Sidebar::~Sidebar() {
     stopSegTick();
-    if (this->tbSelectTab && this->segDrawHandlerId != 0) {
-        g_signal_handler_disconnect(this->tbSelectTab, this->segDrawHandlerId);
+    if (this->tbSelectTab) {
+        g_object_remove_weak_pointer(G_OBJECT(this->tbSelectTab), reinterpret_cast<gpointer*>(&this->tbSelectTab));
+        if (this->segDrawHandlerId != 0 && G_IS_OBJECT(this->tbSelectTab)) {
+            g_signal_handler_disconnect(this->tbSelectTab, this->segDrawHandlerId);
+        }
         this->segDrawHandlerId = 0;
+        this->tbSelectTab = nullptr;
     }
 }
 
@@ -366,8 +371,11 @@ void Sidebar::startSegTickIfNeeded() {
 }
 
 void Sidebar::stopSegTick() {
-    if (this->segTickId != 0 && this->tbSelectTab) {
-        gtk_widget_remove_tick_callback(GTK_WIDGET(this->tbSelectTab), this->segTickId);
+    if (this->segTickId != 0) {
+        if (this->tbSelectTab && GTK_IS_WIDGET(this->tbSelectTab) &&
+            !gtk_widget_in_destruction(GTK_WIDGET(this->tbSelectTab))) {
+            gtk_widget_remove_tick_callback(GTK_WIDGET(this->tbSelectTab), this->segTickId);
+        }
         this->segTickId = 0;
     }
 }

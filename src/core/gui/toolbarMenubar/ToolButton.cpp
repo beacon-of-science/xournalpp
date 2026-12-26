@@ -2,6 +2,7 @@
 
 #include <algorithm>  // for clamp, remove
 #include <cmath>
+#include <cstring>
 #include <utility>    // for move
 
 #include <cairo.h>
@@ -9,6 +10,7 @@
 #include <gtk/gtk.h>
 
 #include "gui/toolbarMenubar/AbstractToolItem.h"  // for AbstractToolItem
+#include "control/ToolEnums.h"
 #include "util/GVariantTemplate.h"
 #include "util/GtkUtil.h"
 #include "util/gtk4_helper.h"
@@ -54,6 +56,7 @@ struct StationeryIconData {
     GtkToggleButton* btn = nullptr;
     CustomToolIconKind kind = CustomToolIconKind::None;
     bool hasPopover = false;
+    bool isShapePicker = false;
     double lift = 0.0;      // 0 = recessed (+4px), 1 = lifted (-4px)
     double fromLift = 0.0;
     double targetLift = 0.0;
@@ -226,7 +229,7 @@ void drawEraserCairo(cairo_t* cr) {
     cairo_restore(cr);
 }
 
-void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active, bool dark) {
+void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active, bool dark, int activeDrawingType) {
     if (active) {
         if (dark) {
             cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 0xFF / 255.0);
@@ -238,7 +241,7 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
     } else {
         cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
     }
-    cairo_set_line_width(cr, 1.65);
+    cairo_set_line_width(cr, 1.78);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
@@ -257,10 +260,84 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
             break;
         }
         case CustomToolIconKind::Shape: {
-            cairo_rectangle(cr, 3, 4, 12, 11);
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, 16, 15, 6, 0.0, 2.0 * M_PI);
-            cairo_stroke(cr);
+            switch (static_cast<DrawingType>(activeDrawingType)) {
+                case DRAWING_TYPE_LINE:
+                    cairo_move_to(cr, 4.5, 19.5);
+                    cairo_line_to(cr, 19.5, 4.5);
+                    cairo_stroke(cr);
+                    cairo_arc(cr, 4.5, 19.5, 1.9, 0.0, 2.0 * M_PI);
+                    cairo_fill(cr);
+                    cairo_arc(cr, 19.5, 4.5, 1.9, 0.0, 2.0 * M_PI);
+                    cairo_fill(cr);
+                    break;
+                case DRAWING_TYPE_RECTANGLE:
+                    drawRoundedBoxPath(cr, 3.5, 5.5, 17.0, 13.0, 2.0);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_ELLIPSE:
+                    cairo_arc(cr, 12.0, 12.0, 8.2, 0.0, 2.0 * M_PI);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_ARROW:
+                    cairo_move_to(cr, 4.5, 19.5);
+                    cairo_line_to(cr, 19.0, 5.0);
+                    cairo_move_to(cr, 12.5, 5.0);
+                    cairo_line_to(cr, 19.0, 5.0);
+                    cairo_line_to(cr, 19.0, 11.5);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_DOUBLE_ARROW:
+                    cairo_move_to(cr, 4.5, 19.5);
+                    cairo_line_to(cr, 19.5, 4.5);
+                    cairo_move_to(cr, 13.2, 4.5);
+                    cairo_line_to(cr, 19.5, 4.5);
+                    cairo_line_to(cr, 19.5, 10.8);
+                    cairo_move_to(cr, 10.8, 19.5);
+                    cairo_line_to(cr, 4.5, 19.5);
+                    cairo_line_to(cr, 4.5, 13.2);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_COORDINATE_SYSTEM:
+                    cairo_move_to(cr, 5.0, 20.0);
+                    cairo_line_to(cr, 5.0, 4.0);
+                    cairo_move_to(cr, 2.8, 6.6);
+                    cairo_line_to(cr, 5.0, 4.0);
+                    cairo_line_to(cr, 7.2, 6.6);
+                    cairo_move_to(cr, 4.0, 19.0);
+                    cairo_line_to(cr, 20.0, 19.0);
+                    cairo_move_to(cr, 17.4, 16.8);
+                    cairo_line_to(cr, 20.0, 19.0);
+                    cairo_line_to(cr, 17.4, 21.2);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_SPLINE:
+                    cairo_move_to(cr, 3.5, 18.0);
+                    cairo_curve_to(cr, 7.5, 3.0, 16.5, 21.0, 20.5, 6.0);
+                    cairo_stroke(cr);
+                    break;
+                case DRAWING_TYPE_SHAPE_RECOGNIZER:
+                    drawRoundedBoxPath(cr, 3.5, 8.5, 10.5, 10.5, 1.8);
+                    cairo_stroke(cr);
+                    // Small crisp 4-point sparkle in top-right indicating smart auto-recognition
+                    cairo_move_to(cr, 17.5, 3.5);
+                    cairo_line_to(cr, 18.6, 6.4);
+                    cairo_line_to(cr, 21.5, 7.5);
+                    cairo_line_to(cr, 18.6, 8.6);
+                    cairo_line_to(cr, 17.5, 11.5);
+                    cairo_line_to(cr, 16.4, 8.6);
+                    cairo_line_to(cr, 13.5, 7.5);
+                    cairo_line_to(cr, 16.4, 6.4);
+                    cairo_close_path(cr);
+                    cairo_fill(cr);
+                    break;
+                default:
+                    // Balanced combined Shapes glyph (rounded square + circle)
+                    drawRoundedBoxPath(cr, 2.8, 3.8, 12.2, 11.2, 1.8);
+                    cairo_new_sub_path(cr);
+                    cairo_arc(cr, 15.8, 14.8, 6.0, 0.0, 2.0 * M_PI);
+                    cairo_stroke(cr);
+                    break;
+            }
             break;
         }
         case CustomToolIconKind::Text: {
@@ -330,13 +407,15 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
     Color penCol{0xFF295FCFU};
     Color hlCol{0xFFF3CE45U};
+    int activeDrawingType = 0;
     if (g_stationeryColorProvider) {
         const auto st = g_stationeryColorProvider();
         penCol = st.penColor;
         hlCol = st.highlighterColor;
         dark = st.darkMode;
+        activeDrawingType = st.activeDrawingType;
     }
-    const bool active = d->btn && gtk_toggle_button_get_active(d->btn);
+    const bool active = d->isShapePicker ? (activeDrawingType != 0) : (d->btn && gtk_toggle_button_get_active(d->btn));
 
     cairo_save(cr);
     if (isStationeryKind(d->kind)) {
@@ -344,7 +423,7 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
         cairo_rectangle(cr, 0, 0, ww, hh);
         cairo_clip(cr);
 
-        const double scale = std::min(ww / 34.0, hh / 38.0) * 0.74;
+        const double scale = std::min(ww / 36.0, hh / 40.0) * 0.80;
         const double ox = (ww - 40.0 * scale) * 0.5;
         // Selected lifts up gently; inactive sits slightly recessed keeping tip identifiable
         const double liftPx = 3.0 + (-2.5 - 3.0) * std::clamp(d->lift, 0.0, 1.0);
@@ -365,30 +444,31 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                 break;
         }
     } else {
-        const double iconSz = std::min(std::min(ww, hh) * 0.80, 19.5);
+        const double iconSz = std::min(std::min(ww, hh) * 0.86, 24.0);
         const double sc = iconSz / 24.0;
         cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
         cairo_scale(cr, sc, sc);
-        drawCommandLineIconCairo(cr, d->kind, active, dark);
+        drawCommandLineIconCairo(cr, d->kind, active, dark, d->isShapePicker ? activeDrawingType : 0);
     }
     cairo_restore(cr);
 
-    // Subtle integrated corner triangle indicator when popover is attached to the tool button itself
+    // Subtle integrated corner triangle indicator when popover is attached to the tool button itself.
+    // The multi-shape picker displays it permanently so discoverability is immediate.
     const bool hovered = d->btn && (gtk_widget_get_state_flags(GTK_WIDGET(d->btn)) & GTK_STATE_FLAG_PRELIGHT) != 0;
-    if (d->hasPopover && (active || hovered)) {
+    if (d->hasPopover && (d->isShapePicker || active || hovered)) {
         cairo_save(cr);
         if (dark) {
             cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xCC / 255.0,
                                  active ? 0xBC / 255.0 : 0xD5 / 255.0,
-                                 active ? 1.0 : 0xE3 / 255.0, active ? 0.85 : 0.62);
+                                 active ? 1.0 : 0xE3 / 255.0, active ? 0.90 : 0.68);
         } else {
             cairo_set_source_rgba(cr, active ? 0x29 / 255.0 : 0x3F / 255.0,
                                  active ? 0x5F / 255.0 : 0x51 / 255.0,
-                                 active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.82 : 0.55);
+                                 active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.88 : 0.62);
         }
-        cairo_move_to(cr, ww - 1.5, hh - 5.0);
-        cairo_line_to(cr, ww - 1.5, hh - 1.5);
-        cairo_line_to(cr, ww - 5.0, hh - 1.5);
+        cairo_move_to(cr, ww - 1.0, hh - 5.5);
+        cairo_line_to(cr, ww - 1.0, hh - 1.0);
+        cairo_line_to(cr, ww - 5.5, hh - 1.0);
         cairo_close_path(cr);
         cairo_fill(cr);
         cairo_restore(cr);
@@ -396,16 +476,17 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     return FALSE;
 }
 
-GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind, bool hasPopover) {
+GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind, bool hasPopover, bool isShapePicker) {
     GtkWidget* area = gtk_drawing_area_new();
     const bool isStat = isStationeryKind(kind);
-    gtk_widget_set_size_request(area, isStat ? 34 : 24, isStat ? 38 : 24);
+    gtk_widget_set_size_request(area, isStat ? 36 : 28, isStat ? 40 : 28);
 
     auto* d = new StationeryIconData{};
     d->area = area;
     d->btn = btn;
     d->kind = kind;
     d->hasPopover = hasPopover;
+    d->isShapePicker = isShapePicker;
     const bool initActive = btn && gtk_toggle_button_get_active(btn);
     d->lift = initActive ? 1.0 : 0.0;
     d->fromLift = d->lift;
@@ -417,7 +498,7 @@ GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind,
             area, "draw", G_CALLBACK(onStationeryDraw), d,
             [](gpointer p, GClosure*) {
                 auto* sd = static_cast<StationeryIconData*>(p);
-                if (sd->tickId != 0 && sd->area) {
+                if (sd->tickId != 0 && sd->area && GTK_IS_WIDGET(sd->area) && !gtk_widget_in_destruction(sd->area)) {
                     gtk_widget_remove_tick_callback(sd->area, sd->tickId);
                     sd->tickId = 0;
                 }
@@ -657,7 +738,7 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
 GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string& id) {
     GtkWidget* area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(area, 30, 28);
+    gtk_widget_set_size_request(area, 34, 30);
 
     auto* data = new ThicknessGlyphData{};
     data->area = area;
@@ -683,7 +764,7 @@ GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string&
             area, "draw", G_CALLBACK(onThicknessDraw), data,
             [](gpointer ptr, GClosure*) {
                 auto* d = static_cast<ThicknessGlyphData*>(ptr);
-                if (d->tickId != 0 && d->area) {
+                if (d->tickId != 0 && d->area && GTK_IS_WIDGET(d->area) && !gtk_widget_in_destruction(d->area)) {
                     gtk_widget_remove_tick_callback(d->area, d->tickId);
                     d->tickId = 0;
                 }
@@ -722,6 +803,7 @@ ToolButton::ToolButton(std::string id, Category cat, Action action, GVariant* ta
 
 auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
     const auto customKind = classifyCustomToolIcon(getId());
+    const bool isShapePicker = (getId() == "RULER") && (popoverFactory != nullptr);
     const bool integratePopoverOnToolBtn =
             (popoverFactory != nullptr) && toggle && (customKind != CustomToolIconKind::None);
 
@@ -736,14 +818,15 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
         } else {
             gtk_style_context_add_class(gtk_widget_get_style_context(btn), "linear-cmd-btn");
         }
-        gtk_button_set_child(GTK_BUTTON(btn),
-                             createStationeryWidget(GTK_TOGGLE_BUTTON(btn), customKind, integratePopoverOnToolBtn));
+        gtk_button_set_child(
+                GTK_BUTTON(btn),
+                createStationeryWidget(GTK_TOGGLE_BUTTON(btn), customKind, integratePopoverOnToolBtn, isShapePicker));
     } else {
         gtk_button_set_child(GTK_BUTTON(btn), getNewToolIcon());
     }
 
-    std::string tip = getToolDisplayName();
-    if (integratePopoverOnToolBtn) {
+    std::string tip = isShapePicker ? "绘制几何图形（点击选择直线、矩形、圆形、箭头、坐标系等）" : getToolDisplayName();
+    if (integratePopoverOnToolBtn && !isShapePicker) {
         tip += "（再次点击或右键展开设置）";
     }
     gtk_widget_set_tooltip_text(btn, tip.c_str());
@@ -778,9 +861,27 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
         }
     }
 
-    // Re-clicking an already-active Pen/Highlighter/Eraser/Shape exits shape sub-mode first, else toggles its popover.
-    // Right-clicking always toggles the integrated popover right beneath the tool button.
-    if (toggle && (action == Action::SELECT_TOOL || integratePopoverOnToolBtn)) {
+    if (isShapePicker) {
+        g_object_set_data(G_OBJECT(btn), "is-shape-picker-btn", GINT_TO_POINTER(1));
+        g_signal_connect(btn, "button-press-event",
+                         G_CALLBACK(+[](GtkWidget* w, GdkEventButton* ev, gpointer) -> gboolean {
+                             if (!ev || (ev->button != 1 && ev->button != 3)) {
+                                 return FALSE;
+                             }
+                             GtkWidget* pop = static_cast<GtkWidget*>(
+                                     g_object_get_data(G_OBJECT(w), "integrated-tool-popover"));
+                             if (pop && GTK_IS_POPOVER(pop)) {
+                                 if (gtk_widget_get_visible(pop)) {
+                                     gtk_popover_popdown(GTK_POPOVER(pop));
+                                 } else {
+                                     gtk_popover_popup(GTK_POPOVER(pop));
+                                 }
+                                 return TRUE;
+                             }
+                             return FALSE;
+                         }),
+                         nullptr);
+    } else if (toggle && (action == Action::SELECT_TOOL || integratePopoverOnToolBtn)) {
         auto onActiveToolPressed = +[](GtkWidget* w, GdkEventButton* ev, gpointer) -> gboolean {
             if (!ev) {
                 return FALSE;
@@ -931,7 +1032,7 @@ void ToolButton::queueRepaintThicknessButtons() {
         d->dashes = st.dashes;
         const bool needMorph = (d->targetColor != st.color) || (std::abs(d->targetHlMorph - targetHl) > 0.01);
         if (st.reduceMotion) {
-            if (d->tickId != 0) {
+            if (d->tickId != 0 && GTK_IS_WIDGET(d->area) && !gtk_widget_in_destruction(d->area)) {
                 gtk_widget_remove_tick_callback(d->area, d->tickId);
                 d->tickId = 0;
             }
@@ -964,9 +1065,44 @@ void ToolButton::setStationeryColorProvider(std::function<StationeryColorState()
 }
 
 void ToolButton::queueRepaintStationeryIcons() {
+    const int activeDrawType = g_stationeryColorProvider ? g_stationeryColorProvider().activeDrawingType : 0;
+    const char* shapeAct = "win.tool-draw-line";
+    switch (static_cast<DrawingType>(activeDrawType)) {
+        case DRAWING_TYPE_RECTANGLE:
+            shapeAct = "win.tool-draw-rectangle";
+            break;
+        case DRAWING_TYPE_ELLIPSE:
+            shapeAct = "win.tool-draw-ellipse";
+            break;
+        case DRAWING_TYPE_ARROW:
+            shapeAct = "win.tool-draw-arrow";
+            break;
+        case DRAWING_TYPE_DOUBLE_ARROW:
+            shapeAct = "win.tool-draw-double-arrow";
+            break;
+        case DRAWING_TYPE_COORDINATE_SYSTEM:
+            shapeAct = "win.tool-draw-coordinate-system";
+            break;
+        case DRAWING_TYPE_SPLINE:
+            shapeAct = "win.tool-draw-spline";
+            break;
+        case DRAWING_TYPE_SHAPE_RECOGNIZER:
+            shapeAct = "win.tool-draw-shape-recognizer";
+            break;
+        default:
+            shapeAct = "win.tool-draw-line";
+            break;
+    }
     for (auto* d: g_stationeryIcons) {
-        if (d && d->area) {
-            gtk_widget_queue_draw(d->area);
+        if (!d || !d->area) {
+            continue;
         }
+        if (d->isShapePicker && d->btn && GTK_IS_ACTIONABLE(d->btn)) {
+            const char* cur = gtk_actionable_get_action_name(GTK_ACTIONABLE(d->btn));
+            if (!cur || std::strcmp(cur, shapeAct) != 0) {
+                gtk_actionable_set_action_name(GTK_ACTIONABLE(d->btn), shapeAct);
+            }
+        }
+        gtk_widget_queue_draw(d->area);
     }
 }
