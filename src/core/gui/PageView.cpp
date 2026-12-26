@@ -997,7 +997,12 @@ auto XojPageView::onKeyReleaseEvent(const KeyEvent& event) -> bool {
 void XojPageView::rerenderPage(bool sizeChanged) {
     this->rerenderComplete = true;
     this->sizeChanged = sizeChanged;
-    this->xournal->getControl()->getScheduler()->addRerenderPage(this);
+    this->xournal->getControl()->getScheduler()->addRerenderPage(this, JOB_PRIORITY_URGENT);
+}
+
+void XojPageView::requestPreloadRender() {
+    this->rerenderComplete = true;
+    this->xournal->getControl()->getScheduler()->addRerenderPage(this, JOB_PRIORITY_LOW);
 }
 
 void XojPageView::repaintPage() const { xournal->getRepaintHandler()->repaintPage(this); }

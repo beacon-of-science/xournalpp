@@ -3,7 +3,14 @@
 #include "gui/DpiScale.h"
 
 #include <algorithm>    // for max, lower_bound, transform
-#include <cmath>        // for abs
+#include <cmath>        // for abs, exp
+#include <cstdlib>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <iterator>     // for begin, end, distance
 #include <numeric>      // for accumulate
 #include <optional>     // for optional
@@ -16,6 +23,7 @@
 #include "gui/LayoutMapper.h"           // for LayoutMapper, GridPosition
 #include "gui/MainWindow.h"             // for MainWindow
 #include "gui/PageView.h"               // for XojPageView
+#include "gui/ScrollProfiler.h"
 #include "gui/scroll/ScrollHandling.h"  // for ScrollHandling
 #include "model/Document.h"             // for Document
 #include "util/Range.h"                 // for Range
@@ -41,10 +49,36 @@ constexpr auto const XOURNAL_PADDING_BETWEEN = 24;
 
 
 Layout::Layout(XournalView* view, ScrollHandling* scrollHandling): view(view), scrollHandling(scrollHandling) {
+    this->lastAdjValY = gtk_adjustment_get_value(scrollHandling->getVertical());
     g_signal_connect(scrollHandling->getHorizontal(), "value-changed",
                      xoj::util::wrap_for_g_callback_v<horizontalScrollChanged>, this);
     g_signal_connect(scrollHandling->getVertical(), "value-changed",
                      xoj::util::wrap_for_g_callback_v<verticalScrollChanged>, this);
+}
+
+#ifdef _WIN32
+namespace {
+using TimePeriodFn = UINT(WINAPI*)(UINT);
+TimePeriodFn getWin32TimeBeginPeriod() {
+    static TimePeriodFn fn = []() -> TimePeriodFn {
+        HMODULE mod = LoadLibraryW(L"winmm.dll");
+        return mod ? reinterpret_cast<TimePeriodFn>(GetProcAddress(mod, "timeBeginPeriod")) : nullptr;
+    }();
+    return fn;
+}
+TimePeriodFn getWin32TimeEndPeriod() {
+    static TimePeriodFn fn = []() -> TimePeriodFn {
+        HMODULE mod = LoadLibraryW(L"winmm.dll");
+        return mod ? reinterpret_cast<TimePeriodFn>(GetProcAddress(mod, "timeEndPeriod")) : nullptr;
+    }();
+    return fn;
+}
+}  // namespace
+#endif
+
+Layout::~Layout() {
+    cancelSmoothScroll();
+    stopScrollPump(false);
 }
 
 static inline void afterMove(Layout* layout, GtkWidget* w) {
@@ -52,20 +86,333 @@ static inline void afterMove(Layout* layout, GtkWidget* w) {
     gtk_widget_queue_draw(w);
 }
 
-void Layout::horizontalScrollChanged(GtkAdjustment*, Layout* layout) {
-    if (layout->delayUpdate == DelayStatus::NO_DELAY) {
-        afterMove(layout, layout->view->getWidget());
-    } else {
-        layout->delayUpdate = DelayStatus::MUST_RUN_AFTER;
+gint64 Layout::queryMonitorFrameIntervalUs() const {
+    const gint64 now = g_get_monotonic_time();
+    if (this->lastMonitorQueryUs != 0 && (now - this->lastMonitorQueryUs) < 2000000) {
+        return this->cachedMonitorIntervalUs;
+    }
+    auto* mutSelf = const_cast<Layout*>(this);
+    mutSelf->lastMonitorQueryUs = now;
+    gint64 interval = 16667;
+    if (this->view && this->view->getWidget()) {
+        GdkWindow* gwin = gtk_widget_get_window(this->view->getWidget());
+        GdkDisplay* disp = gwin ? gdk_window_get_display(gwin) : gdk_display_get_default();
+        if (disp) {
+            GdkMonitor* mon = gwin ? gdk_display_get_monitor_at_window(disp, gwin) : gdk_display_get_primary_monitor(disp);
+            if (mon) {
+                const int mHz = gdk_monitor_get_refresh_rate(mon);
+                if (mHz > 65000) {
+                    interval = std::clamp<gint64>(1000000000LL / mHz, 4000, 16667);
+                }
+            }
+        }
+    }
+    mutSelf->cachedMonitorIntervalUs = interval;
+    return interval;
+}
+
+void Layout::notifyDrawCompleted(gint64 drawEndUs, gint64 drawCostUs) {
+    this->lastDrawEndUs = drawEndUs;
+    const double clampedCost = std::clamp(static_cast<double>(drawCostUs), 250.0, 25000.0);
+    this->drawCostEwmaUs = this->drawCostEwmaUs * 0.72 + clampedCost * 0.28;
+}
+
+void Layout::ensureScrollPumpActive() {
+    GtkWidget* w = this->view ? this->view->getWidget() : nullptr;
+    if (!w || !gtk_widget_get_realized(w)) {
+        return;
+    }
+    const gint64 now = g_get_monotonic_time();
+    this->lastScrollEventUs = now;
+    if (!this->scrollPumpActive) {
+        this->scrollPumpActive = true;
+        this->lastPumpStepUs = now;
+        this->lastTickTimestampUs = 0;
+    }
+    if (this->scrollPumpTickId == 0) {
+        this->scrollPumpTickId = gtk_widget_add_tick_callback(w, onScrollPumpTick, this, nullptr);
+    }
+#ifdef _WIN32
+    static const bool highRefreshDisabled = []() {
+        const char* env = std::getenv("XOURNALPP_HIGH_REFRESH");
+        return env && env[0] == '0' && env[1] == '\0';
+    }();
+    if (!highRefreshDisabled && this->highRefreshTimerId == 0) {
+        const gint64 targetUs = queryMonitorFrameIntervalUs();
+        if (targetUs < 14000) {
+            if (!this->win32HiResTimerActive) {
+                if (auto fn = getWin32TimeBeginPeriod()) {
+                    fn(1);
+                    this->win32HiResTimerActive = true;
+                }
+            }
+            const guint timerMs = std::max<guint>(1, static_cast<guint>(targetUs / 1000));
+            this->highRefreshTimerId = g_timeout_add_full(G_PRIORITY_HIGH_IDLE, timerMs, onHighRefreshTimer, this, nullptr);
+        }
+    }
+#endif
+}
+
+void Layout::stopScrollPump(bool notifyView) {
+    if (this->scrollPumpTickId != 0) {
+        GtkWidget* w = this->view ? this->view->getWidget() : nullptr;
+        if (w && GTK_IS_WIDGET(w) && !gtk_widget_in_destruction(w)) {
+            gtk_widget_remove_tick_callback(w, this->scrollPumpTickId);
+        }
+        this->scrollPumpTickId = 0;
+    }
+    if (this->highRefreshTimerId != 0) {
+        g_source_remove(this->highRefreshTimerId);
+        this->highRefreshTimerId = 0;
+    }
+#ifdef _WIN32
+    if (this->win32HiResTimerActive) {
+        if (auto fn = getWin32TimeEndPeriod()) {
+            fn(1);
+        }
+        this->win32HiResTimerActive = false;
+    }
+#endif
+    const bool wasActive = this->scrollPumpActive;
+    this->scrollPumpActive = false;
+    this->wheelGlideActive = false;
+    this->scrollVisibilityDirty = false;
+    this->scrollDrawDirty = false;
+    this->scrollMaybeAddPageDirty = false;
+    if (notifyView && wasActive && this->view) {
+        this->view->onScrollSettled();
     }
 }
 
-void Layout::verticalScrollChanged(GtkAdjustment*, Layout* layout) {
-    layout->maybeAddLastPage(layout);
-    if (layout->delayUpdate == DelayStatus::NO_DELAY) {
-        afterMove(layout, layout->view->getWidget());
+void Layout::stepScrollFrame(gint64 nowUs, bool allowProcessUpdates) {
+    GtkWidget* w = this->view ? this->view->getWidget() : nullptr;
+    if (!w) {
+        stopScrollPump();
+        return;
+    }
+    double dt = static_cast<double>(nowUs - this->lastPumpStepUs) / 1000000.0;
+    this->lastPumpStepUs = nowUs;
+    dt = std::clamp(dt, 0.0005, 0.050);
+
+    // 1. Advance damped exponential mouse-wheel glide (tau = 30 ms -> ~95% in 90 ms)
+    if (this->wheelGlideActive) {
+        GtkAdjustment* hadj = this->scrollHandling->getHorizontal();
+        GtkAdjustment* vadj = this->scrollHandling->getVertical();
+        const double curX = gtk_adjustment_get_value(hadj);
+        const double curY = gtk_adjustment_get_value(vadj);
+        const double dx = this->wheelTargetX - curX;
+        const double dy = this->wheelTargetY - curY;
+        const double factor = 1.0 - std::exp(-dt / 0.030);
+        double nextX = curX + dx * factor;
+        double nextY = curY + dy * factor;
+        bool finished = false;
+        if (std::abs(this->wheelTargetX - nextX) < 0.30 && std::abs(this->wheelTargetY - nextY) < 0.30) {
+            nextX = this->wheelTargetX;
+            nextY = this->wheelTargetY;
+            finished = true;
+        }
+        this->inInternalScrollAdjust = true;
+        this->delayUpdate = DelayStatus::DELAY;
+        if (std::abs(nextX - curX) > 1e-4) {
+            gtk_adjustment_set_value(hadj, nextX);
+        }
+        if (std::abs(nextY - curY) > 1e-4) {
+            gtk_adjustment_set_value(vadj, nextY);
+        }
+        if (this->delayUpdate == DelayStatus::MUST_RUN_AFTER) {
+            this->scrollVisibilityDirty = true;
+            this->scrollDrawDirty = true;
+            this->scrollMaybeAddPageDirty = true;
+        }
+        this->delayUpdate = DelayStatus::NO_DELAY;
+        this->inInternalScrollAdjust = false;
+        this->lastScrollEventUs = nowUs;
+        if (finished) {
+            this->wheelGlideActive = false;
+        }
+    }
+
+    // 2. Coalesced visibility & single-per-frame draw request
+    const bool didWork = this->scrollVisibilityDirty || this->scrollDrawDirty;
+    if (this->scrollMaybeAddPageDirty) {
+        this->scrollMaybeAddPageDirty = false;
+        maybeAddLastPage(this);
+    }
+    if (this->scrollVisibilityDirty) {
+        this->scrollVisibilityDirty = false;
+        updateVisibility();
+    }
+    if (this->scrollDrawDirty) {
+        this->scrollDrawDirty = false;
+        gtk_widget_queue_draw(w);
+        if (allowProcessUpdates && gtk_widget_get_realized(w)) {
+            const gint64 targetUs = queryMonitorFrameIntervalUs();
+            const gint64 effectiveUs =
+                    std::max<gint64>(targetUs, static_cast<gint64>(this->drawCostEwmaUs * 1.55));
+            if ((nowUs - this->lastDrawEndUs) >= (effectiveUs - 450)) {
+                GdkWindow* gwin = gtk_widget_get_window(w);
+                if (gwin) {
+                    gdk_window_process_updates(gwin, FALSE);
+                }
+            }
+        }
+    }
+
+    if (!this->wheelGlideActive && !didWork && (nowUs - this->lastScrollEventUs) > 120000) {
+        stopScrollPump();
+    }
+}
+
+gboolean Layout::onScrollPumpTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+    auto* self = static_cast<Layout*>(userData);
+    const gint64 nowUs = g_get_monotonic_time();
+    if (self->lastTickTimestampUs != 0) {
+        self->observedTickIntervalUs = nowUs - self->lastTickTimestampUs;
+    }
+    self->lastTickTimestampUs = nowUs;
+    ScrollProfiler::instance().record(ScrollProfileEvent::FrameTick,
+                                      static_cast<double>(self->observedTickIntervalUs),
+                                      self->wheelGlideActive ? 1.0 : 0.0, 0);
+    self->stepScrollFrame(nowUs, false);
+    return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+gboolean Layout::onHighRefreshTimer(gpointer userData) {
+    auto* self = static_cast<Layout*>(userData);
+    if (!self->scrollPumpActive) {
+        self->highRefreshTimerId = 0;
+        return G_SOURCE_REMOVE;
+    }
+    const gint64 nowUs = g_get_monotonic_time();
+    const gint64 targetUs = self->queryMonitorFrameIntervalUs();
+    // If GTK's native frame clock is already pacing close to the monitor refresh rate, stay idle.
+    const bool clockAlreadyFast = (self->observedTickIntervalUs > 0 && self->observedTickIntervalUs <= targetUs + 1800);
+    if (!clockAlreadyFast) {
+        self->stepScrollFrame(nowUs, true);
+    }
+    return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+void Layout::applyDirectTouchpadDelta(double dxPx, double dyPx) {
+    if (this->view->getControl()->getSettings()->isPresentationMode()) {
+        return;
+    }
+    if (this->scrollAnimTickId != 0 && this->view && this->view->getWidget()) {
+        gtk_widget_remove_tick_callback(this->view->getWidget(), this->scrollAnimTickId);
+        this->scrollAnimTickId = 0;
+    }
+    // Precision touchpad takes immediate ownership and cancels any wheel glide
+    this->wheelGlideActive = false;
+    GtkAdjustment* hadj = this->scrollHandling->getHorizontal();
+    GtkAdjustment* vadj = this->scrollHandling->getVertical();
+    const double maxX = std::max(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
+    const double maxY = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+    const double nx = std::clamp(gtk_adjustment_get_value(hadj) + dxPx, 0.0, maxX);
+    const double ny = std::clamp(gtk_adjustment_get_value(vadj) + dyPx, 0.0, maxY);
+
+    this->delayUpdate = DelayStatus::DELAY;
+    if (std::abs(dxPx) > 1e-6) {
+        gtk_adjustment_set_value(hadj, nx);
+    }
+    if (std::abs(dyPx) > 1e-6) {
+        gtk_adjustment_set_value(vadj, ny);
+    }
+    const bool changed = (this->delayUpdate == DelayStatus::MUST_RUN_AFTER);
+    this->delayUpdate = DelayStatus::NO_DELAY;
+    if (changed) {
+        const bool wasActive = this->scrollPumpActive;
+        this->lastScrollEventUs = g_get_monotonic_time();
+        this->scrollVisibilityDirty = true;
+        this->scrollDrawDirty = true;
+        this->scrollMaybeAddPageDirty = true;
+        ensureScrollPumpActive();
+        if (!wasActive) {
+            // First event after rest flushes immediately with zero extra frame latency
+            stepScrollFrame(this->lastScrollEventUs, false);
+        }
+    }
+}
+
+void Layout::addWheelImpulse(double dxPx, double dyPx) {
+    if (this->view->getControl()->getSettings()->isPresentationMode()) {
+        return;
+    }
+    if (this->scrollAnimTickId != 0 && this->view && this->view->getWidget()) {
+        gtk_widget_remove_tick_callback(this->view->getWidget(), this->scrollAnimTickId);
+        this->scrollAnimTickId = 0;
+    }
+    GtkAdjustment* hadj = this->scrollHandling->getHorizontal();
+    GtkAdjustment* vadj = this->scrollHandling->getVertical();
+    const double curX = gtk_adjustment_get_value(hadj);
+    const double curY = gtk_adjustment_get_value(vadj);
+    const double maxX = std::max(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
+    const double maxY = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+
+    if (!this->wheelGlideActive) {
+        this->wheelTargetX = std::clamp(curX + dxPx, 0.0, maxX);
+        this->wheelTargetY = std::clamp(curY + dyPx, 0.0, maxY);
+        this->wheelGlideActive = true;
     } else {
+        // Immediate reversal from current visible position if scroll direction flips
+        if (dxPx != 0.0 && (this->wheelTargetX - curX) * dxPx < -0.5) {
+            this->wheelTargetX = std::clamp(curX + dxPx, 0.0, maxX);
+        } else {
+            this->wheelTargetX = std::clamp(this->wheelTargetX + dxPx, 0.0, maxX);
+        }
+        if (dyPx != 0.0 && (this->wheelTargetY - curY) * dyPx < -0.5) {
+            this->wheelTargetY = std::clamp(curY + dyPx, 0.0, maxY);
+        } else {
+            this->wheelTargetY = std::clamp(this->wheelTargetY + dyPx, 0.0, maxY);
+        }
+    }
+
+    const bool wasActive = this->scrollPumpActive;
+    ensureScrollPumpActive();
+    if (!wasActive) {
+        stepScrollFrame(g_get_monotonic_time(), false);
+    }
+}
+
+void Layout::horizontalScrollChanged(GtkAdjustment*, Layout* layout) {
+    if (layout->delayUpdate != DelayStatus::NO_DELAY) {
         layout->delayUpdate = DelayStatus::MUST_RUN_AFTER;
+        return;
+    }
+    if (layout->inInternalScrollAdjust) {
+        return;
+    }
+    const bool wasActive = layout->scrollPumpActive;
+    layout->scrollVisibilityDirty = true;
+    layout->scrollDrawDirty = true;
+    layout->ensureScrollPumpActive();
+    if (!wasActive) {
+        layout->stepScrollFrame(g_get_monotonic_time(), false);
+    }
+}
+
+void Layout::verticalScrollChanged(GtkAdjustment* adj, Layout* layout) {
+    const double curV = gtk_adjustment_get_value(adj);
+    const double dv = curV - layout->lastAdjValY;
+    if (std::abs(dv) > 0.01) {
+        layout->lastScrollDirY = (dv >= 0.0) ? 1 : -1;
+    }
+    layout->lastAdjValY = curV;
+    ScrollProfiler::instance().record(ScrollProfileEvent::AdjChanged, curV, dv, layout->scrollPumpActive ? 1 : 0);
+
+    if (layout->delayUpdate != DelayStatus::NO_DELAY) {
+        layout->delayUpdate = DelayStatus::MUST_RUN_AFTER;
+        return;
+    }
+    if (layout->inInternalScrollAdjust) {
+        return;
+    }
+    const bool wasActive = layout->scrollPumpActive;
+    layout->scrollMaybeAddPageDirty = true;
+    layout->scrollVisibilityDirty = true;
+    layout->scrollDrawDirty = true;
+    layout->ensureScrollPumpActive();
+    if (!wasActive) {
+        layout->stepScrollFrame(g_get_monotonic_time(), false);
     }
 }
 
@@ -453,10 +800,14 @@ void Layout::scrollAbs(double x, double y) {
 }
 
 void Layout::cancelSmoothScroll() {
-    if (this->scrollAnimTickId != 0 && this->view && this->view->getWidget()) {
-        gtk_widget_remove_tick_callback(this->view->getWidget(), this->scrollAnimTickId);
+    if (this->scrollAnimTickId != 0) {
+        GtkWidget* w = this->view ? this->view->getWidget() : nullptr;
+        if (w && GTK_IS_WIDGET(w) && !gtk_widget_in_destruction(w)) {
+            gtk_widget_remove_tick_callback(w, this->scrollAnimTickId);
+        }
         this->scrollAnimTickId = 0;
     }
+    this->wheelGlideActive = false;
 }
 
 gboolean Layout::onSmoothScrollTick(GtkWidget*, GdkFrameClock*, gpointer userData) {

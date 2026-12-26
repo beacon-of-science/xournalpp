@@ -462,82 +462,94 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_box_pack_start(GTK_BOX(box), this->btnZoomIn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), this->fitWidthBtn, FALSE, FALSE, 4);
 
-    // Right cluster: 4-theme paper switcher + single/paired view icons
-    this->paperThemeBtn = gtk_button_new();
-    gtk_button_set_relief(GTK_BUTTON(this->paperThemeBtn), GTK_RELIEF_NONE);
-    gtk_widget_set_can_focus(this->paperThemeBtn, FALSE);
-    gtk_widget_set_tooltip_text(this->paperThemeBtn, "阅读纸张底色（仅影响屏幕显示，不改导出 PDF）");
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->paperThemeBtn), "status-bar-btn");
-    GtkWidget* paperHb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5.0, refWin));
-    this->paperDotArea = gtk_drawing_area_new();
-    gtk_widget_set_size_request(this->paperDotArea, StudioDpi::dp(12.0, refWin), StudioDpi::dp(12.0, refWin));
-    gtk_widget_set_valign(this->paperDotArea, GTK_ALIGN_CENTER);
-    g_signal_connect(
-            this->paperDotArea, "draw",
-            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
-                auto* self = static_cast<FloatingHud*>(selfPtr);
-                const int t = (self->control && self->control->getSettings())
-                                      ? self->control->getSettings()->getReadingPaperTheme()
-                                      : 0;
-                const auto& sp = kPaperThemes[std::clamp(t, 0, 3)];
-                const double ww = gtk_widget_get_allocated_width(w);
-                const double hh = gtk_widget_get_allocated_height(w);
-                cairo_arc(cr, ww * 0.5, hh * 0.5, std::min(ww, hh) * 0.42, 0, 2 * M_PI);
-                cairo_set_source_rgb(cr, sp.r, sp.g, sp.b);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0, 0.36);
-                cairo_set_line_width(cr, 1.0);
-                cairo_stroke(cr);
-                return FALSE;
-            }),
-            this);
-    this->paperLabel = gtk_label_new("原稿白");
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->paperLabel), "status-bar-muted");
-    gtk_box_pack_start(GTK_BOX(paperHb), this->paperDotArea, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(paperHb), this->paperLabel, FALSE, FALSE, 0);
-    gtk_container_add(GTK_CONTAINER(this->paperThemeBtn), paperHb);
+    // Right cluster: inline 4-color reading paper reference swatches + labeled single/paired view toggle
+    static constexpr const char* kPaperTooltips[4] = {
+            "原稿白 (#FFFFFF) · 保持 PDF 原始白底",
+            "象牙白 (#FFFEFA) · 微暖柔和纸感（仅屏幕显示）",
+            "暖米白 (#F8F3E8) · 护眼书卷米色（仅屏幕显示）",
+            "雾灰白 (#F1F3F5) · 低对比清冷灰白（仅屏幕显示）",
+    };
 
-    this->paperPopover = gtk_popover_new(this->paperThemeBtn);
-    gtk_popover_set_position(GTK_POPOVER(this->paperPopover), GTK_POS_TOP);
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->paperPopover), "hud-zoom-popover");
-    GtkWidget* pRoot = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(4.0, refWin));
-    GtkWidget* pTitle = gtk_label_new("阅读纸张主题（仅屏幕显示）");
-    gtk_widget_set_halign(pTitle, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(pTitle), "hud-popover-title");
-    gtk_box_pack_start(GTK_BOX(pRoot), pTitle, FALSE, FALSE, 2);
+    this->paperSwatchStrip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5.0, refWin));
+    gtk_widget_set_valign(this->paperSwatchStrip, GTK_ALIGN_CENTER);
+
+    this->paperPrefixLabel = gtk_label_new("纸张");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->paperPrefixLabel), "status-bar-muted");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->paperPrefixLabel), "status-paper-prefix");
+
+    GtkWidget* swatchTray = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(2.0, refWin));
+    gtk_style_context_add_class(gtk_widget_get_style_context(swatchTray), "status-paper-strip");
+    gtk_widget_set_valign(swatchTray, GTK_ALIGN_CENTER);
 
     struct PaperClickCtx {
         FloatingHud* self;
         int theme;
     };
+    const int chipBtnSz = StudioDpi::dp(22.0, refWin);
     for (int t = 0; t < 4; ++t) {
-        GtkWidget* pb = makeChipButton(kPaperThemes[t].label);
-        GtkWidget* phb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+        GtkWidget* pb = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(pb), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(pb, FALSE);
+        gtk_widget_set_size_request(pb, chipBtnSz, chipBtnSz);
+        gtk_widget_set_tooltip_text(pb, kPaperTooltips[t]);
+        gtk_style_context_add_class(gtk_widget_get_style_context(pb), "status-paper-swatch-btn");
+
         GtkWidget* pd = gtk_drawing_area_new();
-        gtk_widget_set_size_request(pd, 14, 14);
-        gtk_widget_set_valign(pd, GTK_ALIGN_CENTER);
+        gtk_widget_set_size_request(pd, chipBtnSz, chipBtnSz);
         g_object_set_data(G_OBJECT(pd), "paper-idx", GINT_TO_POINTER(t));
         g_signal_connect(
                 pd, "draw",
-                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer selfPtr) -> gboolean {
+                    auto* self = static_cast<FloatingHud*>(selfPtr);
                     const int idx = std::clamp(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "paper-idx")), 0, 3);
+                    const int cur = (self->control && self->control->getSettings())
+                                            ? std::clamp(self->control->getSettings()->getReadingPaperTheme(), 0, 3)
+                                            : 0;
+                    const bool active = (idx == cur);
+                    const bool dark = self->mainWindow && self->mainWindow->isDarkTheme();
                     const auto& sp = kPaperThemes[idx];
                     const double ww = gtk_widget_get_allocated_width(w);
                     const double hh = gtk_widget_get_allocated_height(w);
-                    cairo_arc(cr, ww * 0.5, hh * 0.5, std::min(ww, hh) * 0.42, 0, 2 * M_PI);
+                    const double chipSz = std::min(ww, hh) * 0.68;
+                    const double x = (ww - chipSz) * 0.5;
+                    const double y = (hh - chipSz) * 0.5;
+                    const double rad = 4.0;
+
+                    auto traceRounded = [&](double rx, double ry, double rw, double rh, double rr) {
+                        rr = std::min({rr, rw * 0.5, rh * 0.5});
+                        cairo_new_sub_path(cr);
+                        cairo_arc(cr, rx + rw - rr, ry + rr, rr, -M_PI * 0.5, 0.0);
+                        cairo_arc(cr, rx + rw - rr, ry + rh - rr, rr, 0.0, M_PI * 0.5);
+                        cairo_arc(cr, rx + rr, ry + rh - rr, rr, M_PI * 0.5, M_PI);
+                        cairo_arc(cr, rx + rr, ry + rr, rr, M_PI, M_PI * 1.5);
+                        cairo_close_path(cr);
+                    };
+
+                    if (active) {
+                        traceRounded(x - 2.0, y - 2.0, chipSz + 4.0, chipSz + 4.0, rad + 1.5);
+                        if (dark) {
+                            cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0);
+                        } else {
+                            cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                        }
+                        cairo_set_line_width(cr, 1.8);
+                        cairo_stroke(cr);
+                    }
+
+                    traceRounded(x, y, chipSz, chipSz, rad);
                     cairo_set_source_rgb(cr, sp.r, sp.g, sp.b);
                     cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0, 0.34);
+                    if (dark) {
+                        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, active ? 0.25 : 0.20);
+                    } else {
+                        cairo_set_source_rgba(cr, 0x20 / 255.0, 0x32 / 255.0, 0x4A / 255.0, active ? 0.28 : 0.22);
+                    }
                     cairo_set_line_width(cr, 1.0);
                     cairo_stroke(cr);
                     return FALSE;
                 }),
-                nullptr);
-        GtkWidget* oldLbl = gtk_bin_get_child(GTK_BIN(pb));
-        if (oldLbl) gtk_container_remove(GTK_CONTAINER(pb), oldLbl);
-        gtk_box_pack_start(GTK_BOX(phb), pd, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(phb), gtk_label_new(kPaperThemes[t].label), FALSE, FALSE, 0);
-        gtk_container_add(GTK_CONTAINER(pb), phb);
+                this);
+        gtk_container_add(GTK_CONTAINER(pb), pd);
         g_signal_connect_data(
                 pb, "clicked",
                 G_CALLBACK(+[](GtkButton*, gpointer cp) {
@@ -561,31 +573,34 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                         gtk_widget_queue_draw(xoj->getWidget());
                     }
                     c->self->syncPaperThemeVisuals();
-                    gtk_popover_popdown(GTK_POPOVER(c->self->paperPopover));
                 }),
                 new PaperClickCtx{this, t}, [](gpointer cp, GClosure*) { delete static_cast<PaperClickCtx*>(cp); },
                 GConnectFlags(0));
-        gtk_box_pack_start(GTK_BOX(pRoot), pb, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(swatchTray), pb, FALSE, FALSE, 0);
         this->paperChoiceBtns[t] = pb;
+        this->paperChoiceAreas[t] = pd;
     }
-    gtk_container_add(GTK_CONTAINER(this->paperPopover), pRoot);
-    gtk_widget_show_all(pRoot);
-    g_signal_connect(this->paperThemeBtn, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         auto* self = static_cast<FloatingHud*>(selfPtr);
-                         self->syncPaperThemeVisuals();
-                         gtk_popover_popup(GTK_POPOVER(self->paperPopover));
-                     }),
-                     this);
 
-    auto makePageLayoutBtn = [&](bool paired, const char* tip) {
+    this->paperLabel = gtk_label_new("原稿白");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->paperLabel), "status-paper-active-name");
+
+    gtk_box_pack_start(GTK_BOX(this->paperSwatchStrip), this->paperPrefixLabel, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->paperSwatchStrip), swatchTray, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->paperSwatchStrip), this->paperLabel, FALSE, FALSE, 0);
+
+    auto makePageLayoutBtn = [&](bool paired, const char* text, const char* tip, GtkWidget** outArea) {
         GtkWidget* b = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(b, FALSE);
         gtk_widget_set_tooltip_text(b, tip);
-        gtk_style_context_add_class(gtk_widget_get_style_context(b), "status-bar-icon-btn");
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "status-layout-btn");
+
+        GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4.0, refWin));
+        gtk_widget_set_valign(hb, GTK_ALIGN_CENTER);
+
         GtkWidget* da = gtk_drawing_area_new();
-        gtk_widget_set_size_request(da, 16, 15);
+        gtk_widget_set_size_request(da, StudioDpi::dp(16.0, refWin), StudioDpi::dp(15.0, refWin));
+        gtk_widget_set_valign(da, GTK_ALIGN_CENTER);
         g_object_set_data(G_OBJECT(da), "is-paired", GINT_TO_POINTER(paired ? 1 : 0));
         g_signal_connect(
                 da, "draw",
@@ -596,6 +611,13 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                                       self->control->getSettings()->isShowPairedPages();
                     const bool active = (isP == curP);
                     const bool dark = self->mainWindow && self->mainWindow->isDarkTheme();
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double sc = std::min(ww / 16.0, hh / 15.0);
+                    cairo_save(cr);
+                    cairo_translate(cr, (ww - 16.0 * sc) * 0.5, (hh - 15.0 * sc) * 0.5);
+                    cairo_scale(cr, sc, sc);
+
                     if (active) {
                         cairo_set_source_rgb(cr, dark ? 0x99 / 255.0 : 0x29 / 255.0,
                                              dark ? 0xBC / 255.0 : 0x5F / 255.0, dark ? 1.0 : 0xCF / 255.0);
@@ -604,19 +626,57 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                     } else {
                         cairo_set_source_rgb(cr, 0x65 / 255.0, 0x76 / 255.0, 0x8B / 255.0);
                     }
-                    cairo_set_line_width(cr, 1.45);
+
+                    auto traceRounded = [&](double rx, double ry, double rw, double rh, double rr) {
+                        cairo_new_sub_path(cr);
+                        cairo_arc(cr, rx + rw - rr, ry + rr, rr, -M_PI * 0.5, 0.0);
+                        cairo_arc(cr, rx + rw - rr, ry + rh - rr, rr, 0.0, M_PI * 0.5);
+                        cairo_arc(cr, rx + rr, ry + rh - rr, rr, M_PI * 0.5, M_PI);
+                        cairo_arc(cr, rx + rr, ry + rr, rr, M_PI, M_PI * 1.5);
+                        cairo_close_path(cr);
+                    };
+
+                    cairo_set_line_width(cr, 1.35);
+                    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                     if (!isP) {
-                        cairo_rectangle(cr, 4.0, 1.5, 8.0, 12.0);
+                        traceRounded(3.5, 1.5, 9.0, 12.0, 1.6);
+                        cairo_stroke(cr);
+                        cairo_set_line_width(cr, 1.05);
+                        cairo_move_to(cr, 5.6, 5.0);
+                        cairo_line_to(cr, 10.4, 5.0);
+                        cairo_move_to(cr, 5.6, 7.6);
+                        cairo_line_to(cr, 10.4, 7.6);
+                        cairo_move_to(cr, 5.6, 10.2);
+                        cairo_line_to(cr, 8.8, 10.2);
                         cairo_stroke(cr);
                     } else {
-                        cairo_rectangle(cr, 1.2, 2.0, 6.2, 11.0);
-                        cairo_rectangle(cr, 8.6, 2.0, 6.2, 11.0);
+                        traceRounded(1.0, 2.0, 6.2, 11.0, 1.3);
+                        cairo_stroke(cr);
+                        traceRounded(8.8, 2.0, 6.2, 11.0, 1.3);
+                        cairo_stroke(cr);
+                        cairo_set_line_width(cr, 0.95);
+                        cairo_move_to(cr, 2.5, 5.8);
+                        cairo_line_to(cr, 5.7, 5.8);
+                        cairo_move_to(cr, 2.5, 8.6);
+                        cairo_line_to(cr, 5.7, 8.6);
+                        cairo_move_to(cr, 10.3, 5.8);
+                        cairo_line_to(cr, 13.5, 5.8);
+                        cairo_move_to(cr, 10.3, 8.6);
+                        cairo_line_to(cr, 13.5, 8.6);
                         cairo_stroke(cr);
                     }
+                    cairo_restore(cr);
                     return FALSE;
                 }),
                 this);
-        gtk_container_add(GTK_CONTAINER(b), da);
+        if (outArea) {
+            *outArea = da;
+        }
+        GtkWidget* lbl = gtk_label_new(text);
+        gtk_box_pack_start(GTK_BOX(hb), da, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(hb), lbl, FALSE, FALSE, 0);
+        gtk_container_add(GTK_CONTAINER(b), hb);
+
         g_signal_connect_data(
                 b, "clicked",
                 G_CALLBACK(+[](GtkButton*, gpointer cp) {
@@ -633,13 +693,18 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                 [](gpointer cp, GClosure*) { delete static_cast<PaperClickCtx*>(cp); }, GConnectFlags(0));
         return b;
     };
-    this->barSingleBtn = makePageLayoutBtn(false, "单页连续");
-    this->barPairedBtn = makePageLayoutBtn(true, "双页并排");
 
-    gtk_box_pack_start(GTK_BOX(rightBox), this->paperThemeBtn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(rightBox), makeHudSeparator(refWin), FALSE, FALSE, 2);
-    gtk_box_pack_start(GTK_BOX(rightBox), this->barSingleBtn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(rightBox), this->barPairedBtn, FALSE, FALSE, 0);
+    this->barLayoutSeg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(2.0, refWin));
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->barLayoutSeg), "status-layout-seg");
+    gtk_widget_set_valign(this->barLayoutSeg, GTK_ALIGN_CENTER);
+    this->barSingleBtn = makePageLayoutBtn(false, "单页", "单页连续阅读视图", &this->barSingleArea);
+    this->barPairedBtn = makePageLayoutBtn(true, "双页", "双页书籍并排视图", &this->barPairedArea);
+    gtk_box_pack_start(GTK_BOX(this->barLayoutSeg), this->barSingleBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->barLayoutSeg), this->barPairedBtn, FALSE, FALSE, 0);
+
+    gtk_box_pack_start(GTK_BOX(rightBox), this->paperSwatchStrip, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(rightBox), makeHudSeparator(refWin), FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(rightBox), this->barLayoutSeg, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(bar), leftBox, FALSE, FALSE, 0);
     gtk_box_set_center_widget(GTK_BOX(bar), box);
@@ -936,10 +1001,6 @@ FloatingHud::~FloatingHud() {
         gtk_widget_remove_tick_callback(this->saveIconArea, this->saveCheckTickId);
         this->saveCheckTickId = 0;
     }
-    if (this->paperPopover) {
-        gtk_widget_destroy(this->paperPopover);
-        this->paperPopover = nullptr;
-    }
     if (this->zoomPopover) {
         gtk_widget_destroy(this->zoomPopover);
         this->zoomPopover = nullptr;
@@ -1026,17 +1087,30 @@ void FloatingHud::syncPaperThemeVisuals() {
     if (this->paperLabel) {
         gtk_label_set_text(GTK_LABEL(this->paperLabel), kNames[theme]);
     }
-    if (this->paperDotArea) {
-        gtk_widget_queue_draw(this->paperDotArea);
-    }
     for (int i = 0; i < 4; ++i) {
-        if (!this->paperChoiceBtns[i]) continue;
-        GtkStyleContext* sc = gtk_widget_get_style_context(this->paperChoiceBtns[i]);
-        if (i == theme) gtk_style_context_add_class(sc, "active-mode");
-        else gtk_style_context_remove_class(sc, "active-mode");
+        if (this->paperChoiceBtns[i]) {
+            GtkStyleContext* sc = gtk_widget_get_style_context(this->paperChoiceBtns[i]);
+            if (i == theme) gtk_style_context_add_class(sc, "active");
+            else gtk_style_context_remove_class(sc, "active");
+        }
+        if (this->paperChoiceAreas[i]) {
+            gtk_widget_queue_draw(this->paperChoiceAreas[i]);
+        }
     }
-    if (this->barSingleBtn) gtk_widget_queue_draw(this->barSingleBtn);
-    if (this->barPairedBtn) gtk_widget_queue_draw(this->barPairedBtn);
+    const bool paired = this->control && this->control->getSettings() &&
+                        this->control->getSettings()->isShowPairedPages();
+    if (this->barSingleBtn) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->barSingleBtn);
+        if (!paired) gtk_style_context_add_class(sc, "active");
+        else gtk_style_context_remove_class(sc, "active");
+    }
+    if (this->barPairedBtn) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->barPairedBtn);
+        if (paired) gtk_style_context_add_class(sc, "active");
+        else gtk_style_context_remove_class(sc, "active");
+    }
+    if (this->barSingleArea) gtk_widget_queue_draw(this->barSingleArea);
+    if (this->barPairedArea) gtk_widget_queue_draw(this->barPairedArea);
 }
 
 void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
@@ -1059,9 +1133,11 @@ void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
     if (viewportWidth > 80) {
         const bool showZoomStep = (viewportWidth >= StudioDpi::dp(520.0, refWin));
         const bool showPaper = (viewportWidth >= StudioDpi::dp(640.0, refWin));
+        const bool showPaperPrefix = (viewportWidth >= StudioDpi::dp(860.0, refWin));
         if (this->btnZoomOut) gtk_widget_set_visible(this->btnZoomOut, showZoomStep);
         if (this->btnZoomIn) gtk_widget_set_visible(this->btnZoomIn, showZoomStep);
-        if (this->paperThemeBtn) gtk_widget_set_visible(this->paperThemeBtn, showPaper);
+        if (this->paperSwatchStrip) gtk_widget_set_visible(this->paperSwatchStrip, showPaper);
+        if (this->paperPrefixLabel) gtk_widget_set_visible(this->paperPrefixLabel, showPaperPrefix);
         if (this->fitWidthBtn) gtk_widget_set_visible(this->fitWidthBtn, viewportWidth >= StudioDpi::dp(420.0, refWin));
     }
     syncPaperThemeVisuals();
@@ -1196,7 +1272,6 @@ void FloatingHud::setSuppressed(bool sup) {
     }
     if (this->suppressed) {
         if (this->zoomPopover) gtk_popover_popdown(GTK_POPOVER(this->zoomPopover));
-        if (this->paperPopover) gtk_popover_popdown(GTK_POPOVER(this->paperPopover));
         gtk_widget_hide(this->container);
     } else {
         gtk_widget_show(this->container);

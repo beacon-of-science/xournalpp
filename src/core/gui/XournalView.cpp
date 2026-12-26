@@ -24,6 +24,7 @@
 #include "gui/FloatingHud.h"                     // for FloatingHud
 #include "gui/MainWindow.h"                      // for MainWindow
 #include "gui/PdfFloatingToolbox.h"              // for PdfFloatingToolbox
+#include "gui/ScrollProfiler.h"
 #include "gui/inputdevices/GeometryToolInputHandler.h"  // for GeometryToolInputHandler
 #include "gui/inputdevices/HandRecognition.h"    // for HandRecognition
 #include "gui/inputdevices/InputContext.h"       // for InputContext
@@ -106,11 +107,25 @@ XournalView::XournalView(GtkScrolledWindow* parent, Control* control, ScrollHand
 XournalView::~XournalView() = default;
 
 auto XournalView::clearMemoryTimer(XournalView* widget) -> gboolean {
-    widget->cleanupBufferCache();
+    if (widget->getLayout() && widget->getLayout()->isScrollingActive()) {
+        widget->pendingCacheCleanup = true;
+        return G_SOURCE_CONTINUE;
+    }
+    widget->cleanupBufferCache(true);
     return G_SOURCE_CONTINUE;
 }
 
-auto XournalView::cleanupBufferCache() -> void {
+void XournalView::onScrollSettled() {
+    if (this->pendingCacheCleanup) {
+        this->pendingCacheCleanup = false;
+        cleanupBufferCache(true);
+    } else if (this->cache) {
+        this->cache->flushDeferredEviction();
+    }
+    ScrollProfiler::instance().flushToFile();
+}
+
+auto XournalView::cleanupBufferCache(bool nonBlocking) -> void {
     const auto& [pagesLower, pagesUpper] = this->preloadPageBounds(this->currentPage, this->viewPages.size());
     xoj_assert(pagesLower <= pagesUpper);
 
@@ -133,7 +148,16 @@ auto XournalView::cleanupBufferCache() -> void {
     }
 
     if (this->cache) {
-        this->cache->evictAllExcept(retainedPdfPages);
+        const gint64 t0 = g_get_monotonic_time();
+        bool ran = true;
+        if (nonBlocking) {
+            ran = this->cache->tryEvictAllExcept(retainedPdfPages);
+        } else {
+            this->cache->evictAllExcept(retainedPdfPages);
+        }
+        const gint64 dtUs = g_get_monotonic_time() - t0;
+        ScrollProfiler::instance().record(ScrollProfileEvent::CacheTryEvict, static_cast<double>(dtUs),
+                                          static_cast<double>(retainedPdfPages.size()), ran ? 0 : 1);
     }
 }
 
@@ -433,16 +457,66 @@ void XournalView::pageSelected(size_t page) {
 
     control->updateBackgroundSizeButton();
 
+    const bool scrolling = (this->getLayout() && this->getLayout()->isScrollingActive());
     if (control->getSettings()->isEagerPageCleanup()) {
-        this->cleanupBufferCache();
+        if (scrolling) {
+            // Defer buffer deletion & PDF cache eviction until scrolling settles to avoid UI lock contention
+            this->pendingCacheCleanup = true;
+        } else {
+            this->cleanupBufferCache(true);
+        }
     }
 
-    // Load surrounding pages if they are not
+    // Three-tier render scheduling: visible pages urgent first, then directional preload, then trailing neighbors
     const auto& [pagesLower, pagesUpper] = preloadPageBounds(page, this->viewPages.size());
     xoj_assert(pagesLower <= pagesUpper);
-    for (size_t i = pagesLower; i < pagesUpper; i++) {
-        if (!this->viewPages[i]->hasBuffer()) {
+
+    std::unordered_set<XojPageView*> keepViews;
+    for (size_t i = pagesLower; i < pagesUpper; ++i) {
+        keepViews.insert(this->viewPages[i].get());
+    }
+    for (const auto& pv: this->viewPages) {
+        if (pv->isVisible()) {
+            keepViews.insert(pv.get());
+        }
+    }
+    if (auto* sched = this->control->getScheduler()) {
+        sched->pruneStalePageRenders(keepViews);
+    }
+
+    // Tier 1: currently visible pages (and active page) are urgent
+    if (page != npos && page < this->viewPages.size() && !this->viewPages[page]->hasBuffer()) {
+        this->viewPages[page]->rerenderPage();
+    }
+    for (size_t i = pagesLower; i < pagesUpper; ++i) {
+        if (this->viewPages[i]->isVisible() && !this->viewPages[i]->hasBuffer()) {
             this->viewPages[i]->rerenderPage();
+        }
+    }
+
+    // Tier 2 & 3: preload in scroll direction first, then opposite direction (low priority)
+    const int dir = this->getLayout() ? this->getLayout()->getLastScrollDirectionY() : 1;
+    if (dir >= 0) {
+        for (size_t i = (page == npos ? pagesLower : std::min(page + 1, pagesUpper)); i < pagesUpper; ++i) {
+            if (!this->viewPages[i]->isVisible() && !this->viewPages[i]->hasBuffer()) {
+                this->viewPages[i]->requestPreloadRender();
+            }
+        }
+        for (size_t i = (page == npos ? pagesLower : std::min(page, pagesUpper)); i > pagesLower; --i) {
+            if (!this->viewPages[i - 1]->isVisible() && !this->viewPages[i - 1]->hasBuffer()) {
+                this->viewPages[i - 1]->requestPreloadRender();
+            }
+        }
+    } else {
+        for (size_t i = (page == npos ? pagesLower : std::min(page, pagesUpper)); i > pagesLower; --i) {
+            if (!this->viewPages[i - 1]->isVisible() && !this->viewPages[i - 1]->hasBuffer()) {
+                this->viewPages[i - 1]->requestPreloadRender();
+            }
+        }
+        for (size_t i = (page == npos ? pagesLower : std::min(page + 1, pagesUpper)); i < pagesUpper; ++i) {
+            if (!this->viewPages[i]->isVisible() && !this->viewPages[i]->hasBuffer()) {
+                this->viewPages[i]->requestPreloadRender();
+            }
         }
     }
 }

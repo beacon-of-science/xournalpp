@@ -11,9 +11,11 @@
 #include "control/jobs/XournalScheduler.h"  // for XournalScheduler
 #include "control/settings/Settings.h"      // for Settings
 #include "control/zoom/ZoomListener.h"  // for ZoomListener
+#include "gui/DpiScale.h"
 #include "gui/Layout.h"                 // for Layout
 #include "gui/MainWindow.h"
 #include "gui/PageView.h"               // for XojPageView
+#include "gui/ScrollProfiler.h"
 #include "gui/XournalView.h"            // for XournalView
 #include "gui/scroll/ScrollHandling.h"  // for ScrollHandling
 #include "util/Assert.h"                // for xoj_assert
@@ -21,7 +23,6 @@
 #include "util/gdk4_helper.h"           // for gdk_event_get_modifier_state
 #include "util/glib_casts.h"            // for wrap_for_g_callback
 
-using xoj::util::Rectangle;
 
 auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, ZoomControl* zoom) -> bool {
     auto state =
@@ -44,12 +45,92 @@ auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, Z
     }
 
     // Abort any automatic page-jump scroll glide when user scrolls manually
-    if (zoom->view && zoom->view->getLayout()) {
-        zoom->view->getLayout()->cancelSmoothScroll();
+    Layout* layout = zoom->view ? zoom->view->getLayout() : nullptr;
+    if (layout) {
+        if (zoom->isZoomPresentationMode()) {
+            layout->cancelSmoothScroll();
+            return true;
+        }
+    } else {
+        return zoom->isZoomPresentationMode();
     }
 
-    // TODO(unknown): Disabling scroll here is maybe a bit hacky find a better way
-    return zoom->isZoomPresentationMode();
+    // Distinct physics: discrete notched mouse wheel glides smoothly (~92dp, tau=30ms, instant reversal);
+    // precision touchpad streams pass fractional deltas straight through 1:1 with zero extra lag/inertia.
+    static gint64 lastTouchpadStreamUs = 0;
+    const gint64 nowUs = g_get_monotonic_time();
+
+    double dx = 0.0;
+    double dy = 0.0;
+    bool isTouchpad = false;
+
+    if (event->direction == GDK_SCROLL_UP) {
+        dy = -1.0;
+    } else if (event->direction == GDK_SCROLL_DOWN) {
+        dy = 1.0;
+    } else if (event->direction == GDK_SCROLL_LEFT) {
+        dx = -1.0;
+    } else if (event->direction == GDK_SCROLL_RIGHT) {
+        dx = 1.0;
+    } else if (event->direction == GDK_SCROLL_SMOOTH) {
+        dx = event->delta_x;
+        dy = event->delta_y;
+        GdkDevice* src = gdk_event_get_source_device(reinterpret_cast<GdkEvent*>(event));
+        const GdkInputSource srcType = src ? gdk_device_get_source(src) : GDK_SOURCE_MOUSE;
+        if (srcType == GDK_SOURCE_TOUCHPAD || srcType == GDK_SOURCE_TOUCHSCREEN) {
+            isTouchpad = true;
+        } else {
+            const double adx = std::abs(dx);
+            const double ady = std::abs(dy);
+            const double mag = std::max(adx, ady);
+            const bool dualAxis = (adx > 1e-4 && ady > 1e-4);
+            const bool fineStep = (mag > 1e-5 && mag < 0.48);
+            const bool nonHalfStep = (std::abs(std::fmod(mag * 2.0, 1.0)) > 0.03 &&
+                                      std::abs(std::fmod(mag * 2.0, 1.0) - 1.0) > 0.03);
+            const bool activeStream = (nowUs - lastTouchpadStreamUs) < 140000;
+            if (dualAxis || fineStep || (activeStream && nonHalfStep)) {
+                isTouchpad = true;
+            }
+        }
+    } else {
+        return false;
+    }
+
+    if (isTouchpad) {
+        lastTouchpadStreamUs = nowUs;
+    }
+
+    if ((state & GDK_SHIFT_MASK) && std::abs(dx) < 1e-6 && std::abs(dy) > 1e-6) {
+        dx = dy;
+        dy = 0.0;
+    }
+
+    if (std::abs(dx) < 1e-6 && std::abs(dy) < 1e-6) {
+        return true;
+    }
+
+    // Cancel any programmatic page-jump glide (keep wheelGlideActive intact for accumulation/reversal inside addWheelImpulse)
+    const bool reduceMotion = zoom->control && zoom->control->getSettings() &&
+                              zoom->control->getSettings()->isReduceMotionEnabled();
+
+    if (isTouchpad) {
+        ScrollHandling* sh = zoom->view->getScrollHandling();
+        const double pageW = std::max(200.0, gtk_adjustment_get_page_size(sh->getHorizontal()));
+        const double pageH = std::max(200.0, gtk_adjustment_get_page_size(sh->getVertical()));
+        const double unitX = std::min(std::pow(pageW, 2.0 / 3.0), pageW * 0.5);
+        const double unitY = std::min(std::pow(pageH, 2.0 / 3.0), pageH * 0.5);
+        ScrollProfiler::instance().record(ScrollProfileEvent::InputTouchpad, dy, dy * unitY, 1);
+        layout->applyDirectTouchpadDelta(dx * unitX, dy * unitY);
+    } else {
+        const double notchPx = StudioDpi::dp(92.0, widget);
+        ScrollProfiler::instance().record(ScrollProfileEvent::InputWheel, dy, dy * notchPx, reduceMotion ? 2 : 0);
+        if (reduceMotion) {
+            layout->applyDirectTouchpadDelta(dx * notchPx, dy * notchPx);
+        } else {
+            layout->addWheelImpulse(dx * notchPx, dy * notchPx);
+        }
+    }
+    return true;
 }
 
 auto onTouchpadPinchEvent(GtkWidget* widget, GdkEventTouchpadPinch* event, ZoomControl* zoom) -> bool {
@@ -181,7 +262,7 @@ void ZoomControl::zoomOneStep(ZoomDirection direction, xoj::util::Point<double> 
 }
 
 void ZoomControl::zoomOneStep(ZoomDirection direction) {
-    Rectangle rect = getVisibleRect();
+    xoj::util::Rectangle<double> rect = getVisibleRect();
     zoomOneStep(direction, {rect.width / 2.0, rect.height / 2.0});
 }
 
@@ -202,7 +283,7 @@ void ZoomControl::zoomScroll(ZoomDirection direction, xoj::util::Point<double> z
 }
 
 void ZoomControl::startZoomSequence() {
-    Rectangle rect = getVisibleRect();
+    xoj::util::Rectangle<double> rect = getVisibleRect();
     startZoomSequence({rect.width / 2.0, rect.height / 2.0});
 }
 
@@ -268,7 +349,7 @@ void ZoomControl::cancelZoomSequence() {
 
 auto ZoomControl::isZoomSequenceActive() const -> bool { return zoomSequenceStart != -1; }
 
-auto ZoomControl::getVisibleRect() -> Rectangle<double> { return view->getLayout()->getVisibleRect(); }
+auto ZoomControl::getVisibleRect() -> xoj::util::Rectangle<double> { return view->getLayout()->getVisibleRect(); }
 
 auto ZoomControl::getScrollPositionAfterZoom() const -> xoj::util::Point<double> {
     //  If we aren't in a zoomSequence, `unscaledPixels`, `scrollPosition`, and `zoomWidgetPos
@@ -367,7 +448,7 @@ auto ZoomControl::updateZoomFitValue(size_t pageNo) -> bool {
         return false;
     }
 
-    Rectangle widget_rect = getVisibleRect();
+    xoj::util::Rectangle<double> widget_rect = getVisibleRect();
     double zoom_fit_width = widget_rect.width / (page->getWidth() + 20.0);
 
     this->zoomFitValue = std::clamp(zoom_fit_width, this->zoomMin, this->zoomMax);
@@ -389,7 +470,7 @@ auto ZoomControl::updateZoomPresentationValue(size_t pageNo) -> bool {
         return false;
     }
 
-    Rectangle widget_rect = getVisibleRect();
+    xoj::util::Rectangle<double> widget_rect = getVisibleRect();
     double zoom_fit_width = widget_rect.width / (page->getWidth() + 14.0);
     double zoom_fit_height = widget_rect.height / (page->getHeight() + 14.0);
     double zoom_presentation = zoom_fit_width < zoom_fit_height ? zoom_fit_width : zoom_fit_height;
@@ -412,7 +493,7 @@ void ZoomControl::zoom100() {
         this->setZoomFitMode(false);
     }
 
-    Rectangle rect = getVisibleRect();
+    xoj::util::Rectangle<double> rect = getVisibleRect();
     animateZoomTo(this->zoom100Value, {rect.width / 2.0, rect.height / 2.0});
 }
 
@@ -424,7 +505,7 @@ void ZoomControl::zoomFit() {
 
     this->isZoomFittingNow = true;
     if (this->isZoomFitMode() && !this->zoomPresentationMode && this->zoom != this->zoomFitValue) {
-        Rectangle rect = getVisibleRect();
+        xoj::util::Rectangle<double> rect = getVisibleRect();
         animateZoomTo(this->zoomFitValue, {rect.width / 2.0, rect.height / 2.0});
     }
     this->isZoomFittingNow = false;

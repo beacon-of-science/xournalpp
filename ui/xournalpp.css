@@ -146,11 +146,11 @@ button.header-brand-btn:hover {
 }
 
 button.header-plus-btn {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 34px;
+    min-height: 34px;
     padding: 0;
     margin: 0;
-    border-radius: 999px;
+    border-radius: 8px;
     border: none;
     background-color: transparent;
     background-image: none;
@@ -272,10 +272,10 @@ window.darkMode .studio-pill-shelf {
 
 .modern-pill-island {
     background-color: @studio_surface_light;
-    border-radius: 20px;
+    border-radius: 18px;
     border: 1px solid @studio_divider_light;
     box-shadow: 0 6px 18px rgba(24, 38, 63, 0.08), 0 1px 3px rgba(24, 38, 63, 0.04);
-    padding: 7px 14px;
+    padding: 5px 11px;
     margin: 2px 4px;
 }
 
@@ -402,22 +402,22 @@ window.darkMode toolbar button.modern-thickness-btn:checked {
 
 .modern-pill-island toolbar button,
 #floatingToolbox toolbar button {
-    min-width: 48px;
-    min-height: 48px;
-    padding: 7px 8px;
-    margin: 2px 2px;
-    border-radius: 13px;
+    min-width: 36px;
+    min-height: 38px;
+    padding: 3px 4px;
+    margin: 1px 1px;
+    border-radius: 10px;
 }
 
 .modern-pill-island toolbar menubutton.combo-arrow-btn,
 #floatingToolbox toolbar menubutton.combo-arrow-btn,
 .modern-pill-island toolbar menubutton.combo-arrow-btn button,
 #floatingToolbox toolbar menubutton.combo-arrow-btn button {
-    min-width: 20px;
-    min-height: 48px;
-    padding: 4px 2px;
-    margin: 2px 0;
-    border-radius: 9px;
+    min-width: 16px;
+    min-height: 38px;
+    padding: 2px 1px;
+    margin: 1px 0;
+    border-radius: 8px;
 }
 
 .modern-pill-island.pill-size-md toolbar button {
@@ -3126,10 +3126,10 @@ window.darkMode button.smart-eraser-mode-btn.active {
 .fav-pen-cluster.fav-paper-strip {
     background-color: @studio_paper_strip_light;
     border: 1px solid rgba(32, 50, 74, 0.06);
-    border-radius: 9px;
-    padding: 1px 5px;
-    margin-left: 4px;
-    margin-right: 4px;
+    border-radius: 10px;
+    padding: 3px 7px;
+    margin-left: 5px;
+    margin-right: 2px;
 }
 
 window.darkMode .fav-pen-cluster.fav-paper-strip {
@@ -3138,8 +3138,8 @@ window.darkMode .fav-pen-cluster.fav-paper-strip {
 }
 
 button.fav-pen-slot {
-    min-width: 30px;
-    min-height: 32px;
+    min-width: 34px;
+    min-height: 30px;
     padding: 0;
     border-radius: 7px;
     background-image: none;
@@ -3158,14 +3158,14 @@ button.fav-pen-slot.active {
 }
 
 .modern-pill-island.pill-size-md button.fav-pen-slot {
-    min-width: 32px;
-    min-height: 34px;
-    padding: 1px;
+    min-width: 30px;
+    min-height: 28px;
+    padding: 0;
 }
 
 .modern-pill-island.pill-size-sm button.fav-pen-slot {
     min-width: 28px;
-    min-height: 30px;
+    min-height: 26px;
     padding: 0;
 }
 
@@ -3434,11 +3434,28 @@ button.mini-ink-swatch-btn:hover {
  * 38px Bottom Status Bar & Sidebar-Docked Translation
  * ========================================================= */
 
-button.stationery-tool-btn,
+.modern-pill-island toolbar button.stationery-tool-btn,
+#floatingToolbox toolbar button.stationery-tool-btn,
+button.stationery-tool-btn {
+    min-width: 40px;
+    min-height: 44px;
+    padding: 2px 3px;
+    margin: 1px 1px;
+    border-radius: 11px;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.modern-pill-island toolbar button.linear-cmd-btn,
+#floatingToolbox toolbar button.linear-cmd-btn,
 button.linear-cmd-btn {
-    min-width: 36px;
-    min-height: 38px;
-    padding: 2px;
+    min-width: 34px;
+    min-height: 36px;
+    padding: 3px;
+    margin: 1px 1px;
+    border-radius: 10px;
     background-color: transparent;
     background-image: none;
     border: none;
@@ -3709,12 +3726,126 @@ window.darkMode button.status-bar-icon-btn:hover {
 }
 
 .status-bar-muted {
-    font-size: 14px;
+    font-size: 13px;
     color: @studio_muted_light;
 }
 
 window.darkMode .status-bar-muted {
     color: @studio_muted_dark;
+}
+
+.status-paper-prefix {
+    font-size: 12.5px;
+    margin-right: 1px;
+}
+
+.status-paper-strip {
+    background-color: #DCE4EE;
+    border: 1px solid rgba(32, 50, 74, 0.11);
+    border-radius: 8px;
+    padding: 2px 4px;
+}
+
+window.darkMode .status-paper-strip {
+    background-color: #161B23;
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+button.status-paper-swatch-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    margin: 0;
+    border-radius: 6px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+button.status-paper-swatch-btn:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+}
+
+window.darkMode button.status-paper-swatch-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+.status-paper-active-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: @studio_text_light;
+    min-width: 40px;
+}
+
+window.darkMode .status-paper-active-name {
+    color: @studio_text_dark;
+}
+
+.status-layout-seg {
+    background-color: #E5ECF4;
+    border: 1px solid rgba(32, 50, 74, 0.08);
+    border-radius: 8px;
+    padding: 2px;
+}
+
+window.darkMode .status-layout-seg {
+    background-color: #161B23;
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+button.status-layout-btn {
+    min-height: 24px;
+    padding: 1px 8px;
+    border-radius: 6px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: @studio_muted_light;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.status-layout-btn label {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: @studio_muted_light;
+}
+
+button.status-layout-btn:hover {
+    background-color: rgba(32, 50, 74, 0.06);
+}
+
+button.status-layout-btn.active {
+    background-color: @studio_accent_soft;
+    color: @studio_accent;
+    box-shadow: 0 1px 2px rgba(32, 50, 74, 0.08);
+}
+
+button.status-layout-btn.active label {
+    color: @studio_accent;
+    font-weight: 600;
+}
+
+window.darkMode button.status-layout-btn,
+window.darkMode button.status-layout-btn label {
+    color: @studio_muted_dark;
+}
+
+window.darkMode button.status-layout-btn:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+window.darkMode button.status-layout-btn.active {
+    background-color: rgba(41, 95, 207, 0.30);
+    color: @studio_accent_dark;
+}
+
+window.darkMode button.status-layout-btn.active label {
+    color: @studio_accent_dark;
+    font-weight: 600;
 }
 
 #studioStatusBar .hud-page-label,

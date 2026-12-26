@@ -15,10 +15,12 @@
 #include "gui/LegacyRedrawable.h"           // for Redrawable
 #include "gui/MainWindow.h"                 // for MainWindow
 #include "gui/PageView.h"                   // for XojPageView
+#include "gui/ScrollProfiler.h"
 #include "gui/Shadow.h"                     // for Shadow
 #include "gui/XournalView.h"                // for XournalView
 #include "gui/inputdevices/InputContext.h"  // for InputContext
 #include "gui/scroll/ScrollHandling.h"      // for ScrollHandling
+#include "model/XojPage.h"
 #include "util/Color.h"                     // for cairo_set_source_rgbi
 #include "util/Rectangle.h"                 // for Rectangle
 
@@ -229,7 +231,7 @@ static void gtk_xournal_realize(GtkWidget* widget) {
 }
 
 static void gtk_xournal_draw_shadow(GtkXournal* xournal, cairo_t* cr, int left, int top, int width, int height,
-                                    bool /*selected*/) {
+                                    bool /*selected*/, bool opaquePaper) {
     Settings* settings = xournal->view->getControl()->getSettings();
     const bool showShadow = settings->isShowPageShadow();
     GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(xournal));
@@ -249,9 +251,44 @@ static void gtk_xournal_draw_shadow(GtkXournal* xournal, cairo_t* cr, int left, 
                 {1.0, 1.0, 0.040},
         };
         cairo_save(cr);
+        cairo_matrix_t m;
+        cairo_get_matrix(cr, &m);
+        const bool canUseEdgeStrips =
+                opaquePaper && width > 12 && height > 12 && m.xx >= 1.0 && m.yy >= 1.0 && m.xy == 0.0 && m.yx == 0.0;
         for (const auto& l: layers) {
             const double alpha = dark ? l.alpha * 2.8 : l.alpha;
             cairo_set_source_rgba(cr, 0.094, 0.149, 0.247, alpha);
+            if (canUseEdgeStrips) {
+                // Four non-overlapping edge strips whose inner seam stays under the opaque page.
+                // Outer edges keep exact subpixel geometry; hidden seams snap inward to the device grid.
+                double a = left + 3.0;
+                double b = top + 3.0;
+                double c = left + width - 3.0;
+                double d = top + height - 3.0;
+                cairo_user_to_device(cr, &a, &b);
+                cairo_user_to_device(cr, &c, &d);
+                a = std::ceil(a);
+                b = std::ceil(b);
+                c = std::floor(c);
+                d = std::floor(d);
+                cairo_device_to_user(cr, &a, &b);
+                cairo_device_to_user(cr, &c, &d);
+                if (a < c && b < d) {
+                    auto strip = [&](double x0, double y0, double x1, double y1) {
+                        cairo_rectangle(cr, x0, y0, x1 - x0, y1 - y0);
+                        cairo_fill(cr);
+                    };
+                    const double x0 = left - l.spread;
+                    const double y0 = top + l.offsetY - l.spread * 0.6;
+                    const double x1 = x0 + width + l.spread * 2.0;
+                    const double y1 = y0 + height + l.spread * 1.6;
+                    strip(x0, y0, x1, b);
+                    strip(x0, d, x1, y1);
+                    strip(x0, b, a, d);
+                    strip(c, b, x1, d);
+                    continue;
+                }
+            }
             cairo_rectangle(cr, left - l.spread, top + l.offsetY - l.spread * 0.6, width + l.spread * 2.0,
                             height + l.spread * 1.6);
             cairo_fill(cr);
@@ -319,19 +356,21 @@ static auto gtk_xournal_draw(GtkWidget* widget, cairo_t* cr) -> gboolean {
 #endif
 
     GtkXournal* xournal = GTK_XOURNAL(widget);
+    const gint64 drawStartUs = g_get_monotonic_time();
+    const double curV = gtk_adjustment_get_value(xournal->vadjustment);
+    ScrollProfiler::instance().record(ScrollProfileEvent::DrawBegin, curV, 0.0, 0);
 
-    cairo_translate(cr, -gtk_adjustment_get_value(xournal->hadjustment),
-                    -gtk_adjustment_get_value(xournal->vadjustment));
+    cairo_translate(cr, -gtk_adjustment_get_value(xournal->hadjustment), -curV);
 
     Range clip;
     cairo_clip_extents(cr, &clip.minX, &clip.minY, &clip.maxX, &clip.maxY);
 
-    // Draw background (adapt any light canvas cleanly to dark slate #1A1D24 matching .studio-pill-shelf)
+    // Draw background (adapt any light canvas cleanly to dark slate #161B23 matching v7 palette)
     Settings* settings = xournal->view->getControl()->getSettings();
     Color bg = settings->getBackgroundColor();
     auto* win = xournal->view->getControl()->getWindow();
     if (win && win->isDarkTheme() && bg.getRelativeLuminance() > 0.72) {
-        bg = Color(0xFF1A1D24U);
+        bg = Color(0xFF161B23U);
     }
     Util::cairo_set_source_rgbi(cr, bg);
     cairo_paint(cr);
@@ -349,8 +388,12 @@ static auto gtk_xournal_draw(GtkWidget* widget, cairo_t* cr) -> gboolean {
         const auto& pv = views[index];
         int pw = pv->getDisplayWidth();
         int ph = pv->getDisplayHeight();
+        const auto& pageModel = pv->getPage();
+        const bool opaquePaper = pv->hasBuffer() && pageModel &&
+                                 (pageModel->getBackgroundType().isPdfPage() ||
+                                  pageModel->getBackgroundColor().alpha == 0xFFU);
 
-        gtk_xournal_draw_shadow(xournal, cr, pos.x, pos.y, pw, ph, pv->isSelected());
+        gtk_xournal_draw_shadow(xournal, cr, pos.x, pos.y, pw, ph, pv->isSelected(), opaquePaper);
 
         cairo_save(cr);
         cairo_translate(cr, pos.x, pos.y);
@@ -377,6 +420,14 @@ static auto gtk_xournal_draw(GtkWidget* widget, cairo_t* cr) -> gboolean {
     if (recolor) {
         recolor->recolorCurrentCairoRegion(cr);
     }
+
+    const gint64 drawEndUs = g_get_monotonic_time();
+    const gint64 drawCostUs = drawEndUs - drawStartUs;
+    if (xournal->layout) {
+        xournal->layout->notifyDrawCompleted(drawEndUs, drawCostUs);
+    }
+    ScrollProfiler::instance().record(ScrollProfileEvent::DrawEnd, curV, static_cast<double>(drawCostUs),
+                                      static_cast<int>(pages.size()));
 
     return true;
 }

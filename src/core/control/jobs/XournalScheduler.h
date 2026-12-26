@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <unordered_set>
+
 #include "control/jobs/Job.h"  // for JobType
 
 #include "Scheduler.h"  // for JobPriority, Scheduler
@@ -39,7 +41,12 @@ public:
     void removeAllJobs();
 
     void addRepaintSidebar(SidebarPreviewBaseEntry* preview);
-    void addRerenderPage(XojPageView* view);
+    void addRerenderPage(XojPageView* view, JobPriority priority = JOB_PRIORITY_URGENT);
+
+    /**
+     * Remove queued (not-yet-started) render jobs whose views are outside keepViews without blocking.
+     */
+    void pruneStalePageRenders(const std::unordered_set<XojPageView*>& keepViews);
 
     /**
      * Blocks until all currently running Job%s have been executed

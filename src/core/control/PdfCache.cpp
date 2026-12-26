@@ -66,9 +66,7 @@ void PdfCache::updateSettings(Settings* settings) {
 
 void PdfCache::setPaperTheme(int theme) { this->paperTheme = std::clamp(theme, 0, 3); }
 
-void PdfCache::evictAllExcept(const std::unordered_set<size_t>& retainedPdfPages) {
-    std::lock_guard<std::mutex> lock(this->renderMutex);
-
+void PdfCache::evictAllExceptUnlocked(const std::unordered_set<size_t>& retainedPdfPages) {
     for (auto& entry: this->data) {
         xoj_assert(entry);
         xoj_assert(entry->popplerPage);
@@ -80,6 +78,47 @@ void PdfCache::evictAllExcept(const std::unordered_set<size_t>& retainedPdfPages
     }
 
     this->data.erase(std::remove(this->data.begin(), this->data.end(), nullptr), this->data.end());
+}
+
+void PdfCache::evictAllExcept(const std::unordered_set<size_t>& retainedPdfPages) {
+    std::lock_guard<std::mutex> lock(this->renderMutex);
+    {
+        std::lock_guard<std::mutex> dg(this->deferredMutex);
+        this->deferredRetainedPages.reset();
+    }
+    evictAllExceptUnlocked(retainedPdfPages);
+}
+
+bool PdfCache::tryEvictAllExcept(const std::unordered_set<size_t>& retainedPdfPages) {
+    std::unique_lock<std::mutex> lock(this->renderMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        std::lock_guard<std::mutex> dg(this->deferredMutex);
+        this->deferredRetainedPages = retainedPdfPages;
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> dg(this->deferredMutex);
+        this->deferredRetainedPages.reset();
+    }
+    evictAllExceptUnlocked(retainedPdfPages);
+    return true;
+}
+
+bool PdfCache::flushDeferredEviction() {
+    std::unique_lock<std::mutex> lock(this->renderMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    std::optional<std::unordered_set<size_t>> pending;
+    {
+        std::lock_guard<std::mutex> dg(this->deferredMutex);
+        pending = std::move(this->deferredRetainedPages);
+        this->deferredRetainedPages.reset();
+    }
+    if (pending) {
+        evictAllExceptUnlocked(*pending);
+    }
+    return true;
 }
 
 auto PdfCache::lookup(size_t pdfPageNo) const -> const PdfCacheEntry* {
@@ -187,6 +226,19 @@ void PdfCache::render(cairo_t* cr, size_t pdfPageNo, double zoom, double pageWid
         cairo_rectangle(cr, 0.0, 0.0, pageWidth, pageHeight);
         cairo_fill(cr);
         cairo_restore(cr);
+    }
+
+    std::optional<std::unordered_set<size_t>> pending;
+    {
+        std::lock_guard<std::mutex> dg(this->deferredMutex);
+        if (this->deferredRetainedPages) {
+            pending = std::move(this->deferredRetainedPages);
+            this->deferredRetainedPages.reset();
+        }
+    }
+    if (pending) {
+        pending->insert(pdfPageNo);
+        evictAllExceptUnlocked(*pending);
     }
 }
 

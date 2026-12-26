@@ -42,6 +42,7 @@ class Rectangle;
 class Layout final {
 public:
     Layout(XournalView* view, ScrollHandling* scrollHandling);
+    ~Layout();
 
 public:
     // Todo(Fabian): move to ScrollHandling also it must not depend on Layout
@@ -65,6 +66,20 @@ public:
      * Cancel any in-flight smooth scroll animation (e.g. when user scrolls manually).
      */
     void cancelSmoothScroll();
+
+    /**
+     * Touchpad 1:1 direct subpixel scroll (cancels any wheel glide, zero added lag/inertia).
+     */
+    void applyDirectTouchpadDelta(double dxPx, double dyPx);
+
+    /**
+     * Discrete mouse-wheel impulse with exponential glide (instant reversal on sign flip).
+     */
+    void addWheelImpulse(double dxPx, double dyPx);
+
+    bool isScrollingActive() const { return this->scrollPumpActive; }
+    int getLastScrollDirectionY() const { return this->lastScrollDirY; }
+    void notifyDrawCompleted(gint64 drawEndUs, gint64 drawCostUs);
 
     // Todo(Fabian): move to XournalView
     /**
@@ -173,8 +188,14 @@ protected:
     static void horizontalScrollChanged(GtkAdjustment* adjustment, Layout* layout);
     static void verticalScrollChanged(GtkAdjustment* adjustment, Layout* layout);
     static gboolean onSmoothScrollTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onScrollPumpTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+    static gboolean onHighRefreshTimer(gpointer userData);
 
 private:
+    void ensureScrollPumpActive();
+    void stopScrollPump(bool notifyView = true);
+    void stepScrollFrame(gint64 nowUs, bool allowProcessUpdates);
+    gint64 queryMonitorFrameIntervalUs() const;
     void computePrecalculated();
 
     void maybeAddLastPage(Layout* layout);
@@ -212,7 +233,7 @@ private:
     /// Used to have only one call when zooming in/out
     enum class DelayStatus { NO_DELAY, DELAY, MUST_RUN_AFTER } delayUpdate = DelayStatus::NO_DELAY;
 
-    // Smooth scroll animation state
+    // Smooth scroll animation state (for programmatic page/link jumps)
     guint scrollAnimTickId = 0;
     gint64 scrollAnimStartUs = 0;
     gint64 scrollAnimDurationUs = 220000;
@@ -220,4 +241,27 @@ private:
     double scrollAnimFromY = 0.0;
     double scrollAnimToX = 0.0;
     double scrollAnimToY = 0.0;
+
+    // Frame-coalesced scroll pump + wheel glide + high-refresh adaptive pacing
+    bool scrollPumpActive = false;
+    guint scrollPumpTickId = 0;
+    guint highRefreshTimerId = 0;
+    bool win32HiResTimerActive = false;
+    bool scrollVisibilityDirty = false;
+    bool scrollDrawDirty = false;
+    bool scrollMaybeAddPageDirty = false;
+    gint64 lastScrollEventUs = 0;
+    gint64 lastPumpStepUs = 0;
+    gint64 lastDrawEndUs = 0;
+    double drawCostEwmaUs = 2800.0;
+    double lastAdjValY = 0.0;
+    int lastScrollDirY = 1;
+    bool wheelGlideActive = false;
+    double wheelTargetX = 0.0;
+    double wheelTargetY = 0.0;
+    bool inInternalScrollAdjust = false;
+    gint64 lastTickTimestampUs = 0;
+    gint64 observedTickIntervalUs = 16667;
+    gint64 cachedMonitorIntervalUs = 16667;
+    gint64 lastMonitorQueryUs = 0;
 };

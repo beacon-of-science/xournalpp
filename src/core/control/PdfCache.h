@@ -14,6 +14,7 @@
 #include <cstddef>  // for size_t
 #include <deque>    // for deque
 #include <mutex>    // for mutex
+#include <optional>
 #include <unordered_set>
 
 #include <cairo.h>  // for cairo_t, cairo_surface_t
@@ -70,6 +71,18 @@ public:
     void evictAllExcept(const std::unordered_set<size_t>& retainedPdfPages);
 
     /**
+     * @brief Non-blocking eviction attempt: if a background render holds renderMutex,
+     * defers the eviction set so it drains immediately after render finishes.
+     * @return true if eviction ran immediately, false if deferred.
+     */
+    bool tryEvictAllExcept(const std::unordered_set<size_t>& retainedPdfPages);
+
+    /**
+     * @brief Retry any deferred eviction without blocking the caller thread.
+     */
+    bool flushDeferredEviction();
+
+    /**
      * @brief Renders an error background, for when the pdf page cannot be rendered
      */
     static void renderMissingPdfPage(cairo_t* cr, double pageWidth, double pageHeight);
@@ -84,10 +97,14 @@ private:
      */
     const PdfCacheEntry* cache(XojPdfPageSPtr popplerPage, xoj::view::Mask&& buffer);
 
+    void evictAllExceptUnlocked(const std::unordered_set<size_t>& retainedPdfPages);
+
 private:
     XojPdfDocument pdfDocument;
 
     std::mutex renderMutex;
+    std::mutex deferredMutex;
+    std::optional<std::unordered_set<size_t>> deferredRetainedPages;
 
     std::deque<std::unique_ptr<PdfCacheEntry>> data;
     decltype(data)::size_type maxSize = 0;

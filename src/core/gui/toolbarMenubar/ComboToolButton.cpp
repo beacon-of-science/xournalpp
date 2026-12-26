@@ -48,6 +48,7 @@ struct ComboToolInstanceData {
     GtkButton* btn;
     GtkImage* btnImage;
     GtkPopover* popover;
+    bool integratedPopover = false;
     const std::vector<ComboToolButton::Entry>* entries;
 };
 
@@ -58,8 +59,12 @@ static void setProminentIconCallback(GObject* a, GParamSpec*, ComboToolInstanceD
                            [s = state.get()](const auto& e) { return g_variant_equal(e.target.get(), s); });
     if (it != data->entries->end()) {
         gtk_image_set_from_icon_name(data->btnImage, it->icon.c_str(), GTK_ICON_SIZE_LARGE_TOOLBAR);
-        gtk_image_set_pixel_size(data->btnImage, 27);
-        gtk_widget_set_tooltip_text(GTK_WIDGET(data->btn), it->name.c_str());
+        gtk_image_set_pixel_size(data->btnImage, data->integratedPopover ? 20 : 27);
+        std::string tip = it->name;
+        if (data->integratedPopover) {
+            tip += "（再次点击或右键切换选择方式）";
+        }
+        gtk_widget_set_tooltip_text(GTK_WIDGET(data->btn), tip.c_str());
         gtk_actionable_set_action_target_value(GTK_ACTIONABLE(data->btn), state.get());
         gtk_popover_popdown(data->popover);
     }
@@ -70,6 +75,7 @@ auto ComboToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
     auto data = std::make_unique<ComboToolInstanceData>();
     data->entries = &this->entries;
     data->action = G_ACTION(this->gAction.get());
+    data->integratedPopover = horizontal;
 
     {  // Create popover
         data->popover = GTK_POPOVER(gtk_popover_new());
@@ -89,25 +95,67 @@ auto ComboToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
         const Entry& e = entries.front();  // Select the first entry by default
         data->btn = GTK_BUTTON(createEmptyButton(gAction.get(), e));
         GtkWidget* img = gtk_image_new_from_icon_name(e.icon.c_str(), GTK_ICON_SIZE_LARGE_TOOLBAR);
-        gtk_image_set_pixel_size(GTK_IMAGE(img), 27);
+        gtk_image_set_pixel_size(GTK_IMAGE(img), data->integratedPopover ? 20 : 27);
         data->btnImage = GTK_IMAGE(img);
         gtk_button_set_child(data->btn, img);
     }
 
-    // Create item
-    GtkMenuButton* menubutton = GTK_MENU_BUTTON(gtk_menu_button_new());
-    gtk_widget_set_can_focus(GTK_WIDGET(menubutton), false);  // todo(gtk4) not necessary anymore
-    gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(menubutton)), "combo-arrow-btn");
-    gtk_menu_button_set_popover(menubutton, GTK_WIDGET(data->popover));
-    gtk_menu_button_set_direction(menubutton,
-                                  horizontal ? GTK_ARROW_DOWN : GTK_ARROW_RIGHT);  // TODO: fix directions
-
-    GtkBox* box = GTK_BOX(gtk_box_new(horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 0));
-    gtk_box_append(box, GTK_WIDGET(data->btn));
-    gtk_box_append(box, GTK_WIDGET(menubutton));
-
     GtkToolItem* it = gtk_tool_item_new();
-    gtk_container_add(GTK_CONTAINER(it), GTK_WIDGET(box));
+    if (data->integratedPopover) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(data->btn)), "linear-cmd-btn");
+        gtk_popover_set_relative_to(data->popover, GTK_WIDGET(data->btn));
+        gtk_popover_set_position(data->popover, GTK_POS_BOTTOM);
+        g_object_ref_sink(data->popover);
+        g_object_set_data(G_OBJECT(data->btn), "integrated-combo-popover", data->popover);
+        g_signal_connect(data->btn, "destroy",
+                         G_CALLBACK(+[](GtkWidget* b, gpointer) {
+                             if (auto* pop = static_cast<GtkWidget*>(
+                                         g_object_steal_data(G_OBJECT(b), "integrated-combo-popover"))) {
+                                 if (GTK_IS_POPOVER(pop)) {
+                                     gtk_popover_set_relative_to(GTK_POPOVER(pop), nullptr);
+                                 }
+                                 if (GTK_IS_WIDGET(pop)) {
+                                     gtk_widget_destroy(pop);
+                                 }
+                                 g_object_unref(pop);
+                             }
+                         }),
+                         nullptr);
+        g_signal_connect(data->btn, "button-press-event",
+                         G_CALLBACK(+[](GtkWidget* w, GdkEventButton* ev, gpointer) -> gboolean {
+                             if (!ev) {
+                                 return FALSE;
+                             }
+                             auto* pop = static_cast<GtkWidget*>(
+                                     g_object_get_data(G_OBJECT(w), "integrated-combo-popover"));
+                             if (!pop || !GTK_IS_POPOVER(pop)) {
+                                 return FALSE;
+                             }
+                             if (ev->button == 3 ||
+                                 (ev->button == 1 && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w)))) {
+                                 if (gtk_widget_get_visible(pop)) {
+                                     gtk_popover_popdown(GTK_POPOVER(pop));
+                                 } else {
+                                     gtk_popover_popup(GTK_POPOVER(pop));
+                                 }
+                                 return TRUE;
+                             }
+                             return FALSE;
+                         }),
+                         nullptr);
+        gtk_container_add(GTK_CONTAINER(it), GTK_WIDGET(data->btn));
+    } else {
+        GtkMenuButton* menubutton = GTK_MENU_BUTTON(gtk_menu_button_new());
+        gtk_widget_set_can_focus(GTK_WIDGET(menubutton), false);  // todo(gtk4) not necessary anymore
+        gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(menubutton)), "combo-arrow-btn");
+        gtk_menu_button_set_popover(menubutton, GTK_WIDGET(data->popover));
+        gtk_menu_button_set_direction(menubutton, GTK_ARROW_RIGHT);
+
+        GtkBox* box = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+        gtk_box_append(box, GTK_WIDGET(data->btn));
+        gtk_box_append(box, GTK_WIDGET(menubutton));
+        gtk_container_add(GTK_CONTAINER(it), GTK_WIDGET(box));
+    }
 
     auto createProxy = [this]() {
         GtkWidget* proxy = gtk_menu_item_new();

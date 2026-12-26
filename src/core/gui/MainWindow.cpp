@@ -3586,35 +3586,39 @@ gboolean MainWindow::onPlusBtnDraw(GtkWidget* widget, cairo_t* cr, gpointer user
     const double cy = h * 0.5;
     const bool dark = self && self->isDarkTheme();
     const bool hovered = (gtk_widget_get_state_flags(widget) & GTK_STATE_FLAG_PRELIGHT) != 0;
+    const bool popOpen = self && self->newWindowPopover && gtk_widget_get_visible(self->newWindowPopover);
 
     cairo_save(cr);
-    cairo_arc(cr, cx, cy, 18.5, 0.0, 2.0 * M_PI);
-    if (dark) {
-        if (hovered) {
-            cairo_set_source_rgb(cr, 0.04, 0.05, 0.07);
+    if (hovered || popOpen) {
+        drawRoundedBoxPath(cr, 2.0, 2.0, std::max(0.0, w - 4.0), std::max(0.0, h - 4.0), 8.0);
+        if (dark) {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, popOpen ? 0.14 : 0.10);
         } else {
-            cairo_set_source_rgb(cr, 0.071, 0.082, 0.106);  // #12151B reference dark circle
+            cairo_set_source_rgba(cr, 0x20 / 255.0, 0x32 / 255.0, 0x4A / 255.0, popOpen ? 0.11 : 0.08);
         }
-    } else {
-        if (hovered) {
-            cairo_set_source_rgb(cr, 0.72, 0.76, 0.83);
-        } else {
-            cairo_set_source_rgb(cr, 0.776, 0.816, 0.875);  // #C6D0DF soft cool circle
-        }
+        cairo_fill(cr);
     }
-    cairo_fill(cr);
 
     if (dark) {
-        cairo_set_source_rgb(cr, 0.96, 0.97, 0.99);
+        if (hovered || popOpen) {
+            cairo_set_source_rgb(cr, 0xED / 255.0, 0xF2 / 255.0, 0xFB / 255.0);
+        } else {
+            cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+        }
     } else {
-        cairo_set_source_rgb(cr, 0.141, 0.204, 0.290);
+        if (hovered || popOpen) {
+            cairo_set_source_rgb(cr, 0x20 / 255.0, 0x32 / 255.0, 0x4A / 255.0);
+        } else {
+            cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+        }
     }
-    cairo_set_line_width(cr, 2.35);
+    const double arm = std::min(w, h) * 0.21;
+    cairo_set_line_width(cr, 1.75);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_move_to(cr, cx - 7.2, cy);
-    cairo_line_to(cr, cx + 7.2, cy);
-    cairo_move_to(cr, cx, cy - 7.2);
-    cairo_line_to(cr, cx, cy + 7.2);
+    cairo_move_to(cr, cx - arm, cy);
+    cairo_line_to(cr, cx + arm, cy);
+    cairo_move_to(cr, cx, cy - arm);
+    cairo_line_to(cr, cx, cy + arm);
     cairo_stroke(cr);
     cairo_restore(cr);
     return TRUE;
@@ -4035,26 +4039,111 @@ void MainWindow::initNewWindowPopover(GtkWidget* relativeBtn) {
     gtk_popover_set_position(GTK_POPOVER(this->newWindowPopover), GTK_POS_BOTTOM);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->newWindowPopover), "new-win-popover");
 
+    // Repaint the "+" button whenever the popover opens/closes so its active tint updates cleanly
+    auto repaintPlus = +[](GtkWidget*, gpointer btnPtr) {
+        if (btnPtr) {
+            gtk_widget_queue_draw(GTK_WIDGET(btnPtr));
+        }
+    };
+    g_signal_connect(this->newWindowPopover, "show", G_CALLBACK(repaintPlus), relativeBtn);
+    g_signal_connect(this->newWindowPopover, "closed", G_CALLBACK(repaintPlus), relativeBtn);
+
     GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_widget_set_margin_start(root, 6);
     gtk_widget_set_margin_end(root, 6);
     gtk_widget_set_margin_top(root, 6);
     gtk_widget_set_margin_bottom(root, 6);
 
-    auto makeItemBtn = [](const char* label) {
-        GtkWidget* btn = gtk_button_new_with_label(label);
+    GtkWidget* topHdr = gtk_label_new("新建与打开");
+    gtk_label_set_xalign(GTK_LABEL(topHdr), 0.0f);
+    gtk_widget_set_margin_start(topHdr, 10);
+    gtk_widget_set_margin_top(topHdr, 2);
+    gtk_widget_set_margin_bottom(topHdr, 4);
+    gtk_style_context_add_class(gtk_widget_get_style_context(topHdr), "new-win-section-title");
+    gtk_box_pack_start(GTK_BOX(root), topHdr, FALSE, FALSE, 0);
+
+    enum class NewWinIcon { OpenPdf, NewBlank };
+    struct IconCtx {
+        MainWindow* self;
+        NewWinIcon icon;
+    };
+    auto makeIconItemBtn = [this](const char* label, NewWinIcon icon) {
+        GtkWidget* btn = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(btn, FALSE);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "new-win-item");
-        if (GtkWidget* lbl = gtk_bin_get_child(GTK_BIN(btn)); GTK_IS_LABEL(lbl)) {
-            gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
-            gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_MIDDLE);
-            gtk_label_set_max_width_chars(GTK_LABEL(lbl), 30);
-        }
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* da = gtk_drawing_area_new();
+        gtk_widget_set_size_request(da, 18, 18);
+        gtk_widget_set_valign(da, GTK_ALIGN_CENTER);
+        g_signal_connect_data(
+                da, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer ptr) -> gboolean {
+                    auto* ctx = static_cast<IconCtx*>(ptr);
+                    const bool dark = ctx->self && ctx->self->isDarkTheme();
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double sc = std::min(ww, hh) / 18.0;
+                    cairo_save(cr);
+                    cairo_translate(cr, (ww - 18.0 * sc) * 0.5, (hh - 18.0 * sc) * 0.5);
+                    cairo_scale(cr, sc, sc);
+                    cairo_set_line_width(cr, 1.55);
+                    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+                    if (ctx->icon == NewWinIcon::OpenPdf) {
+                        if (dark) {
+                            cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0);
+                        } else {
+                            cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                        }
+                        cairo_move_to(cr, 2.0, 5.2);
+                        cairo_line_to(cr, 7.2, 5.2);
+                        cairo_line_to(cr, 8.8, 7.0);
+                        cairo_line_to(cr, 16.0, 7.0);
+                        cairo_line_to(cr, 16.0, 14.5);
+                        cairo_line_to(cr, 2.0, 14.5);
+                        cairo_close_path(cr);
+                        cairo_stroke(cr);
+                    } else {
+                        if (dark) {
+                            cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+                        } else {
+                            cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+                        }
+                        cairo_move_to(cr, 4.0, 2.5);
+                        cairo_line_to(cr, 10.6, 2.5);
+                        cairo_line_to(cr, 14.0, 5.9);
+                        cairo_line_to(cr, 14.0, 15.5);
+                        cairo_line_to(cr, 4.0, 15.5);
+                        cairo_close_path(cr);
+                        cairo_stroke(cr);
+                        cairo_move_to(cr, 10.6, 2.5);
+                        cairo_line_to(cr, 10.6, 5.9);
+                        cairo_line_to(cr, 14.0, 5.9);
+                        cairo_stroke(cr);
+                        cairo_move_to(cr, 6.8, 10.6);
+                        cairo_line_to(cr, 11.2, 10.6);
+                        cairo_move_to(cr, 9.0, 8.4);
+                        cairo_line_to(cr, 9.0, 12.8);
+                        cairo_stroke(cr);
+                    }
+                    cairo_restore(cr);
+                    return FALSE;
+                }),
+                new IconCtx{this, icon}, [](gpointer p, GClosure*) { delete static_cast<IconCtx*>(p); },
+                GConnectFlags(0));
+
+        GtkWidget* lbl = gtk_label_new(label);
+        gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+        gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_MIDDLE);
+        gtk_label_set_max_width_chars(GTK_LABEL(lbl), 30);
+        gtk_box_pack_start(GTK_BOX(row), da, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(row), lbl, TRUE, TRUE, 0);
+        gtk_container_add(GTK_CONTAINER(btn), row);
         return btn;
     };
 
-    GtkWidget* btnOpenPdf = makeItemBtn("在新窗口打开 PDF…");
+    GtkWidget* btnOpenPdf = makeIconItemBtn("打开 PDF 文档…", NewWinIcon::OpenPdf);
     g_signal_connect(btnOpenPdf, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<MainWindow*>(selfPtr);
@@ -4065,7 +4154,7 @@ void MainWindow::initNewWindowPopover(GtkWidget* relativeBtn) {
                      }),
                      this);
 
-    GtkWidget* btnNewBlank = makeItemBtn("新建空白笔记窗口");
+    GtkWidget* btnNewBlank = makeIconItemBtn("新建空白手写笔记", NewWinIcon::NewBlank);
     g_signal_connect(btnNewBlank, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<MainWindow*>(selfPtr);
@@ -4076,46 +4165,6 @@ void MainWindow::initNewWindowPopover(GtkWidget* relativeBtn) {
 
     gtk_box_pack_start(GTK_BOX(root), btnOpenPdf, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(root), btnNewBlank, FALSE, FALSE, 0);
-
-    // Compact overflow actions so Undo/Redo/Theme stay mouse-accessible when narrow header hides aux buttons
-    GtkWidget* auxSep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_widget_set_margin_top(auxSep, 4);
-    gtk_widget_set_margin_bottom(auxSep, 4);
-    gtk_box_pack_start(GTK_BOX(root), auxSep, FALSE, FALSE, 0);
-
-    GtkWidget* btnMenuUndo = makeItemBtn("撤销 (Ctrl+Z)");
-    g_signal_connect(btnMenuUndo, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         auto* self = static_cast<MainWindow*>(selfPtr);
-                         gtk_popover_popdown(GTK_POPOVER(self->newWindowPopover));
-                         if (self->control && self->control->getUndoRedoHandler()) {
-                             self->control->getUndoRedoHandler()->undo();
-                             self->refreshUndoRedoGlyphs();
-                         }
-                     }),
-                     this);
-    GtkWidget* btnMenuRedo = makeItemBtn("重做 (Ctrl+Y)");
-    g_signal_connect(btnMenuRedo, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         auto* self = static_cast<MainWindow*>(selfPtr);
-                         gtk_popover_popdown(GTK_POPOVER(self->newWindowPopover));
-                         if (self->control && self->control->getUndoRedoHandler()) {
-                             self->control->getUndoRedoHandler()->redo();
-                             self->refreshUndoRedoGlyphs();
-                         }
-                     }),
-                     this);
-    GtkWidget* btnMenuTheme = makeItemBtn("切换深浅色外观");
-    g_signal_connect(btnMenuTheme, "clicked",
-                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
-                         auto* self = static_cast<MainWindow*>(selfPtr);
-                         gtk_popover_popdown(GTK_POPOVER(self->newWindowPopover));
-                         self->toggleDarkTheme();
-                     }),
-                     this);
-    gtk_box_pack_start(GTK_BOX(root), btnMenuUndo, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(root), btnMenuRedo, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(root), btnMenuTheme, FALSE, FALSE, 0);
 
     this->newWindowRecentBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_box_pack_start(GTK_BOX(root), this->newWindowRecentBox, FALSE, FALSE, 0);
@@ -4365,16 +4414,17 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         gtk_box_pack_start(GTK_BOX(this->docTabCard), this->lbHeaderDocTitle, FALSE, FALSE, 0);
         gtk_container_add(GTK_CONTAINER(tabEvt), this->docTabCard);
 
-        // Circular "+" button opening new independent PDF/note windows (144 DPI scaled)
+        // Borderless "+" button opening new independent PDF/note windows
         this->btnNewWindowPlus = gtk_button_new();
         gtk_widget_set_name(this->btnNewWindowPlus, "btnNewWindowPlus");
         gtk_button_set_relief(GTK_BUTTON(this->btnNewWindowPlus), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(this->btnNewWindowPlus, FALSE);
-        gtk_widget_set_size_request(this->btnNewWindowPlus, 40, 40);
+        const int plusSz = StudioDpi::dp(34.0, this->window);
+        gtk_widget_set_size_request(this->btnNewWindowPlus, plusSz, plusSz);
         gtk_widget_set_valign(this->btnNewWindowPlus, GTK_ALIGN_CENTER);
-        gtk_widget_set_margin_top(this->btnNewWindowPlus, 8);
-        gtk_widget_set_margin_start(this->btnNewWindowPlus, 6);
-        gtk_widget_set_tooltip_text(this->btnNewWindowPlus, "在新窗口打开或新建笔记");
+        gtk_widget_set_margin_top(this->btnNewWindowPlus, StudioDpi::dp(6.0, this->window));
+        gtk_widget_set_margin_start(this->btnNewWindowPlus, StudioDpi::dp(4.0, this->window));
+        gtk_widget_set_tooltip_text(this->btnNewWindowPlus, "新建笔记或打开 PDF 文档");
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnNewWindowPlus), "header-plus-btn");
         g_signal_connect(this->btnNewWindowPlus, "draw", G_CALLBACK(onPlusBtnDraw), this);
 
@@ -6923,7 +6973,7 @@ void MainWindow::initFavoritePenCluster() {
     if (!this->topPillContainer || this->favPenCluster) {
         return;
     }
-    this->favPenCluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    this->favPenCluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_valign(this->favPenCluster, GTK_ALIGN_CENTER);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->favPenCluster), "fav-pen-cluster");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->favPenCluster), "fav-paper-strip");
@@ -6938,12 +6988,12 @@ void MainWindow::initFavoritePenCluster() {
         GtkWidget* btn = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(btn, FALSE);
-        gtk_widget_set_size_request(btn, 34, 34);
+        gtk_widget_set_size_request(btn, 34, 30);
         gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "fav-pen-slot");
 
         GtkWidget* area = gtk_drawing_area_new();
-        gtk_widget_set_size_request(area, 26, 24);
+        gtk_widget_set_size_request(area, 28, 22);
         gtk_container_add(GTK_CONTAINER(btn), area);
 
         auto* drawCtx = new SlotCtx{this, i};
@@ -6960,10 +7010,11 @@ void MainWindow::initFavoritePenCluster() {
             const double b = (preset.color & 0xFFU) / 255.0;
             const bool isHl = (preset.toolType == static_cast<int>(TOOL_HIGHLIGHTER));
             const bool isLine = (preset.drawingType == static_cast<int>(DRAWING_TYPE_LINE));
-            const bool isFlatHl = c->win->control->getSettings()->isHighlighterFlatCap();
+            const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
-            const double sx = ww / 30.0;
-            const double sy = hh / 28.0;
+            const double sx = ww / 28.0;
+            const double sy = hh / 22.0;
+            const double sm = std::min(sx, sy);
 
             // Left-to-right 220ms draw-in clip animation on active slot switch
             const auto animFracPtr = static_cast<const double*>(g_object_get_data(G_OBJECT(w), "draw-in-frac"));
@@ -6975,51 +7026,66 @@ void MainWindow::initFavoritePenCluster() {
                 cairo_clip(cr);
             }
 
-            // Real stroke preview directly on the continuous shared sample-paper strip (true ink color preserved)
+            // Harmonious 28x22 calligraphic sample strokes with generous breathing room
+            const int szIdx = std::clamp(preset.size, 0, 4);
             if (isHl) {
-                const double alpha = std::clamp(preset.opacity / 100.0, 0.36, 0.88);
-                const double lw = (5.0 + std::clamp(preset.size, 0, 4) * 1.45) * std::min(sx, sy);
-                cairo_set_line_width(cr, lw);
-                cairo_set_line_cap(cr, isFlatHl ? CAIRO_LINE_CAP_BUTT : CAIRO_LINE_CAP_ROUND);
+                static constexpr double kHlSampleWidths[5] = {3.6, 4.1, 4.6, 5.1, 5.6};
+                const double alpha = std::clamp(preset.opacity / 100.0 + 0.14, 0.44, 0.78);
+                const double lw = kHlSampleWidths[szIdx] * sm;
+
+                auto traceHlPath = [&]() {
+                    if (isLine) {
+                        cairo_move_to(cr, 5.8 * sx, 15.5 * sy);
+                        cairo_line_to(cr, 22.2 * sx, 6.2 * sy);
+                    } else {
+                        cairo_move_to(cr, 5.0 * sx, 15.6 * sy);
+                        cairo_curve_to(cr, 9.6 * sx, 4.8 * sy, 17.8 * sx, 16.8 * sy, 23.0 * sx, 6.0 * sy);
+                    }
+                };
+
+                // Subtle pigment edge on light inks (e.g. lemon yellow) so it stays crisp on light sample paper
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-                cairo_set_source_rgba(cr, r, g, b, alpha);
-                if (isLine) {
-                    cairo_move_to(cr, 5.0 * sx, 19.0 * sy);
-                    cairo_line_to(cr, 25.0 * sx, 6.5 * sy);
-                } else {
-                    cairo_move_to(cr, 4.5 * sx, 18.0 * sy);
-                    cairo_curve_to(cr, 11.0 * sx, 5.5 * sy, 18.5 * sx, 20.5 * sy, 25.5 * sx, 7.5 * sy);
+                if (lum > 0.70) {
+                    traceHlPath();
+                    cairo_set_line_width(cr, lw + 1.0 * sm);
+                    cairo_set_source_rgba(cr, r * 0.76, g * 0.72, b * 0.45, alpha * 0.55);
+                    cairo_stroke(cr);
                 }
+                traceHlPath();
+                cairo_set_line_width(cr, lw);
+                cairo_set_source_rgba(cr, r, g, b, alpha);
                 cairo_stroke(cr);
             } else {
-                const double lw = (1.15 + std::clamp(preset.size, 0, 4) * 0.72) * std::min(sx, sy);
+                static constexpr double kPenSampleWidths[5] = {1.45, 1.85, 2.30, 2.80, 3.30};
+                const double lw = kPenSampleWidths[szIdx] * sm;
                 cairo_set_line_width(cr, lw);
                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
                 cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
                 if (preset.lineStyle == "dash") {
-                    const double dashes[2] = {4.2, 3.0};
+                    const double dashes[2] = {3.8, 2.8};
                     cairo_set_dash(cr, dashes, 2, 0.0);
                 } else if (preset.lineStyle == "dot") {
-                    const double dashes[2] = {0.8, 3.2};
+                    const double dashes[2] = {0.8, 3.0};
                     cairo_set_dash(cr, dashes, 2, 0.0);
                 } else if (preset.lineStyle == "dashdot") {
-                    const double dashes[4] = {4.6, 2.4, 0.8, 2.4};
+                    const double dashes[4] = {4.2, 2.2, 0.8, 2.2};
                     cairo_set_dash(cr, dashes, 4, 0.0);
                 } else {
                     cairo_set_dash(cr, nullptr, 0, 0.0);
                 }
                 cairo_set_source_rgb(cr, r, g, b);
                 if (isLine) {
-                    cairo_move_to(cr, 5.5 * sx, 20.0 * sy);
-                    cairo_line_to(cr, 24.5 * sx, 5.5 * sy);
+                    cairo_move_to(cr, 5.8 * sx, 15.5 * sy);
+                    cairo_line_to(cr, 22.2 * sx, 6.2 * sy);
                     cairo_stroke(cr);
                     cairo_set_dash(cr, nullptr, 0, 0.0);
-                    cairo_arc(cr, 5.5 * sx, 20.0 * sy, 1.8, 0.0, 2.0 * M_PI);
-                    cairo_arc(cr, 24.5 * sx, 5.5 * sy, 1.8, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 5.8 * sx, 15.5 * sy, 1.45 * sm, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 22.2 * sx, 6.2 * sy, 1.45 * sm, 0.0, 2.0 * M_PI);
                     cairo_fill(cr);
                 } else {
-                    cairo_move_to(cr, 4.5 * sx, 19.5 * sy);
-                    cairo_curve_to(cr, 10.5 * sx, 4.5 * sy, 18.5 * sx, 21.0 * sy, 25.5 * sx, 6.5 * sy);
+                    cairo_move_to(cr, 5.0 * sx, 15.6 * sy);
+                    cairo_curve_to(cr, 9.6 * sx, 4.8 * sy, 17.8 * sx, 16.8 * sy, 23.0 * sx, 6.0 * sy);
                     cairo_stroke(cr);
                 }
             }
@@ -7027,10 +7093,10 @@ void MainWindow::initFavoritePenCluster() {
 
             // Short brand-blue indicator bar under active favorite pen slot
             if (static_cast<int>(c->idx) == c->win->activeFavoritePenSlot) {
-                const double barW = 11.0;
-                const double barH = 2.5;
+                const double barW = 10.0;
+                const double barH = 2.0;
                 const double bx = (ww - barW) * 0.5;
-                const double by = hh - barH - 0.5;
+                const double by = hh - barH - 0.2;
                 drawRoundedBoxPath(cr, bx, by, barW, barH, barH * 0.5);
                 cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
                 cairo_fill(cr);

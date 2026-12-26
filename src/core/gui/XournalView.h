@@ -163,6 +163,8 @@ public:
 
     void onSettingsChanged();
 
+    void onScrollSettled();
+
 private:
     void fireZoomChanged();
 
@@ -170,7 +172,7 @@ private:
 
     static auto clearMemoryTimer(XournalView* widget) -> gboolean;
 
-    void cleanupBufferCache();
+    void cleanupBufferCache(bool nonBlocking = true);
 
 private:
     /**
@@ -187,6 +189,7 @@ private:
     size_t currentPage = 0;
     size_t lastSelectedPage = npos;
     ToolType lastNonEraserTool = TOOL_PEN;
+    bool pendingCacheCleanup = false;
 
     std::unique_ptr<PdfCache> cache;
 
