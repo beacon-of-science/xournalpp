@@ -16,8 +16,10 @@
 
 #include <gdk/gdk.h>  // for GdkEventKey
 
+#include "control/shaperecognizer/ShapeRecognizer.h"
 #include "model/PageRef.h"  // for PageRef
 #include "model/Point.h"    // for Point
+#include "util/Range.h"
 
 #include "InputHandler.h"            // for InputHandler
 #include "SnapToGridInputHandler.h"  // for SnapToGridInputHandler
@@ -45,12 +47,6 @@ class Active;
 
 /**
  * @brief The stroke handler draws a stroke on a XojPageView
- *
- * The stroke is drawn using a cairo_surface_t* as a mask:
- * As the pointer moves on the canvas single segments are
- * drawn opaquely on the initially transparent masking
- * surface. The surface is used to mask the stroke
- * when drawing it to the XojPageView
  */
 class StrokeHandler: public InputHandler {
 public:
@@ -65,11 +61,6 @@ public:
     bool onKeyPressEvent(const KeyEvent& event) override;
     bool onKeyReleaseEvent(const KeyEvent& event) override;
 
-    /**
-     * @brief Add a straight line to the stroke (if the movement is valid).
-     * The line may be subdivided into smaller segments if the pressure variation is too big.
-     * @param point The endpoint of the added line
-     */
     void paintTo(Point point);
 
     auto createView(xoj::view::Repaintable* parent) const -> std::unique_ptr<xoj::view::OverlayView> override;
@@ -77,11 +68,6 @@ public:
     const std::shared_ptr<xoj::util::DispatchPool<xoj::view::StrokeToolView>>& getViewPool() const;
 
 protected:
-    /**
-     * @brief Unconditionally add a segment to the stroke.
-     * Warning: it does not set the width properly nor test if the motion is valid. Use paintTo instead.
-     * @param point The endpoint of the added segment
-     */
     void drawSegmentTo(const Point& point);
 
     void strokeRecognizerDetected(std::unique_ptr<Stroke> recognized, Layer* layer);
@@ -96,26 +82,30 @@ protected:
     bool hasPressure;
 
 private:
-    /**
-     * @brief Pointer to the Stabilizer instance
-     */
     std::unique_ptr<StrokeStabilizer::Base> stabilizer;
 
     std::shared_ptr<xoj::util::DispatchPool<xoj::view::StrokeToolView>> viewPool;
 
-    // Hold-to-Straighten state
+    // Hold-to-Shape state (supports lines, arrows, circles, ellipses, rectangles, triangles, polygons, polylines)
     guint holdTimerId = 0;
-    bool holdSnappedLine = false;
+    bool holdSnappedShape = false;
+    ShapeRecognizer::Kind snappedKind = ShapeRecognizer::Kind::None;
     Point holdAnchorStart{};
+    Point holdSnapRefEnd{};
+    Point holdFixedAnchor{};
     Point holdLastRawPos{};
     double holdSnappedWidth = 0.0;
     double currentZoom = 1.0;
     std::vector<Point> preSnapPoints;
+    std::vector<Point> snappedBasePoints;
+    Range maxDirtyExtent;
 
     void cancelHoldTimer();
     void armHoldTimer();
-    bool trySnapToStraightLine();
-    void updateSnappedLineEndpoint(const Point& rawPagePt);
+    bool trySnapToShape();
+    void updateSnappedShapeOnMotion(const Point& rawPagePt);
+    void revertToPreSnapStroke();
+    void applySnapToGridOnStroke(Stroke& target);
     static gboolean onHoldTimerFired(gpointer userData);
 
     friend class StrokeStabilizer::Active;

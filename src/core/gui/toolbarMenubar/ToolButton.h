@@ -41,7 +41,8 @@ public:
         Color highlighterColor{0xFFF3CE45U};
         bool reduceMotion = false;
         bool darkMode = false;
-        int activeDrawingType = 0;  // DrawingType enum value (0 = default freehand)
+        int activeDrawingType = 0;   // DrawingType enum value (0 = default freehand)
+        int displayDrawingType = 0;  // Active or last-selected DrawingType for icon display
     };
 
     ToolButton(std::string id, Category cat, Action action, std::string iconName, std::string description, bool toggle);
@@ -55,6 +56,8 @@ public:
     static void queueRepaintThicknessButtons();
     static void setStationeryColorProvider(std::function<StationeryColorState()> provider);
     static void queueRepaintStationeryIcons();
+    static void setLastSelectedShapeType(int drawingType);
+    static int getLastSelectedShapeType();
 
 public:
     std::string getToolDisplayName() const override;

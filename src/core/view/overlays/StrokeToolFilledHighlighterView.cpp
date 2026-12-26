@@ -16,6 +16,11 @@ StrokeToolFilledHighlighterView::StrokeToolFilledHighlighterView(const StrokeHan
 
 StrokeToolFilledHighlighterView::~StrokeToolFilledHighlighterView() noexcept = default;
 
+void StrokeToolFilledHighlighterView::on(StrokeToolView::StrokeReplacementRequest, const Stroke& newStroke) {
+    StrokeToolFilledView::on(STROKE_REPLACEMENT_REQUEST, newStroke);
+    this->fullWipePending = true;
+}
+
 void StrokeToolFilledHighlighterView::draw(cairo_t* cr) const {
 
     std::vector<Point> pts = this->flushBuffer();
@@ -40,6 +45,13 @@ void StrokeToolFilledHighlighterView::draw(cairo_t* cr) const {
 
     if (this->singleDot) {
         this->drawDot(this->mask.get(), pts.back());
+    } else if (this->fullWipePending) {
+        this->mask.wipe();
+        this->fullWipePending = false;
+        cairo_set_line_width(this->mask.get(), this->strokeWidth);
+        StrokeViewHelper::pathToCairo(this->mask.get(), this->filling.contour);
+        cairo_fill_preserve(this->mask.get());
+        cairo_stroke(this->mask.get());
     } else {
         /*
          * Upon adding a segment, the filling can actually shrink.

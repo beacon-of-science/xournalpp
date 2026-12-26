@@ -21,5 +21,9 @@ public:
     virtual ~StrokeToolFilledHighlighterView() noexcept;
 
     void draw(cairo_t* cr) const override;
+    void on(StrokeReplacementRequest, const Stroke& newStroke) override;
+
+private:
+    mutable bool fullWipePending = false;
 };
 };  // namespace xoj::view

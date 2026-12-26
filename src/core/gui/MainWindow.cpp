@@ -126,6 +126,9 @@ void applyWin32CornerPref(HWND hwnd, DWORD roundPref) {
     if (setAttr) {
         // 33 = DWMWA_WINDOW_CORNER_PREFERENCE: 1 = DWMWCP_DONOTROUND, 2 = DWMWCP_ROUND
         setAttr(hwnd, 33, &roundPref, sizeof(roundPref));
+        // 34 = DWMWA_BORDER_COLOR: 0xFFFFFFFE = DWMWA_COLOR_NONE (eliminates Win11 top 1px border hairline)
+        const DWORD borderColor = (roundPref == 1) ? 0xFFFFFFFEU : 0xFFFFFFFFU;
+        setAttr(hwnd, 34, &borderColor, sizeof(borderColor));
     }
 }
 
@@ -1313,6 +1316,16 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
         return 0;
     }
 
+    if (msg == WM_NCCALCSIZE && wParam == TRUE) {
+        return 0;
+    }
+
+    if (msg == WM_STYLECHANGING && wParam == static_cast<WPARAM>(GWL_STYLE) && lParam != 0) {
+        auto* ss = reinterpret_cast<STYLESTRUCT*>(lParam);
+        ss->styleNew &= ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME);
+        return 0;
+    }
+
     if (msg == WM_GETMINMAXINFO && lParam != 0 && win) {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
         if (win->isWin32TrueFullscreen()) {
@@ -1605,7 +1618,8 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
     gtk_widget_set_name(csdZero, "csdZeroTitlebar");
     gtk_style_context_add_class(gtk_widget_get_style_context(csdZero), "csd-zero-titlebar");
     gtk_widget_set_size_request(csdZero, 0, 0);
-    gtk_widget_show(csdZero);
+    gtk_widget_set_valign(csdZero, GTK_ALIGN_START);
+    gtk_widget_hide(csdZero);
     gtk_window_set_titlebar(GTK_WINDOW(this->window), csdZero);
 
     panedContainerWidget.reset(get("panelMainContents"), xoj::util::ref);
@@ -1717,6 +1731,11 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 if (tt == TOOL_PEN || tt == TOOL_HIGHLIGHTER) {
                     st.activeDrawingType = static_cast<int>(th->getDrawingType(SelectedTool::toolbar));
                 }
+                st.displayDrawingType =
+                        (st.activeDrawingType != DRAWING_TYPE_DONT_CHANGE &&
+                         st.activeDrawingType != DRAWING_TYPE_DEFAULT)
+                                ? st.activeDrawingType
+                                : ToolButton::getLastSelectedShapeType();
             }
         }
         return st;
@@ -2895,11 +2914,11 @@ void MainWindow::syncWin32WindowCornerPreference(void* hwndPtr) {
             const int winH = rc.bottom - rc.top;
             const bool touchesLeft = std::abs(rc.left - mi.rcWork.left) <= 4;
             const bool touchesRight = std::abs(rc.right - mi.rcWork.right) <= 4;
-            const bool touchesTop = std::abs(rc.top - mi.rcWork.top) <= 4;
+            const bool touchesTop = std::abs(rc.top - mi.rcWork.top) <= 6;
             const bool touchesBottom = std::abs(rc.bottom - mi.rcWork.bottom) <= 4;
             const bool fillsHeight = std::abs(winH - workH) <= 4;
-            // Disable rounded corners when snapped to left/right halves or quadrants
-            if ((fillsHeight && (touchesLeft || touchesRight)) ||
+            // Disable rounded corners and DWM border hairline when touching top edge or snapped
+            if (touchesTop || (fillsHeight && (touchesLeft || touchesRight)) ||
                 ((touchesLeft || touchesRight) && (touchesTop || touchesBottom))) {
                 disableRound = true;
             }
@@ -3250,6 +3269,20 @@ void MainWindow::syncWin32WindowState(void* hwndPtr) {
     }
     if (zoomed) {
         this->currentSnapZone = Win32SnapZone::Maximize;
+        if (!this->win32TrueFullscreen) {
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            RECT rc{};
+            if (GetMonitorInfoW(mon, &mi) && GetWindowRect(hwnd, &rc)) {
+                if (rc.left != mi.rcWork.left || rc.top != mi.rcWork.top ||
+                    rc.right != mi.rcWork.right || rc.bottom != mi.rcWork.bottom) {
+                    SetWindowPos(hwnd, nullptr, mi.rcWork.left, mi.rcWork.top,
+                                 mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top,
+                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+            }
+        }
     } else if (this->currentSnapZone != Win32SnapZone::None && !this->win32DraggingCaption &&
                !this->win32TrueFullscreen) {
         bool stillSnapped = false;

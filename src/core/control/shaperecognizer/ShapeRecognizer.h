@@ -1,7 +1,7 @@
 /*
  * Xournal++
  *
- * Xournal Shape recognizer
+ * Modern single-stroke geometric shape recognizer
  *
  * @author Xournal++ Team
  * https://github.com/xournalpp/xournalpp
@@ -11,40 +11,32 @@
 
 #pragma once
 
-#include <array>  // for array
 #include <memory>
+#include <vector>
 
-#include "RecoSegment.h"
-#include "ShapeRecognizerConfig.h"  // for MAX_POLYGON_SIDES
+#include "model/Point.h"
 
 class Stroke;
-class Point;
-class Inertia;
-struct RecoSegment;
 
 class ShapeRecognizer {
 public:
-    ShapeRecognizer();
-    virtual ~ShapeRecognizer();
+    enum class Kind { None, Line, Arrow, Circle, Ellipse, Rectangle, Triangle, Polygon, Polyline };
 
+    struct Result {
+        Kind kind = Kind::None;
+        std::unique_ptr<Stroke> stroke;
+        Point anchorStart{};
+        Point anchorEnd{};
+        std::vector<Point> canonicalPoints;
+    };
+
+    ShapeRecognizer() = default;
+    ~ShapeRecognizer() = default;
+
+    auto recognizeFull(const Stroke* raw, double strokeMinSize) const -> Result;
     auto recognizePatterns(Stroke* stroke, double strokeMinSize) -> std::unique_ptr<Stroke>;
-    void resetRecognizer();
+    void resetRecognizer() {}
 
-private:
-    auto tryTriangle() -> std::unique_ptr<Stroke>;
-    auto tryRectangle() -> std::unique_ptr<Stroke>;
-
-    // function Stroke* tryArrow(); removed after commit a3f7a251282dcfea8b4de695f28ce52bf2035da2
-
-    static void optimizePolygonal(const Point* pt, int nsides, int* breaks, Inertia* ss);
-
-    int findPolygonal(const Point* pt, int start, int finish, int nsides, int* breaks, Inertia* ss);
-
-    static bool isStrokeLargeEnough(Stroke* stroke, double strokeMinSize);
-
-private:
-    std::array<RecoSegment, MAX_POLYGON_SIDES + 1> queue{};
-    int queueLength;
-
-    Stroke* stroke;
+    static auto buildArrowPoints(const Point& start, const Point& tip, double wingLenOverride = -1.0)
+            -> std::vector<Point>;
 };

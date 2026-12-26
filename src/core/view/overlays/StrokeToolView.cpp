@@ -19,8 +19,10 @@ using namespace xoj::view;
 
 StrokeToolView::StrokeToolView(const StrokeHandler* strokeHandler, const Stroke& stroke, Repaintable* parent):
         BaseStrokeToolView(parent, stroke), strokeHandler(strokeHandler), pointBuffer(stroke.getPointVector()) {
+    this->paintedExtent = Range(stroke.getBoundingBox());
+    this->paintedExtent.addPadding(0.5 * this->strokeWidth + 3.0);
     this->registerToPool(strokeHandler->getViewPool());
-    parent->flagDirtyRegion(Range(stroke.getBoundingBox()));
+    parent->flagDirtyRegion(this->paintedExtent);
 }
 
 StrokeToolView::~StrokeToolView() noexcept { this->unregisterFromPool(); }
@@ -83,7 +85,9 @@ void StrokeToolView::on(StrokeToolView::AddPointRequest, const Point& p) {
     xoj_assert(!this->pointBuffer.empty());  // front() is the last point we painted on the mask (see flushBuffer())
     Point lastPoint = this->pointBuffer.back();
     this->pointBuffer.emplace_back(p);
-    this->parent->flagDirtyRegion(this->getRepaintRange(lastPoint, p));
+    Range rg = this->getRepaintRange(lastPoint, p);
+    this->paintedExtent = this->paintedExtent.unite(rg);
+    this->parent->flagDirtyRegion(rg);
 }
 
 void StrokeToolView::on(StrokeToolView::ThickenFirstPointRequest, double newWidth) {
@@ -94,6 +98,7 @@ void StrokeToolView::on(StrokeToolView::ThickenFirstPointRequest, double newWidt
     p.z = newWidth;
     Range rg = Range(p.x, p.y);
     rg.addPadding(0.5 * newWidth);
+    this->paintedExtent = this->paintedExtent.unite(rg);
     this->parent->flagDirtyRegion(rg);
 }
 
@@ -104,14 +109,24 @@ void StrokeToolView::deleteOn(StrokeToolView::CancellationRequest, const Range& 
 
 void StrokeToolView::on(StrokeToolView::StrokeReplacementRequest, const Stroke& newStroke) {
     if (this->mask.isInitialized()) {
-        // only wipe mask it actually exists (the view has already been drawn at least once)
+        // only wipe mask if it actually exists (the view has already been drawn at least once)
         this->mask.wipe();
     }
     this->pointBuffer = newStroke.getPointVector();
+    this->singleDot = (this->pointBuffer.size() <= 1);
     this->dashOffset = 0;
+    const double oldW = this->strokeWidth;
     this->strokeWidth = newStroke.getWidth();
     xoj_assert(this->strokeColor == strokeColorWithAlpha(newStroke));
     xoj_assert(this->lineStyle == newStroke.getLineStyle());
+
+    Range newRg(newStroke.getBoundingBox());
+    newRg.addPadding(0.5 * std::max(oldW, this->strokeWidth) + 4.0);
+    Range dirty = this->paintedExtent.unite(newRg);
+    this->paintedExtent = newRg;
+    if (!dirty.empty() && dirty.isValid()) {
+        this->parent->flagDirtyRegion(dirty);
+    }
 }
 
 void StrokeToolView::deleteOn(StrokeToolView::FinalizationRequest, const Range& rg) {

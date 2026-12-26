@@ -1,44 +1,73 @@
 #include "StrokeHandler.h"
 
-#include <algorithm>  // for max, min
-#include <cmath>      // for ceil, pow, abs
-#include <limits>     // for numeric_limits
-#include <memory>     // for unique_ptr, mak...
-#include <utility>    // for move
-#include <vector>     // for vector
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <utility>
+#include <vector>
 
-#include <gdk/gdk.h>  // for GdkEventKey
+#include <gdk/gdk.h>
+#include <gdk/gdkkeysyms.h>
 
-#include "control/Control.h"                          // for Control
-#include "control/ToolEnums.h"                        // for DRAWING_TYPE_ST...
-#include "control/ToolHandler.h"                      // for ToolHandler
-#include "control/layer/LayerController.h"            // for LayerController
-#include "control/settings/Settings.h"                // for Settings
-#include "control/settings/SettingsEnums.h"           // for EmptyLastPageAppendType
-#include "control/shaperecognizer/ShapeRecognizer.h"  // for ShapeRecognizer
-#include "control/tools/InputHandler.h"               // for InputHandler::P...
-#include "control/tools/SnapToGridInputHandler.h"     // for SnapToGridInput...
-#include "gui/inputdevices/PositionInputData.h"       // for PositionInputData
-#include "model/Document.h"                           // for Document
+#include "control/Control.h"
+#include "control/ToolEnums.h"
+#include "control/ToolHandler.h"
+#include "control/layer/LayerController.h"
+#include "control/settings/Settings.h"
+#include "control/settings/SettingsEnums.h"
+#include "control/shaperecognizer/ShapeRecognizer.h"
+#include "control/tools/InputHandler.h"
+#include "control/tools/SnapToGridInputHandler.h"
+#include "gui/inputdevices/InputEvents.h"
+#include "gui/inputdevices/PositionInputData.h"
+#include "model/Document.h"
 #include "model/Element.h"
-#include "model/Layer.h"                                    // for Layer
-#include "model/LineStyle.h"                                // for LineStyle
-#include "model/Stroke.h"                                   // for Stroke, STROKE_...
-#include "model/XojPage.h"                                  // for XojPage
-#include "undo/InsertUndoAction.h"                          // for InsertUndoAction
-#include "undo/RecognizerUndoAction.h"                      // for RecognizerUndoA...
-#include "undo/UndoRedoHandler.h"                           // for UndoRedoHandler
-#include "util/Assert.h"                                    // for xoj_assert
-#include "util/DispatchPool.h"                              // for DispatchPool
-#include "util/Range.h"                                     // for Range
-#include "util/Rectangle.h"                                 // for Rectangle, util
-#include "view/overlays/StrokeToolFilledHighlighterView.h"  // for StrokeToolFilledHighlighterView
-#include "view/overlays/StrokeToolFilledView.h"             // for StrokeToolFilledView
-#include "view/overlays/StrokeToolView.h"                   // for StrokeToolView
+#include "model/Layer.h"
+#include "model/LineStyle.h"
+#include "model/Stroke.h"
+#include "model/XojPage.h"
+#include "undo/InsertUndoAction.h"
+#include "undo/UndoRedoHandler.h"
+#include "util/Assert.h"
+#include "util/DispatchPool.h"
+#include "util/Range.h"
+#include "util/Rectangle.h"
+#include "view/overlays/StrokeToolFilledHighlighterView.h"
+#include "view/overlays/StrokeToolFilledView.h"
+#include "view/overlays/StrokeToolView.h"
 
-#include "StrokeStabilizer.h"  // for Base, get
+#include "StrokeStabilizer.h"
 
 using xoj::util::Rectangle;
+
+namespace {
+Point snapAngleSoft(const Point& start, const Point& raw, bool isHighlighter) {
+    const double dx = raw.x - start.x;
+    const double dy = raw.y - start.y;
+    const double dist = std::hypot(dx, dy);
+    if (dist <= 8.0) {
+        return Point(raw.x, raw.y, Point::NO_PRESSURE);
+    }
+    const double deg = std::atan2(dy, dx) * 180.0 / M_PI;
+    const double absDeg = std::abs(deg);
+    const double nearHorizDeg = isHighlighter ? 4.5 : 4.0;
+    if (absDeg <= nearHorizDeg || absDeg >= 180.0 - nearHorizDeg) {
+        return Point(raw.x, start.y, Point::NO_PRESSURE);
+    }
+    if (std::abs(absDeg - 90.0) <= 4.0) {
+        return Point(start.x, raw.y, Point::NO_PRESSURE);
+    }
+    const double diags[4] = {45.0, 135.0, -45.0, -135.0};
+    for (double target: diags) {
+        if (std::abs(deg - target) <= 2.5) {
+            const double rad = target * M_PI / 180.0;
+            return Point(start.x + dist * std::cos(rad), start.y + dist * std::sin(rad), Point::NO_PRESSURE);
+        }
+    }
+    return Point(raw.x, raw.y, Point::NO_PRESSURE);
+}
+}  // namespace
 
 StrokeHandler::StrokeHandler(Control* control, const PageRef& page):
         InputHandler(control, page),
@@ -59,147 +88,164 @@ void StrokeHandler::cancelHoldTimer() {
 
 void StrokeHandler::armHoldTimer() {
     cancelHoldTimer();
-    if (!this->control || !this->control->getSettings() || !this->control->getSettings()->isHoldToStraightenEnabled()) {
-        return;
-    }
-    if (!this->stroke || this->holdSnappedLine) {
+    if (!this->control || !this->control->getSettings() || !this->stroke || this->holdSnappedShape) {
         return;
     }
     const auto st = this->stroke->getToolType();
     if (st != StrokeTool::PEN && st != StrokeTool::HIGHLIGHTER) {
         return;
     }
-    this->holdTimerId = g_timeout_add(360, onHoldTimerFired, this);
+    const bool shapeMode = this->control->getToolHandler()->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER;
+    if (!shapeMode && !this->control->getSettings()->isHoldToStraightenEnabled()) {
+        return;
+    }
+    this->holdTimerId = g_timeout_add(340, onHoldTimerFired, this);
 }
 
 gboolean StrokeHandler::onHoldTimerFired(gpointer userData) {
     auto* self = static_cast<StrokeHandler*>(userData);
     self->holdTimerId = 0;
-    if (self->stroke && !self->holdSnappedLine) {
-        self->trySnapToStraightLine();
+    if (self->stroke && !self->holdSnappedShape) {
+        self->trySnapToShape();
     }
     return G_SOURCE_REMOVE;
 }
 
-bool StrokeHandler::trySnapToStraightLine() {
-    if (!this->stroke) {
+bool StrokeHandler::trySnapToShape() {
+    if (!this->stroke || this->stroke->getPointCount() < 3) {
         return false;
     }
-    const auto& pts = this->stroke->getPointVector();
-    if (pts.size() < 4) {
+    const bool shapeMode = this->control->getToolHandler()->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER;
+    const double minSize = shapeMode ? std::min(22.0, this->control->getSettings()->getStrokeRecognizerMinSize())
+                                     : this->control->getSettings()->getStrokeRecognizerMinSize();
+
+    ShapeRecognizer reco;
+    auto result = reco.recognizeFull(this->stroke.get(), minSize);
+    if (!result.stroke || result.kind == ShapeRecognizer::Kind::None) {
         return false;
-    }
-    const Point p0 = pts.front();
-    const Point p1 = pts.back();
-    const double dx = p1.x - p0.x;
-    const double dy = p1.y - p0.y;
-    const double chord = std::hypot(dx, dy);
-    if (chord < 22.0) {
-        return false;
-    }
-    double pathLen = 0.0;
-    double maxPerp = 0.0;
-    for (size_t i = 1; i < pts.size(); ++i) {
-        pathLen += pts[i].lineLengthTo(pts[i - 1]);
-        const double perp = std::abs(dx * (pts[i].y - p0.y) - dy * (pts[i].x - p0.x)) / chord;
-        maxPerp = std::max(maxPerp, perp);
     }
 
-    // Reject sharp turns / corners so math symbols like square roots & hooks are never flattened
-    int lastSegIdx = -1;
-    double lastDx = 0.0;
-    double lastDy = 0.0;
-    double lastLen = 0.0;
-    for (size_t i = 1; i < pts.size(); ++i) {
-        const double sdx = pts[i].x - pts[lastSegIdx < 0 ? 0 : static_cast<size_t>(lastSegIdx)].x;
-        const double sdy = pts[i].y - pts[lastSegIdx < 0 ? 0 : static_cast<size_t>(lastSegIdx)].y;
-        const double slen = std::hypot(sdx, sdy);
-        if (slen < 4.5) {
-            continue;
-        }
-        if (lastLen >= 4.5) {
-            const double cosAng = (sdx * lastDx + sdy * lastDy) / (slen * lastLen);
-            if (cosAng < 0.15) {
-                return false;
+    this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+    this->preSnapPoints = this->stroke->getPointVector();
+    this->holdSnappedShape = true;
+    this->snappedKind = result.kind;
+    this->holdAnchorStart = result.anchorStart;
+    this->holdSnapRefEnd = this->holdLastRawPos;
+    this->holdSnappedWidth = this->hasPressure ? this->stroke->getAvgPressure() : this->stroke->getWidth();
+    this->snappedBasePoints = result.canonicalPoints;
+
+    // Pick farthest bounding-box corner from the stylus hold point as the fixed scaling anchor for closed shapes
+    if (result.kind != ShapeRecognizer::Kind::Line && result.kind != ShapeRecognizer::Kind::Arrow) {
+        const auto bb = result.stroke->getBoundingBox();
+        const Point corners[4] = {
+                Point(bb.x, bb.y),
+                Point(bb.x + bb.width, bb.y),
+                Point(bb.x, bb.y + bb.height),
+                Point(bb.x + bb.width, bb.y + bb.height),
+        };
+        double bestD = -1.0;
+        for (const auto& c: corners) {
+            const double d = c.lineLengthTo(this->holdSnapRefEnd);
+            if (d > bestD) {
+                bestD = d;
+                this->holdFixedAnchor = c;
             }
         }
-        lastDx = sdx;
-        lastDy = sdy;
-        lastLen = slen;
-        lastSegIdx = static_cast<int>(i);
     }
 
-    const bool isHighlighter = (this->stroke->getToolType() == StrokeTool::HIGHLIGHTER);
-    const double rawAngleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
-    const double nearHorizDeg = isHighlighter ? 4.5 : 3.5;
-    const bool isNearHoriz = (rawAngleDeg <= nearHorizDeg || rawAngleDeg >= 180.0 - nearHorizDeg);
-    const double perpTol = (isHighlighter && isNearHoriz) ? std::max(7.5, chord * 0.105) : std::max(5.5, chord * 0.085);
-    const double lenTol = (isHighlighter && isNearHoriz) ? 1.26 : 1.22;
-    if (pathLen > chord * lenTol || maxPerp > perpTol) {
-        return false;
-    }
-
-    // Apply gentle horizontal / vertical snap
-    Point endPt = p1;
-    if (isNearHoriz) {
-        endPt.y = p0.y;
-    } else if (std::abs(rawAngleDeg - 90.0) <= 3.5) {
-        endPt.x = p0.x;
-    }
-
-    this->preSnapPoints = pts;
-    this->holdSnappedLine = true;
-    this->holdAnchorStart = p0;
-    this->holdSnappedWidth = this->hasPressure ? this->stroke->getAvgPressure() : Point::NO_PRESSURE;
-
+    this->stroke->setWidth(this->holdSnappedWidth);
     this->stroke->deletePointsFrom(0);
-    const double w = this->hasPressure ? this->holdSnappedWidth : Point::NO_PRESSURE;
-    this->stroke->addPoint(Point(this->holdAnchorStart.x, this->holdAnchorStart.y, w));
-    this->stroke->addPoint(Point(endPt.x, endPt.y, w));
-
+    for (const auto& pt: result.canonicalPoints) {
+        this->stroke->addPoint(Point(pt.x, pt.y, Point::NO_PRESSURE));
+    }
+    this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
     this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
     return true;
 }
 
-void StrokeHandler::updateSnappedLineEndpoint(const Point& rawPagePt) {
-    if (!this->stroke || !this->holdSnappedLine) {
+void StrokeHandler::revertToPreSnapStroke() {
+    if (!this->stroke || !this->holdSnappedShape) {
         return;
     }
-    const double dx = rawPagePt.x - this->holdAnchorStart.x;
-    const double dy = rawPagePt.y - this->holdAnchorStart.y;
-    const double dist = std::hypot(dx, dy);
+    this->holdSnappedShape = false;
+    this->snappedKind = ShapeRecognizer::Kind::None;
+    this->stroke->deletePointsFrom(0);
+    for (const auto& pt: this->preSnapPoints) {
+        this->stroke->addPoint(pt);
+    }
+    this->preSnapPoints.clear();
+    this->snappedBasePoints.clear();
+    this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+    this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+}
 
-    // Pull stylus back near start anchor without lifting to revert to the original freehand stroke
-    if (dist < 9.0 && this->preSnapPoints.size() >= 2) {
-        this->holdSnappedLine = false;
-        this->stroke->deletePointsFrom(0);
-        for (const auto& pt: this->preSnapPoints) {
-            this->stroke->addPoint(pt);
+void StrokeHandler::updateSnappedShapeOnMotion(const Point& rawPagePt) {
+    if (!this->stroke || !this->holdSnappedShape) {
+        return;
+    }
+    const bool isHighlighter = (this->stroke->getToolType() == StrokeTool::HIGHLIGHTER);
+
+    if (this->snappedKind == ShapeRecognizer::Kind::Line || this->snappedKind == ShapeRecognizer::Kind::Arrow) {
+        const double dist = rawPagePt.lineLengthTo(this->holdAnchorStart);
+        if (dist < 8.0 && this->preSnapPoints.size() >= 2) {
+            revertToPreSnapStroke();
+            return;
         }
-        this->preSnapPoints.clear();
+        const Point endPt = snapAngleSoft(this->holdAnchorStart, rawPagePt, isHighlighter);
+        this->stroke->setWidth(this->holdSnappedWidth);
+        this->stroke->deletePointsFrom(0);
+        if (this->snappedKind == ShapeRecognizer::Kind::Arrow) {
+            const auto arrowPts = ShapeRecognizer::buildArrowPoints(this->holdAnchorStart, endPt);
+            for (const auto& p: arrowPts) {
+                this->stroke->addPoint(Point(p.x, p.y, Point::NO_PRESSURE));
+            }
+        } else {
+            this->stroke->addPoint(Point(this->holdAnchorStart.x, this->holdAnchorStart.y, Point::NO_PRESSURE));
+            this->stroke->addPoint(Point(endPt.x, endPt.y, Point::NO_PRESSURE));
+        }
+        this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
         this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
         return;
     }
 
-    Point endPt = rawPagePt;
-    if (dist > 8.0) {
-        const bool isHighlighter = (this->stroke->getToolType() == StrokeTool::HIGHLIGHTER);
-        const double nearHorizDeg = isHighlighter ? 4.5 : 3.5;
-        const double angleDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
-        if (angleDeg <= nearHorizDeg || angleDeg >= 180.0 - nearHorizDeg) {
-            endPt.y = this->holdAnchorStart.y;
-        } else if (std::abs(angleDeg - 90.0) <= 3.5) {
-            endPt.x = this->holdAnchorStart.x;
-        }
+    // Closed shapes / polylines: scale smoothly relative to farthest opposite corner anchor
+    const double baseDx = this->holdSnapRefEnd.x - this->holdFixedAnchor.x;
+    const double baseDy = this->holdSnapRefEnd.y - this->holdFixedAnchor.y;
+    const double curDx = rawPagePt.x - this->holdFixedAnchor.x;
+    const double curDy = rawPagePt.y - this->holdFixedAnchor.y;
+    if (std::hypot(baseDx, baseDy) < 6.0 || this->snappedBasePoints.empty()) {
+        return;
     }
-    const double w = this->hasPressure ? this->holdSnappedWidth : Point::NO_PRESSURE;
+
+    double sx = std::abs(baseDx) > 6.0 ? (curDx / baseDx) : 1.0;
+    double sy = std::abs(baseDy) > 6.0 ? (curDy / baseDy) : 1.0;
+    if (this->snappedKind == ShapeRecognizer::Kind::Circle) {
+        const double uni = std::clamp(std::hypot(curDx, curDy) / std::hypot(baseDx, baseDy), 0.2, 5.0);
+        sx = sy = uni;
+    } else {
+        sx = std::clamp(std::abs(sx), 0.2, 5.0) * (sx < 0 ? -1.0 : 1.0);
+        sy = std::clamp(std::abs(sy), 0.2, 5.0) * (sy < 0 ? -1.0 : 1.0);
+    }
+
+    this->stroke->setWidth(this->holdSnappedWidth);
     this->stroke->deletePointsFrom(0);
-    this->stroke->addPoint(Point(this->holdAnchorStart.x, this->holdAnchorStart.y, w));
-    this->stroke->addPoint(Point(endPt.x, endPt.y, w));
+    for (const auto& bp: this->snappedBasePoints) {
+        const double nx = this->holdFixedAnchor.x + (bp.x - this->holdFixedAnchor.x) * sx;
+        const double ny = this->holdFixedAnchor.y + (bp.y - this->holdFixedAnchor.y) * sy;
+        this->stroke->addPoint(Point(nx, ny, Point::NO_PRESSURE));
+    }
+    this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
     this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
 }
 
-auto StrokeHandler::onKeyPressEvent(const KeyEvent&) -> bool { return false; }
+auto StrokeHandler::onKeyPressEvent(const KeyEvent& event) -> bool {
+    if (this->holdSnappedShape && event.keyval == GDK_KEY_Escape) {
+        revertToPreSnapStroke();
+        return true;
+    }
+    return false;
+}
+
 auto StrokeHandler::onKeyReleaseEvent(const KeyEvent&) -> bool { return false; }
 
 auto StrokeHandler::onMotionNotifyEvent(const PositionInputData& pos, double zoom) -> bool {
@@ -207,18 +253,15 @@ auto StrokeHandler::onMotionNotifyEvent(const PositionInputData& pos, double zoo
         return false;
     }
 
-    if (pos.pressure == 0) {
-        /**
-         * Some devices emit a move event with pressure 0 when lifting the stylus tip
-         * Ignore those events
-         */
+    if (this->hasPressure && pos.pressure <= 0.0) {
+        // Ignore zero-pressure trailing lift events emitted by some stylus drivers
         return true;
     }
 
     this->currentZoom = zoom;
     const Point pagePt(pos.x / zoom, pos.y / zoom);
-    if (this->holdSnappedLine) {
-        updateSnappedLineEndpoint(pagePt);
+    if (this->holdSnappedShape) {
+        updateSnappedShapeOnMotion(pagePt);
         return true;
     }
 
@@ -242,24 +285,16 @@ void StrokeHandler::paintTo(Point point) {
     if (pointCount > 0) {
         Point endPoint = stroke->getPoint(pointCount - 1);
         double distance = point.lineLengthTo(endPoint);
-        if (distance < PIXEL_MOTION_THRESHOLD) {  //(!validMotion(point, endPoint)) {
+        if (distance < PIXEL_MOTION_THRESHOLD) {
             if (pointCount == 1 && this->hasPressure && endPoint.z < point.z) {
-                // Record the possible increase in pressure for the first point
                 this->stroke->setLastPressure(point.z);
                 this->viewPool->dispatch(xoj::view::StrokeToolView::THICKEN_FIRST_POINT_REQUEST, point.z);
             }
             return;
         }
         if (this->hasPressure) {
-            /**
-             * Both device and tool are pressure sensitive
-             */
             if (const double widthDelta = point.z - endPoint.z;
                 -widthDelta > MAX_WIDTH_VARIATION || widthDelta > MAX_WIDTH_VARIATION) {
-                /**
-                 * If the width variation is to big, decompose into shorter segments.
-                 * Those segments can not be shorter than PIXEL_MOTION_THRESHOLD
-                 */
                 double nbSteps = std::min(std::ceil(std::abs(widthDelta) / MAX_WIDTH_VARIATION),
                                           std::floor(distance / PIXEL_MOTION_THRESHOLD));
                 double stepLength = 1.0 / nbSteps;
@@ -267,7 +302,7 @@ void StrokeHandler::paintTo(Point point) {
                                 widthDelta * stepLength);
                 endPoint.z += increment.z;
 
-                for (int i = 1; i < static_cast<int>(nbSteps); i++) {  // The last step is done below
+                for (int i = 1; i < static_cast<int>(nbSteps); i++) {
                     endPoint.x += increment.x;
                     endPoint.y += increment.y;
                     endPoint.z += increment.z;
@@ -280,19 +315,24 @@ void StrokeHandler::paintTo(Point point) {
 }
 
 void StrokeHandler::drawSegmentTo(const Point& point) {
-
     this->stroke->addPoint(this->hasPressure ? point : Point(point.x, point.y));
-    this->viewPool->dispatch(xoj::view::StrokeToolView::ADD_POINT_REQUEST, this->stroke->getPointVector().back());
-    return;
+    const Point& back = this->stroke->getPointVector().back();
+    Range segRg(back.x, back.y);
+    segRg.addPadding(0.5 * (this->hasPressure ? back.z : this->stroke->getWidth()) + 3.0);
+    this->maxDirtyExtent = this->maxDirtyExtent.unite(segRg);
+    this->viewPool->dispatch(xoj::view::StrokeToolView::ADD_POINT_REQUEST, back);
 }
 
 void StrokeHandler::onSequenceCancelEvent() {
     cancelHoldTimer();
-    this->holdSnappedLine = false;
+    this->holdSnappedShape = false;
+    this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapPoints.clear();
+    this->snappedBasePoints.clear();
     if (this->stroke) {
-        this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST,
-                                         Range(this->stroke->getBoundingBox()));
+        Range rg = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        rg.addPadding(this->stroke->getWidth() + 6.0);
+        this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST, rg);
         stroke.reset();
     }
 }
@@ -302,19 +342,11 @@ void StrokeHandler::finalizeStroke(double pressure) {
         return;
     }
 
-    /**
-     * The stabilizer may have added a gap between the end of the stroke and the input device
-     * Fill this gap.
-     */
     stabilizer->finalizeStroke();
 
-    // Backward compatibility and also easier to handle for me;-)
-    // I cannot draw a line with one point, to draw a visible line I need two points,
-    // twice the same Point is also OK
     if (auto const& pv = stroke->getPointVector(); pv.size() == 1) {
-        const Point pt = pv.front();  // Make a copy, otherwise stroke->addPoint(pt); in UB
+        const Point pt = pv.front();
         if (this->hasPressure) {
-            // Pressure inference provides a pressure value to the last event. Most devices set this value to 0.
             const double newPressure = std::max(pt.z, pressure * this->stroke->getWidth());
             this->stroke->setLastPressure(newPressure);
             this->viewPool->dispatch(xoj::view::StrokeToolView::THICKEN_FIRST_POINT_REQUEST, newPressure);
@@ -325,24 +357,44 @@ void StrokeHandler::finalizeStroke(double pressure) {
     stroke->freeUnusedPointItems();
 }
 
-void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double zoom) {
+void StrokeHandler::applySnapToGridOnStroke(Stroke& target) {
+    if (!control->getSettings()->getSnapRecognizedShapesEnabled()) {
+        return;
+    }
+    Rectangle<double> oldSnappedBounds = target.getSnappedBounds();
+    Point topLeft(oldSnappedBounds.x, oldSnappedBounds.y);
+    Point topLeftSnapped = snappingHandler.snapToGrid(topLeft, false);
+
+    target.move(topLeftSnapped.x - topLeft.x, topLeftSnapped.y - topLeft.y);
+    Rectangle<double> snappedBounds = target.getSnappedBounds();
+    Point belowRight(snappedBounds.x + snappedBounds.width, snappedBounds.y + snappedBounds.height);
+    Point belowRightSnapped = snappingHandler.snapToGrid(belowRight, false);
+
+    double fx = (std::abs(snappedBounds.width) > std::numeric_limits<double>::epsilon())
+                        ? (belowRightSnapped.x - topLeftSnapped.x) / snappedBounds.width
+                        : 1.0;
+    double fy = (std::abs(snappedBounds.height) > std::numeric_limits<double>::epsilon())
+                        ? (belowRightSnapped.y - topLeftSnapped.y) / snappedBounds.height
+                        : 1.0;
+    target.scale(topLeftSnapped.x, topLeftSnapped.y, fx, fy, 0, false);
+}
+
+void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
     cancelHoldTimer();
     if (!stroke) {
         return;
     }
-    const bool wasSnapped = this->holdSnappedLine;
-    this->holdSnappedLine = false;
+    const bool wasSnapped = this->holdSnappedShape;
+    this->holdSnappedShape = false;
+    this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapPoints.clear();
+    this->snappedBasePoints.clear();
+
     if (!wasSnapped) {
         finalizeStroke(pos.pressure);
     } else {
         stroke->freeUnusedPointItems();
     }
-
-    Layer* layer = page->getSelectedLayer();
-
-    UndoRedoHandler* undo = control->getUndoRedoHandler();
-    undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, stroke.get()));
 
     Settings* settings = control->getSettings();
     if (settings->getEmptyLastPageAppend() == EmptyLastPageAppendType::OnDrawOfLastPage) {
@@ -359,73 +411,74 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double zo
         }
     }
 
+    bool recognizedOnRelease = false;
     ToolHandler* h = control->getToolHandler();
-    if (h->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
+    if (!wasSnapped && h->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
         ShapeRecognizer reco;
-
-        auto recognized = reco.recognizePatterns(stroke.get(), control->getSettings()->getStrokeRecognizerMinSize());
-
-        if (recognized) {
-            // strokeRecognizerDetected handles the repainting and the deletion of the views.
-            strokeRecognizerDetected(std::move(recognized), layer);
-            return;
+        auto res = reco.recognizeFull(stroke.get(), control->getSettings()->getStrokeRecognizerMinSize());
+        if (res.stroke) {
+            this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(stroke->getBoundingBox()));
+            applySnapToGridOnStroke(*res.stroke);
+            this->stroke = std::move(res.stroke);
+            recognizedOnRelease = true;
         }
+    } else if (wasSnapped) {
+        applySnapToGridOnStroke(*this->stroke);
     }
 
-    auto ptr = stroke.get();
+    Layer* layer = page->getSelectedLayer();
+    UndoRedoHandler* undo = control->getUndoRedoHandler();
+
+    if (wasSnapped || recognizedOnRelease) {
+        Range fullDirty = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        fullDirty.addPadding(this->stroke->getWidth() + 6.0);
+
+        // Discard live overlay mask without blitting any leftover raw ink pixels into the page buffer.
+        this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST, fullDirty);
+
+        auto* ptr = this->stroke.get();
+        Document* doc = control->getDocument();
+        doc->lock();
+        layer->addElement(std::move(this->stroke));
+        doc->unlock();
+
+        // Single clean undo entry for the final shape (never resurrects the discarded raw stroke on Ctrl+Z).
+        undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, ptr));
+        page->fireRangeChanged(fullDirty);
+        return;
+    }
+
+    auto* ptr = stroke.get();
+    undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, ptr));
+
     Document* doc = control->getDocument();
     doc->lock();
     layer->addElement(std::move(stroke));
     doc->unlock();
 
-    // Blitt the stroke to the page's buffer and delete all views.
-    // Passing the empty Range() as no actual redrawing is necessary at this point
     this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::FINALIZATION_REQUEST, Range());
-
     page->fireElementChanged(ptr);
 }
 
 void StrokeHandler::strokeRecognizerDetected(std::unique_ptr<Stroke> recognized, Layer* layer) {
+    this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(stroke->getBoundingBox()));
     recognized->setWidth(stroke->hasPressure() ? stroke->getAvgPressure() : stroke->getWidth());
+    applySnapToGridOnStroke(*recognized);
 
-    // snapping
-    if (control->getSettings()->getSnapRecognizedShapesEnabled()) {
-        Rectangle<double> oldSnappedBounds = recognized->getSnappedBounds();
-        Point topLeft = Point(oldSnappedBounds.x, oldSnappedBounds.y);
-        Point topLeftSnapped = snappingHandler.snapToGrid(topLeft, false);
+    Range fullDirty = this->maxDirtyExtent.unite(Range(recognized->getBoundingBox()));
+    fullDirty.addPadding(recognized->getWidth() + 6.0);
 
-        recognized->move(topLeftSnapped.x - topLeft.x, topLeftSnapped.y - topLeft.y);
-        Rectangle<double> snappedBounds = recognized->getSnappedBounds();
-        Point belowRight = Point(snappedBounds.x + snappedBounds.width, snappedBounds.y + snappedBounds.height);
-        Point belowRightSnapped = snappingHandler.snapToGrid(belowRight, false);
+    this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::CANCELLATION_REQUEST, fullDirty);
 
-        double fx = (std::abs(snappedBounds.width) > std::numeric_limits<double>::epsilon()) ?
-                            (belowRightSnapped.x - topLeftSnapped.x) / snappedBounds.width :
-                            1;
-        double fy = (std::abs(snappedBounds.height) > std::numeric_limits<double>::epsilon()) ?
-                            (belowRightSnapped.y - topLeftSnapped.y) / snappedBounds.height :
-                            1;
-        recognized->scale(topLeftSnapped.x, topLeftSnapped.y, fx, fy, 0, false);
-    }
-
-    UndoRedoHandler* undo = control->getUndoRedoHandler();
-    auto recognizedPtr = recognized.get();
-    auto strokePtr = stroke.get();
-    undo->addUndoAction(std::make_unique<RecognizerUndoAction>(page, layer, std::move(stroke), recognizedPtr));
-
+    auto* recognizedPtr = recognized.get();
     Document* doc = control->getDocument();
     doc->lock();
     layer->addElement(std::move(recognized));
     doc->unlock();
 
-    Range range = Range(recognizedPtr->getBoundingBox()).unite(Range(strokePtr->getBoundingBox()));
-
-    this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *recognizedPtr);
-
-    // Blitt the new stroke to the page's buffer, delete all the views and refresh the area (so the recognized stroke
-    // gets displayed instead of the old one).
-    this->viewPool->dispatchAndClear(xoj::view::StrokeToolView::FINALIZATION_REQUEST, range);
-    page->fireElementChanged(recognizedPtr);
+    this->stroke.reset();
+    control->getUndoRedoHandler()->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, recognizedPtr));
+    page->fireRangeChanged(fullDirty);
 }
 
 void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom) {
@@ -434,32 +487,38 @@ void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom
     this->buttonDownPoint.x = pos.x / zoom;
     this->buttonDownPoint.y = pos.y / zoom;
     this->currentZoom = zoom;
-    this->holdSnappedLine = false;
+    this->holdSnappedShape = false;
+    this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapPoints.clear();
+    this->snappedBasePoints.clear();
     this->holdLastRawPos = this->buttonDownPoint;
     cancelHoldTimer();
 
-    stroke = createStroke(this->control);
+    // Disable deadzone/buffer lag during shape recognition so strokes track the pen immediately
+    if (this->control->getToolHandler()->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
+        this->stabilizer = std::make_unique<StrokeStabilizer::Base>();
+    } else {
+        this->stabilizer = StrokeStabilizer::get(this->control->getSettings());
+    }
 
+    stroke = createStroke(this->control);
     this->hasPressure = this->stroke->getToolType().isPressureSensitive() && pos.pressure != Point::NO_PRESSURE;
 
     const double width = this->hasPressure ? pos.pressure * stroke->getWidth() : Point::NO_PRESSURE;
     stroke->addPoint(Point(this->buttonDownPoint.x, this->buttonDownPoint.y, width));
+    this->maxDirtyExtent = Range(stroke->getBoundingBox());
+    this->maxDirtyExtent.addPadding(stroke->getWidth() + 4.0);
 
     stabilizer->initialize(this, zoom, pos);
 }
 
-void StrokeHandler::onButtonDoublePressEvent(const PositionInputData&, double) {
-    // nothing to do
-}
+void StrokeHandler::onButtonDoublePressEvent(const PositionInputData&, double) {}
 
 auto StrokeHandler::createView(xoj::view::Repaintable* parent) const -> std::unique_ptr<xoj::view::OverlayView> {
     xoj_assert(this->stroke);
     const Stroke& s = *this->stroke;
     if (s.getFill() != -1) {
         if (s.getToolType() == StrokeTool::HIGHLIGHTER) {
-            // Filled highlighter requires to wipe the mask entirely at every iteration
-            // It has a dedicated view class.
             return std::make_unique<xoj::view::StrokeToolFilledHighlighterView>(this, s, parent);
         } else {
             return std::make_unique<xoj::view::StrokeToolFilledView>(this, s, parent);

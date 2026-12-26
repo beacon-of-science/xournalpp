@@ -23,6 +23,39 @@ constexpr gint64 STATIONERY_LIFT_US = 160000;
 std::function<std::vector<double>()> g_activeDashProvider;
 std::function<ToolButton::ThicknessPreviewState()> g_thicknessPreviewProvider;
 std::function<ToolButton::StationeryColorState()> g_stationeryColorProvider;
+int g_lastSelectedShapeType = 0;
+
+bool isSpecificShapeType(int dt) {
+    return dt != DRAWING_TYPE_DONT_CHANGE && dt != DRAWING_TYPE_DEFAULT;
+}
+
+const char* drawingActionNameForType(int dt) {
+    switch (static_cast<DrawingType>(dt)) {
+        case DRAWING_TYPE_LINE:
+            return "win.tool-draw-line";
+        case DRAWING_TYPE_RECTANGLE:
+            return "win.tool-draw-rectangle";
+        case DRAWING_TYPE_ELLIPSE:
+            return "win.tool-draw-ellipse";
+        case DRAWING_TYPE_ARROW:
+            return "win.tool-draw-arrow";
+        case DRAWING_TYPE_DOUBLE_ARROW:
+            return "win.tool-draw-double-arrow";
+        case DRAWING_TYPE_COORDINATE_SYSTEM:
+            return "win.tool-draw-coordinate-system";
+        case DRAWING_TYPE_SPLINE:
+            return "win.tool-draw-spline";
+        case DRAWING_TYPE_SHAPE_RECOGNIZER:
+            return "win.tool-draw-shape-recognizer";
+        default:
+            return "win.tool-draw-line";
+    }
+}
+
+const char* bareDrawingActionNameForType(int dt) {
+    const char* full = drawingActionNameForType(dt);
+    return (full && std::strncmp(full, "win.", 4) == 0) ? (full + 4) : full;
+}
 
 enum class CustomToolIconKind {
     None,
@@ -241,7 +274,7 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
     } else {
         cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
     }
-    cairo_set_line_width(cr, 1.78);
+    cairo_set_line_width(cr, kind == CustomToolIconKind::Shape ? (active ? 2.15 : 2.0) : 1.78);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
@@ -262,79 +295,79 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
         case CustomToolIconKind::Shape: {
             switch (static_cast<DrawingType>(activeDrawingType)) {
                 case DRAWING_TYPE_LINE:
-                    cairo_move_to(cr, 4.5, 19.5);
-                    cairo_line_to(cr, 19.5, 4.5);
+                    cairo_move_to(cr, 3.2, 20.8);
+                    cairo_line_to(cr, 20.8, 3.2);
                     cairo_stroke(cr);
-                    cairo_arc(cr, 4.5, 19.5, 1.9, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 3.2, 20.8, 2.2, 0.0, 2.0 * M_PI);
                     cairo_fill(cr);
-                    cairo_arc(cr, 19.5, 4.5, 1.9, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 20.8, 3.2, 2.2, 0.0, 2.0 * M_PI);
                     cairo_fill(cr);
                     break;
                 case DRAWING_TYPE_RECTANGLE:
-                    drawRoundedBoxPath(cr, 3.5, 5.5, 17.0, 13.0, 2.0);
+                    drawRoundedBoxPath(cr, 2.5, 4.5, 19.0, 15.0, 2.2);
                     cairo_stroke(cr);
                     break;
                 case DRAWING_TYPE_ELLIPSE:
-                    cairo_arc(cr, 12.0, 12.0, 8.2, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 12.0, 12.0, 9.4, 0.0, 2.0 * M_PI);
                     cairo_stroke(cr);
                     break;
                 case DRAWING_TYPE_ARROW:
-                    cairo_move_to(cr, 4.5, 19.5);
-                    cairo_line_to(cr, 19.0, 5.0);
-                    cairo_move_to(cr, 12.5, 5.0);
-                    cairo_line_to(cr, 19.0, 5.0);
-                    cairo_line_to(cr, 19.0, 11.5);
+                    cairo_move_to(cr, 3.5, 20.5);
+                    cairo_line_to(cr, 20.2, 3.8);
+                    cairo_move_to(cr, 12.2, 3.8);
+                    cairo_line_to(cr, 20.2, 3.8);
+                    cairo_line_to(cr, 20.2, 11.8);
                     cairo_stroke(cr);
                     break;
                 case DRAWING_TYPE_DOUBLE_ARROW:
-                    cairo_move_to(cr, 4.5, 19.5);
-                    cairo_line_to(cr, 19.5, 4.5);
-                    cairo_move_to(cr, 13.2, 4.5);
-                    cairo_line_to(cr, 19.5, 4.5);
-                    cairo_line_to(cr, 19.5, 10.8);
-                    cairo_move_to(cr, 10.8, 19.5);
-                    cairo_line_to(cr, 4.5, 19.5);
-                    cairo_line_to(cr, 4.5, 13.2);
+                    cairo_move_to(cr, 3.5, 20.5);
+                    cairo_line_to(cr, 20.5, 3.5);
+                    cairo_move_to(cr, 13.0, 3.5);
+                    cairo_line_to(cr, 20.5, 3.5);
+                    cairo_line_to(cr, 20.5, 11.0);
+                    cairo_move_to(cr, 11.0, 20.5);
+                    cairo_line_to(cr, 3.5, 20.5);
+                    cairo_line_to(cr, 3.5, 13.0);
                     cairo_stroke(cr);
                     break;
                 case DRAWING_TYPE_COORDINATE_SYSTEM:
-                    cairo_move_to(cr, 5.0, 20.0);
-                    cairo_line_to(cr, 5.0, 4.0);
-                    cairo_move_to(cr, 2.8, 6.6);
-                    cairo_line_to(cr, 5.0, 4.0);
-                    cairo_line_to(cr, 7.2, 6.6);
-                    cairo_move_to(cr, 4.0, 19.0);
-                    cairo_line_to(cr, 20.0, 19.0);
-                    cairo_move_to(cr, 17.4, 16.8);
-                    cairo_line_to(cr, 20.0, 19.0);
-                    cairo_line_to(cr, 17.4, 21.2);
+                    cairo_move_to(cr, 4.2, 20.8);
+                    cairo_line_to(cr, 4.2, 2.8);
+                    cairo_move_to(cr, 1.8, 5.8);
+                    cairo_line_to(cr, 4.2, 2.8);
+                    cairo_line_to(cr, 6.6, 5.8);
+                    cairo_move_to(cr, 3.0, 19.6);
+                    cairo_line_to(cr, 21.2, 19.6);
+                    cairo_move_to(cr, 18.2, 17.2);
+                    cairo_line_to(cr, 21.2, 19.6);
+                    cairo_line_to(cr, 18.2, 22.0);
                     cairo_stroke(cr);
                     break;
                 case DRAWING_TYPE_SPLINE:
-                    cairo_move_to(cr, 3.5, 18.0);
-                    cairo_curve_to(cr, 7.5, 3.0, 16.5, 21.0, 20.5, 6.0);
+                    cairo_move_to(cr, 2.5, 18.8);
+                    cairo_curve_to(cr, 7.5, 1.5, 16.5, 22.5, 21.5, 5.2);
                     cairo_stroke(cr);
                     break;
                 case DRAWING_TYPE_SHAPE_RECOGNIZER:
-                    drawRoundedBoxPath(cr, 3.5, 8.5, 10.5, 10.5, 1.8);
+                    drawRoundedBoxPath(cr, 2.6, 7.4, 12.6, 12.6, 2.4);
                     cairo_stroke(cr);
-                    // Small crisp 4-point sparkle in top-right indicating smart auto-recognition
-                    cairo_move_to(cr, 17.5, 3.5);
-                    cairo_line_to(cr, 18.6, 6.4);
-                    cairo_line_to(cr, 21.5, 7.5);
-                    cairo_line_to(cr, 18.6, 8.6);
-                    cairo_line_to(cr, 17.5, 11.5);
-                    cairo_line_to(cr, 16.4, 8.6);
-                    cairo_line_to(cr, 13.5, 7.5);
-                    cairo_line_to(cr, 16.4, 6.4);
+                    // Prominent 4-point sparkle in top-right indicating smart auto-recognition
+                    cairo_move_to(cr, 18.0, 1.0);
+                    cairo_line_to(cr, 19.3, 4.5);
+                    cairo_line_to(cr, 22.8, 5.8);
+                    cairo_line_to(cr, 19.3, 7.1);
+                    cairo_line_to(cr, 18.0, 10.6);
+                    cairo_line_to(cr, 16.7, 7.1);
+                    cairo_line_to(cr, 13.2, 5.8);
+                    cairo_line_to(cr, 16.7, 4.5);
                     cairo_close_path(cr);
                     cairo_fill(cr);
                     break;
                 default:
-                    // Balanced combined Shapes glyph (rounded square + circle)
-                    drawRoundedBoxPath(cr, 2.8, 3.8, 12.2, 11.2, 1.8);
+                    // Balanced full-bleed combined Shapes glyph (rounded square + overlapping circle)
+                    drawRoundedBoxPath(cr, 2.4, 3.2, 13.0, 12.4, 2.0);
                     cairo_new_sub_path(cr);
-                    cairo_arc(cr, 15.8, 14.8, 6.0, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 15.8, 15.2, 6.6, 0.0, 2.0 * M_PI);
                     cairo_stroke(cr);
                     break;
             }
@@ -408,14 +441,23 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     Color penCol{0xFF295FCFU};
     Color hlCol{0xFFF3CE45U};
     int activeDrawingType = 0;
+    int displayDrawingType = g_lastSelectedShapeType;
     if (g_stationeryColorProvider) {
         const auto st = g_stationeryColorProvider();
         penCol = st.penColor;
         hlCol = st.highlighterColor;
         dark = st.darkMode;
         activeDrawingType = st.activeDrawingType;
+        if (isSpecificShapeType(activeDrawingType)) {
+            g_lastSelectedShapeType = activeDrawingType;
+        }
+        displayDrawingType = isSpecificShapeType(activeDrawingType)
+                                     ? activeDrawingType
+                                     : (isSpecificShapeType(st.displayDrawingType) ? st.displayDrawingType
+                                                                                  : g_lastSelectedShapeType);
     }
-    const bool active = d->isShapePicker ? (activeDrawingType != 0) : (d->btn && gtk_toggle_button_get_active(d->btn));
+    const bool active =
+            d->isShapePicker ? isSpecificShapeType(activeDrawingType) : (d->btn && gtk_toggle_button_get_active(d->btn));
 
     cairo_save(cr);
     if (isStationeryKind(d->kind)) {
@@ -444,11 +486,13 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                 break;
         }
     } else {
-        const double iconSz = std::min(std::min(ww, hh) * 0.86, 24.0);
+        const double iconSz = (d->kind == CustomToolIconKind::Shape)
+                                      ? (std::min(ww, hh) * 0.88)
+                                      : std::min(std::min(ww, hh) * 0.86, 27.0);
         const double sc = iconSz / 24.0;
         cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
         cairo_scale(cr, sc, sc);
-        drawCommandLineIconCairo(cr, d->kind, active, dark, d->isShapePicker ? activeDrawingType : 0);
+        drawCommandLineIconCairo(cr, d->kind, active, dark, d->isShapePicker ? displayDrawingType : activeDrawingType);
     }
     cairo_restore(cr);
 
@@ -466,9 +510,10 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                                  active ? 0x5F / 255.0 : 0x51 / 255.0,
                                  active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.88 : 0.62);
         }
-        cairo_move_to(cr, ww - 1.0, hh - 5.5);
+        const double triSz = d->isShapePicker ? 6.6 : 4.5;
+        cairo_move_to(cr, ww - 1.0, hh - 1.0 - triSz);
         cairo_line_to(cr, ww - 1.0, hh - 1.0);
-        cairo_line_to(cr, ww - 5.5, hh - 1.0);
+        cairo_line_to(cr, ww - 1.0 - triSz, hh - 1.0);
         cairo_close_path(cr);
         cairo_fill(cr);
         cairo_restore(cr);
@@ -479,7 +524,8 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind, bool hasPopover, bool isShapePicker) {
     GtkWidget* area = gtk_drawing_area_new();
     const bool isStat = isStationeryKind(kind);
-    gtk_widget_set_size_request(area, isStat ? 36 : 28, isStat ? 40 : 28);
+    const bool isShape = isShapePicker || (kind == CustomToolIconKind::Shape);
+    gtk_widget_set_size_request(area, isStat ? 36 : (isShape ? 36 : 31), isStat ? 40 : (isShape ? 36 : 31));
 
     auto* d = new StationeryIconData{};
     d->area = area;
@@ -870,15 +916,39 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                              }
                              GtkWidget* pop = static_cast<GtkWidget*>(
                                      g_object_get_data(G_OBJECT(w), "integrated-tool-popover"));
-                             if (pop && GTK_IS_POPOVER(pop)) {
-                                 if (gtk_widget_get_visible(pop)) {
-                                     gtk_popover_popdown(GTK_POPOVER(pop));
-                                 } else {
-                                     gtk_popover_popup(GTK_POPOVER(pop));
+                             auto togglePop = [&]() -> gboolean {
+                                 if (pop && GTK_IS_POPOVER(pop)) {
+                                     if (gtk_widget_get_visible(pop)) {
+                                         gtk_popover_popdown(GTK_POPOVER(pop));
+                                     } else {
+                                         gtk_popover_popup(GTK_POPOVER(pop));
+                                     }
+                                     return TRUE;
                                  }
+                                 return FALSE;
+                             };
+                             if (ev->button == 3) {
+                                 return togglePop();
+                             }
+                             GtkAllocation alloc{};
+                             gtk_widget_get_allocation(w, &alloc);
+                             const bool hitCorner = (ev->x >= alloc.width - 14.0 && ev->y >= alloc.height - 14.0);
+                             const int curActive =
+                                     g_stationeryColorProvider ? g_stationeryColorProvider().activeDrawingType : 0;
+                             if (hitCorner || isSpecificShapeType(curActive) ||
+                                 !isSpecificShapeType(g_lastSelectedShapeType)) {
+                                 return togglePop();
+                             }
+                             // Inactive with a remembered shape: single left-click immediately re-activates it
+                             GtkWidget* toplevel = gtk_widget_get_toplevel(w);
+                             if (GTK_IS_WINDOW(toplevel) && G_IS_ACTION_GROUP(toplevel)) {
+                                 g_action_group_change_action_state(
+                                         G_ACTION_GROUP(toplevel),
+                                         bareDrawingActionNameForType(g_lastSelectedShapeType),
+                                         g_variant_new_boolean(TRUE));
                                  return TRUE;
                              }
-                             return FALSE;
+                             return togglePop();
                          }),
                          nullptr);
     } else if (toggle && (action == Action::SELECT_TOOL || integratePopoverOnToolBtn)) {
@@ -1064,35 +1134,21 @@ void ToolButton::setStationeryColorProvider(std::function<StationeryColorState()
     g_stationeryColorProvider = std::move(provider);
 }
 
+void ToolButton::setLastSelectedShapeType(int drawingType) {
+    g_lastSelectedShapeType = drawingType;
+}
+
+int ToolButton::getLastSelectedShapeType() {
+    return g_lastSelectedShapeType;
+}
+
 void ToolButton::queueRepaintStationeryIcons() {
     const int activeDrawType = g_stationeryColorProvider ? g_stationeryColorProvider().activeDrawingType : 0;
-    const char* shapeAct = "win.tool-draw-line";
-    switch (static_cast<DrawingType>(activeDrawType)) {
-        case DRAWING_TYPE_RECTANGLE:
-            shapeAct = "win.tool-draw-rectangle";
-            break;
-        case DRAWING_TYPE_ELLIPSE:
-            shapeAct = "win.tool-draw-ellipse";
-            break;
-        case DRAWING_TYPE_ARROW:
-            shapeAct = "win.tool-draw-arrow";
-            break;
-        case DRAWING_TYPE_DOUBLE_ARROW:
-            shapeAct = "win.tool-draw-double-arrow";
-            break;
-        case DRAWING_TYPE_COORDINATE_SYSTEM:
-            shapeAct = "win.tool-draw-coordinate-system";
-            break;
-        case DRAWING_TYPE_SPLINE:
-            shapeAct = "win.tool-draw-spline";
-            break;
-        case DRAWING_TYPE_SHAPE_RECOGNIZER:
-            shapeAct = "win.tool-draw-shape-recognizer";
-            break;
-        default:
-            shapeAct = "win.tool-draw-line";
-            break;
+    if (isSpecificShapeType(activeDrawType)) {
+        g_lastSelectedShapeType = activeDrawType;
     }
+    const int targetType = isSpecificShapeType(activeDrawType) ? activeDrawType : g_lastSelectedShapeType;
+    const char* shapeAct = drawingActionNameForType(targetType);
     for (auto* d: g_stationeryIcons) {
         if (!d || !d->area) {
             continue;

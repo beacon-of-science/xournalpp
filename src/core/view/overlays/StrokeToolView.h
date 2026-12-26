@@ -15,6 +15,7 @@
 #include <cairo.h>
 
 #include "util/DispatchPool.h"
+#include "util/Range.h"
 #include "view/Mask.h"
 
 #include "BaseStrokeToolView.h"
@@ -96,6 +97,12 @@ protected:
      *      Those are in the same thread. Add mutex protection if this changes
      */
     mutable std::vector<Point> pointBuffer;  // Todo: implement a lock-free fifo?
+
+    /**
+     * @brief Union of all page-space regions painted so far by this live stroke view,
+     *        so StrokeReplacementRequest always invalidates both old and new ink bounds.
+     */
+    mutable Range paintedExtent;
 
     /**
      * @brief Drawing mask.

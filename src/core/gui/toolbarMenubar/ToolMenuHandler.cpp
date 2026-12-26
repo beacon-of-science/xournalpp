@@ -33,6 +33,7 @@
 #include "ColorSelectorToolItem.h"       // for ColorSelectorToolItem
 #include "ColorToolItem.h"               // for ColorToolItem
 #include "DrawingTypeComboToolButton.h"  // for DrawingTypeComboToolButton
+#include "ToolButton.h"
 #include "FontButton.h"                  // for FontButton
 #include "PluginPlaceholderLabel.h"      // for PluginPlaceholderLabel
 #include "PluginToolButton.h"            // for PluginToolButton
@@ -188,7 +189,7 @@ public:
         gtk_style_context_add_class(gtk_widget_get_style_context(popover), "shape-picker-popover");
 
         GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-        gtk_widget_set_size_request(root, 240, -1);
+        gtk_widget_set_size_request(root, 258, -1);
         gtk_widget_set_margin_start(root, 10);
         gtk_widget_set_margin_end(root, 10);
         gtk_widget_set_margin_top(root, 10);
@@ -210,7 +211,9 @@ public:
                 exitBtn, "clicked",
                 G_CALLBACK(+[](GtkButton*, gpointer p) {
                     auto* ctx = static_cast<ExitFreehandCtx*>(p);
+                    ToolButton::setLastSelectedShapeType(0);
                     ctx->control->setToolDrawingType(DRAWING_TYPE_DEFAULT);
+                    ToolButton::queueRepaintStationeryIcons();
                     gtk_popover_popdown(GTK_POPOVER(ctx->popover));
                 }),
                 new ExitFreehandCtx{this->control, popover},
@@ -319,7 +322,7 @@ public:
             cairo_save(cr);
             cairo_translate(cr, (ww - 20.0 * sc) * 0.5, (hh - 20.0 * sc) * 0.5);
             cairo_scale(cr, sc, sc);
-            cairo_set_line_width(cr, 1.55);
+            cairo_set_line_width(cr, 1.8);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
             switch (dt) {
@@ -436,7 +439,7 @@ public:
             g_signal_connect(chk, "draw", G_CALLBACK(drawCheckGlyph), st);
 
             GtkWidget* ico = gtk_drawing_area_new();
-            gtk_widget_set_size_request(ico, 20, 20);
+            gtk_widget_set_size_request(ico, 24, 24);
             gtk_widget_set_valign(ico, GTK_ALIGN_CENTER);
             g_object_set_data(G_OBJECT(ico), "shape-icon-dt", GINT_TO_POINTER(static_cast<int>(kShapes[i].type)));
             g_signal_connect(ico, "draw", G_CALLBACK(drawShapeIcon), st);
@@ -461,7 +464,13 @@ public:
                         if (!c->ps->control || !c->ps->control->getToolHandler()) return;
                         const bool already = (c->ps->control->getToolHandler()->getDrawingType(SelectedTool::toolbar) ==
                                               c->type);
+                        if (!already) {
+                            ToolButton::setLastSelectedShapeType(static_cast<int>(c->type));
+                        } else {
+                            ToolButton::setLastSelectedShapeType(0);
+                        }
                         c->ps->control->getActionDatabase()->fireChangeActionState(c->action, !already);
+                        ToolButton::queueRepaintStationeryIcons();
                         gtk_widget_queue_draw(c->ps->popover);
                         if (!c->keepOpen) {
                             gtk_popover_popdown(GTK_POPOVER(c->ps->popover));

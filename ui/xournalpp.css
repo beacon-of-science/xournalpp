@@ -72,6 +72,13 @@ menubar, toolbar {
 window.csd decoration,
 window.csd decoration:backdrop,
 window.solid-csd decoration,
+window#mainWindow > .titlebar,
+window#mainWindow.csd > .titlebar,
+window.csd > .titlebar,
+window.csd > .titlebar:backdrop,
+.titlebar,
+.titlebar:backdrop,
+headerbar.titlebar,
 #csdZeroTitlebar,
 .csd-zero-titlebar {
     margin: 0;
@@ -79,9 +86,20 @@ window.solid-csd decoration,
     min-height: 0;
     min-width: 0;
     border: none;
+    border-top: none;
+    border-bottom: none;
     border-radius: 0;
     box-shadow: none;
-    background: transparent;
+    background-image: none;
+    background-color: @studio_titlebar_light;
+}
+
+window#mainWindow.darkMode > .titlebar,
+window.darkMode.csd > .titlebar,
+window.darkMode .titlebar,
+window.darkMode #csdZeroTitlebar,
+window.darkMode .csd-zero-titlebar {
+    background-color: @studio_titlebar_dark;
 }
 
 /* =========================================================
@@ -3451,9 +3469,9 @@ button.stationery-tool-btn {
 .modern-pill-island toolbar button.linear-cmd-btn,
 #floatingToolbox toolbar button.linear-cmd-btn,
 button.linear-cmd-btn {
-    min-width: 42px;
-    min-height: 42px;
-    padding: 4px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 3px;
     margin: 2px 4px;
     border-radius: 11px;
     background-color: transparent;
@@ -3491,14 +3509,14 @@ window.darkMode button.shape-picker-freehand-btn {
 }
 
 button.shape-picker-row {
-    min-height: 32px;
-    padding: 3px 9px;
+    min-height: 36px;
+    padding: 3px 10px;
     border-radius: 8px;
     border: none;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
     color: @studio_text_light;
 }
