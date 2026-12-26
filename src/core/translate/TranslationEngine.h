@@ -49,6 +49,9 @@ enum class AiTaskKind {
     VisionAsk,
     PageSummary,
     DocSummary,
+    DocDeepSummary,
+    SymbolGenealogy,
+    ScannedDocVisionSummary,
     FreeChat,
     ConnectionTest,
 };
@@ -66,6 +69,9 @@ struct AiChatRequest {
     std::string paperOverview;
     std::string contextSnippet;
     std::vector<AiChatTurn> history;
+    std::vector<DocSectionChunk> deepChunks;
+    size_t docTotalPages = 0;
+    size_t docAnalyzedPages = 0;
 };
 
 struct TranslationRequest {

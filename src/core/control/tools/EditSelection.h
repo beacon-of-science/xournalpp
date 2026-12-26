@@ -248,6 +248,8 @@ public:
      * should be relative to the provided view by getView() (use translateEvent())
      */
     void paint(cairo_t* cr, double zoom);
+    /// Renders only the selected elements (with current transform) without dashed border or handles.
+    void paintElementsOnly(cairo_t* cr, double zoom);
 
     /**
      * Gets the selection's bounding box in view coordinates. This takes document zoom

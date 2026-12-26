@@ -1,9 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <gtk/gtk.h>
@@ -50,16 +53,38 @@ public:
 
     /// Programmatic helpers (used by shortcuts and offscreen verification harness).
     void triggerAiDocSummary();
+    void triggerAiDeepDocSummary();
+    void triggerAiSymbolGenealogy();
+    void resumeFromMarginAnchor(size_t pageIdx, const std::string& quote, const std::string& noteBody,
+                                const XojPdfRectangle& anchorRect);
+    void onDocumentChanged();
+    void onResponsiveTierChanged(int tierInt);
+    void prepareForShutdown();
     void triggerAiPageSummary();
+
+    /// Shared rich-text Markdown & math formatter used by both AI panel and margin AI sparkle anchor popovers.
+    static void populateRichTextBuffer(GtkTextBuffer* buffer, const std::string& text, bool dark,
+                                       size_t maxDocPages = 0);
     void sendAiUserPrompt(const std::string& promptText,
                           AcademicTranslate::AiTaskKind taskKind = AcademicTranslate::AiTaskKind::FreeChat,
                           const std::string& imageB64Override = {},
                           const std::string& displayTextOverride = {});
     void setAiConfigDrawerVisible(bool show);
+    void openAiConfigInDrawer();
     void testAiConnectionNow();
     void setDockedModeForTest(bool dock) { setDockedMode(dock, true); }
+    void setAiFontScaleTierForTest(int tier);
     GtkWidget* getCardWidget() const { return this->card; }
-    GtkWidget* getDockedPanelWidget() const { return this->dockedPanel; }
+    GtkWidget* getDockedPanelWidget() const { return this->card; }
+    GtkWidget* getAiWelcomeBoxForTest() const { return this->aiWelcomeBox; }
+    GtkWidget* getAiConfigBoxForTest() const { return this->aiConfigBox; }
+    GtkWidget* getAiTranscriptScrollForTest() const { return this->aiTranscriptScroll; }
+    GtkWidget* getAiCoverageStripForTest() const { return this->aiCoverageStripArea; }
+    const std::set<size_t>& getAiAnalyzedPagesForTest() const { return this->aiAnalyzedPages1Based; }
+    std::string getActiveDocSessionKeyForTest() const { return this->activeDocSessionKey; }
+    size_t getAiHistoryCountForTest() const { return this->aiHistory.size(); }
+    void injectStreamingDeltaForTest(const std::string& delta);
+    void setAiHistoryTurnForTest(const std::string& role, const std::string& text);
     bool isAiMode() const { return this->panelMode == PanelMode::AiAssistant; }
 
     void hide();
@@ -92,11 +117,23 @@ private:
     void saveAiConfigFromUi();
     void updateAiProviderChip();
     void refreshAiContextUi();
+    void refreshAiCoverageStrip();
+    void recordAnalyzedPage1(size_t page1Based);
+    void recordAnalyzedPages1(const std::vector<size_t>& pages1Based);
+    void stopCardRevealAnim();
+    void animateFloatingCardShow();
+    void animateFloatingCardHide();
+    bool isReduceMotionEnabled() const;
+    size_t getCurrentDocPageCount() const;
     void updateAiThumbPixbuf(const std::string& pngBase64);
     void renderFormattedAiTranscript(GtkTextBuffer* buffer, bool streaming);
     void refreshAiPageJumpChips(const std::string& latestText);
     void refreshAiStreamingControls();
     void resetAiConversation(bool keepContext);
+    std::string computeActiveDocSessionKey() const;
+    void ensureDocumentSessionSynced();
+    void connectTranscriptScrollWatcher(GtkWidget* scroll);
+    void renderAndPreserveTranscriptScroll(GtkWidget* scroll, GtkWidget* view, GtkTextBuffer* buffer, bool streaming);
     bool hasUsableAiConfig(std::string* outMissingReason = nullptr) const;
     void executeCurrentTranslation(bool bypassCache = false, bool fetchOnlineDictExtra = false);
     void setResultText(const std::string& text);
@@ -105,6 +142,8 @@ private:
     void setSourceMeta(const std::string& text);
     void schedulePostLayoutRelocate();
     void ensureAiTextTags(GtkTextBuffer* buffer);
+    void cycleAiFontScale();
+    static gboolean onCardDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
     void saveTextToStickyNote(const std::string& noteBody, const std::string& quoteOverride,
                               const std::string& undoLabel, bool isTranslation);
     void jumpToDocumentPage(size_t page1Based);
@@ -122,12 +161,29 @@ private:
     AcademicTranslate::TranslationEngine engine;
     std::function<void()> onNoteSaved;
 
+    struct PerDocAiSession {
+        std::vector<AcademicTranslate::AiChatTurn> history;
+        std::string lastResponseText;
+        std::string sourceBadge;
+        std::string contextOverview;
+        std::set<size_t> analyzedPages1Based;
+    };
+
     PanelMode panelMode = PanelMode::Translate;
     bool aiStreaming = false;
     bool aiConfigOpen = false;
+    bool aiEditingConfig = false;
     bool aiAdvancedOpen = false;
     bool aiKeyVisible = false;
     bool aiHasActiveContextCard = false;
+    bool aiAutoScrollPinned = true;
+    bool suppressTranscriptScrollSignal = false;
+    int responsiveTierInt = 0;
+    uint64_t docSwitchEpoch = 0;
+    uint64_t untitledDocSeq = 1;
+    std::string activeDocSessionKey;
+    std::unordered_map<std::string, PerDocAiSession> savedDocSessions;
+    std::vector<std::string> savedDocOrder;
     std::string aiStatusText;
     std::string aiSourceBadge;
     std::string aiContextOverview;
@@ -135,11 +191,27 @@ private:
     std::string aiPendingImageB64;
     std::string aiLastResponseText;
     std::string aiStreamingDraft;
+    std::string lastTracedSymbol;
+    std::set<size_t> aiAnalyzedPages1Based;
     std::vector<AcademicTranslate::AiChatTurn> aiHistory;
     GdkPixbuf* aiThumbPixbuf = nullptr;
 
+    // Floating card reveal/fade micro-animation (130ms in / 100ms out + 6dp slide)
+    double cardRevealProgress = 0.0;
+    double cardAnimFromProgress = 0.0;
+    bool cardAnimShowing = false;
+    gint64 cardAnimStartUs = 0;
+    guint cardAnimTickId = 0;
+
     GtkWidget* card = nullptr;
+    GtkWidget* bodyModeStack = nullptr;
+    GtkWidget* aiSubViewStack = nullptr;
+    GtkWidget* aiMainChatBox = nullptr;
+    GtkWidget* aiCoverageStripBox = nullptr;
+    GtkWidget* aiCoverageStripArea = nullptr;
+    GtkWidget* aiCoverageSummaryLbl = nullptr;
     GtkWidget* headerRow = nullptr;
+    GtkWidget* btnBackToDoc = nullptr;
     GtkWidget* modeSegBox = nullptr;
     GtkWidget* btnTabTranslate = nullptr;
     GtkWidget* btnTabAi = nullptr;
@@ -147,7 +219,16 @@ private:
     GtkWidget* sourceMetaLabel = nullptr;
     GtkWidget* btnModeChip = nullptr;
     GtkWidget* btnAiProviderChip = nullptr;
+    GtkWidget* aiProviderChipLabel = nullptr;
+    GtkWidget* aiProviderChipIcon = nullptr;
+    GtkWidget* btnFontScale = nullptr;
     GtkWidget* btnPin = nullptr;
+    int aiFontScaleTier = 0;  // 0=1.0 (16.5px), 1=1.12 (18.5px), 2=1.24 (20.5px)
+    bool userPrefersFloatingAi = false;
+    int lockedPlacementSide = 0;  // 0=unlocked, +1=below, -1=above
+    double openScrollX = 0.0;
+    double openScrollY = 0.0;
+    bool hasOpenScrollBaseline = false;
 
     // --- Translate page widgets ---
     GtkWidget* translateBodyBox = nullptr;
@@ -171,6 +252,7 @@ private:
 
     // --- AI Assistant page widgets ---
     GtkWidget* aiBodyBox = nullptr;
+    GtkWidget* aiWelcomeBox = nullptr;
     GtkWidget* aiConfigBox = nullptr;
     GtkWidget* aiProviderCombo = nullptr;
     GtkWidget* aiKeyEntry = nullptr;

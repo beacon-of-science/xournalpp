@@ -49,6 +49,7 @@ class FloatingToolbox;
 class FloatingHud;
 class ModernToolbarAnimator;
 class AcademicTranslatePopover;
+class EditSelection;
 class GladeSearchpath;
 class StatusBar;
 
@@ -132,6 +133,10 @@ public:
     void startAiRegionCaptureMode();
     void cancelAiRegionCaptureMode();
     bool isAiRegionCaptureMode() const { return aiRegionCaptureMode; }
+    void syncLassoAiActionBar();
+    std::string captureLassoSelectionWithContextPng(EditSelection* sel, size_t& outPageIdx, size_t& outPdfPageNr,
+                                                    XojPdfRectangle& outRect, std::string& outFallbackText);
+    GtkWidget* getLassoAiPillForTest() const { return lassoAiPillBox; }
 
     void toggleStudioMode();
     void toggleDarkTheme();
@@ -150,6 +155,24 @@ public:
     void notifyToolColorChanged();
     void syncToolbarForToolState(bool animate = true);
     void showQuickToolToast(const std::string& label, Color accentColor, bool isEraser);
+    enum class RightAiLayoutTier {
+        SplitDualSidebar,       // >= 1440 dp: left & right sidebars side-by-side
+        SplitAutoCollapseLeft,  // 1100 ~ 1439 dp: right split docked, auto-collapse left thumbnails
+        OverlayDrawer,          // 640 ~ 1099 dp: overlay drawer over full-width PDF canvas
+        FullHeightSheet         // < 640 dp: full-height sheet with back-to-doc button
+    };
+
+    void setRightAiDrawerVisible(bool visible, GtkWidget* panelWidget = nullptr);
+    bool isRightAiDrawerVisible() const { return rightAiDrawerVisible; }
+    RightAiLayoutTier getRightAiLayoutTier() const { return rightAiLayoutTier; }
+    RightAiLayoutTier computeAiLayoutTierForWidth(int winW) const;
+    void syncRightAiResponsiveLayout(bool immediate = false);
+    void notifyDocumentChanged();
+    GtkWidget* getRightAiOverlayBox() const { return rightAiOverlayBox; }
+    GtkWidget* getWinXournal() const { return winXournal; }
+    void refreshAiHeaderActiveState();
+    void refreshQuickSettingsPopover();
+    GtkWidget* getQuickSettingsPopover() const { return quickSettingsPopover; }
     double getThemeGlyphProgress() const { return themeGlyphProgress; }
     bool showModalSheet(const std::string& markupMain, const std::string& secondary,
                         const std::vector<XojMsgBox::Button>& buttons,
@@ -223,6 +246,7 @@ private:
     void initXournalWidget();
     void initModernHeaderControls(GtkOverlay* overlay);
     void initFloatingSearchCard(GtkOverlay* overlay);
+    void initQuickSettingsPopover(GtkWidget* relativeBtn);
     void initNewWindowPopover(GtkWidget* relativeBtn);
     void refreshNewWindowPopover();
     void refreshUndoRedoGlyphs();
@@ -243,6 +267,13 @@ private:
     void startThemeGlyphAnimation(bool toDark);
     void stopToolToastAnimation();
     void stopModalSheetAnimation();
+    void stopTargetPulse();
+    void stopModeSegAnimations();
+    void initLassoAiPill(GtkOverlay* overlay);
+    void stopLassoAiAnim();
+    void triggerLassoAiAction(int mode);
+    static gboolean onCanvasOverlayChildPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc,
+                                                gpointer userData);
     void initModalSheetOverlay(GtkOverlay* overlay);
 
     void createToolbar();
@@ -337,6 +368,67 @@ private:
     GtkWidget* btnHeaderSave = nullptr;
     GtkWidget* btnHeaderMode = nullptr;
     GtkWidget* btnHeaderTheme = nullptr;
+    GtkWidget* btnHeaderSettings = nullptr;
+    GtkWidget* settingsIconArea = nullptr;
+    GtkWidget* quickSettingsPopover = nullptr;
+    GtkWidget* qsChkMousePan = nullptr;
+    GtkWidget* qsChkEraserAutoBack = nullptr;
+    GtkWidget* qsChkHoldStraight = nullptr;
+    GtkWidget* qsChkAutoTrans = nullptr;
+    GtkWidget* qsChkMenubar = nullptr;
+    GtkWidget* qsPenBehBtns[3]{};
+    GtkWidget* qsLayoutBtns[2]{};
+    GtkWidget* qsPaperDots[4]{};
+    bool qsSyncing = false;
+    GtkWidget* rightAiPaned = nullptr;
+    GtkWidget* rightAiDrawerBox = nullptr;
+    GtkWidget* rightAiOverlayBox = nullptr;
+    GtkWidget* rightAiPanelWidget = nullptr;
+    bool rightAiDrawerVisible = false;
+    bool rightAiPanedInitDone = false;
+    RightAiLayoutTier rightAiLayoutTier = RightAiLayoutTier::SplitDualSidebar;
+    bool preAiSidebarSaved = false;
+    bool preAiSidebarWasVisible = false;
+    bool internalAiSidebarToggle = false;
+    guint rightAiRelayoutIdleId = 0;
+    int lastRightAiRelayoutWinW = 0;
+    int hudDefaultMarginEnd = 16;
+    // Right AI drawer animation state (shared quartic ease-out curve with left sidebar)
+    bool rightAiAnimating = false;
+    bool rightAiClosingAnim = false;
+    int rightAiAnimFromW = 0;
+    int rightAiAnimToW = 0;
+    int rightAiAnimTargetPanW = 0;
+    int rightAiOverlayCurVisW = 0;
+    int rightAiOverlayTargetW = 0;
+    double rightAiSheetSlideProgress = 1.0;
+    bool rightAiAnimOverlayMode = false;
+    bool rightAiAnimSheetMode = false;
+    bool hudSuppressedBySheet = false;
+    gint64 rightAiAnimStartUs = 0;
+    gint64 rightAiAnimDurationUs = 200000;
+    guint rightAiAnimTickId = 0;
+    void stopRightAiAnimation();
+    void finalizeRightAiHide();
+    void startRightAiWidthAnim(int fromW, int toW, int panW, bool overlayMode, bool sheetMode, gint64 durationUs);
+    static gboolean onRightAiAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
+
+    // Floating Lasso-to-AI action capsule over active EditSelection
+    GtkWidget* lassoAiPillBox = nullptr;
+    bool lassoAiVisible = false;
+    bool lassoAiShowing = false;
+    double lassoAiOpacity = 0.0;
+    double lassoAiFromOpacity = 0.0;
+    gint64 lassoAiAnimStartUs = 0;
+    guint lassoAiAnimTickId = 0;
+    int lassoAiAnchorX = 0;
+    int lassoAiAnchorY = 0;
+    int lassoAiAnchorBottomY = 0;
+    int lassoAiLockedSide = 0;  // +1 below, -1 above
+    gulong lassoHAdjId = 0;
+    gulong lassoVAdjId = 0;
+    GtkAdjustment* lassoHAdj = nullptr;
+    GtkAdjustment* lassoVAdj = nullptr;
     GtkWidget* floatingExitFocusBtn = nullptr;
     GtkWidget* searchBarRevealer = nullptr;
     GtkWidget* searchBarWidget = nullptr;
@@ -401,7 +493,7 @@ private:
     double themeRevealProgress = 1.0;
     bool themeRevealToDark = false;
     gint64 themeRevealStartUs = 0;
-    gint64 themeRevealDurationUs = 460000;
+    gint64 themeRevealDurationUs = 360000;
     guint themeRevealTickId = 0;
 
     // Sun <-> Moon rotational morph state (0.0 = moon, 1.0 = sun)
@@ -483,6 +575,7 @@ private:
     GtkWidget* miniBtnPen = nullptr;
     GtkWidget* miniBtnHl = nullptr;
     GtkWidget* miniBtnEraser = nullptr;
+    GtkWidget* miniHlCapRevealer = nullptr;
     GtkWidget* miniHlCapBox = nullptr;
     GtkWidget* miniBtnHlRect = nullptr;
     GtkWidget* miniBtnHlRound = nullptr;

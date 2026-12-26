@@ -277,6 +277,14 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
         return true;
     }
 
+    // All-mode quick tap on margin AI sparkle anchors or sticky notes (no stray ink dots!)
+    if (!pos.isShiftDown() && !hitTestStickyNoteId(x, y).empty()) {
+        if (tryOpenStickyNoteAt(x, y)) {
+            currentSequenceDeviceId.reset();
+            return true;
+        }
+    }
+
     // Record press point whenever PDF selection tool is active (Reading mode or Handwriting Ctrl-temp-select).
     if (xoj::tool::isPdfSelectionTool(h->getToolType())) {
         this->readerPressPending = true;
@@ -595,6 +603,15 @@ auto XojPageView::onMotionNotifyEvent(const PositionInputData& pos) -> bool {
         return true;
     }
 
+    // Track hover over margin AI sparkle anchors / sticky notes to reveal soft guide box + Bezier link
+    if (!this->inputHandler && !this->selector && !this->inEraser) {
+        const std::string hovId = hitTestStickyNoteId(x, y);
+        if (hovId != this->hoveredStickyNoteId) {
+            this->hoveredStickyNoteId = hovId;
+            repaintPage();
+        }
+    }
+
     ToolHandler* h = xournal->getControl()->getToolHandler();
     auto* pdfToolbox = this->xournal->getControl()->getWindow()->getPdfToolbox();
 
@@ -823,17 +840,30 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         this->eraser->finalize();
         doc->unlock();
         MainWindow* win = this->xournal->getControl()->getWindow();
-        if (this->settings && this->settings->isEraserAutoSwitchBack() && (!win || !win->isReaderMode())) {
-            ToolHandler* th = this->xournal->getControl()->getToolHandler();
-            if (th && th->getToolType() == TOOL_ERASER) {
-                ToolType back = th->getLastWritingToolType();
-                if (!ToolHandler::isHandwritingOrDrawingTool(back)) {
-                    back = TOOL_PEN;
+        if (this->settings && this->settings->isEraserAutoSwitchBack()) {
+            if (win && win->isReaderMode()) {
+                if (win->getSmartInkToolType() == TOOL_ERASER) {
+                    ToolType back = win->getLastSmartInkDrawTool();
+                    if (back != TOOL_PEN && back != TOOL_HIGHLIGHTER) {
+                        back = TOOL_PEN;
+                    }
+                    win->setSmartInkToolType(back);
                 }
-                th->selectTool(back);
-                th->fireToolChanged();
-                if (win) {
-                    win->syncToolbarForToolState(true);
+            } else {
+                ToolHandler* th = this->xournal->getControl()->getToolHandler();
+                if (th && th->getToolbarToolType() == TOOL_ERASER) {
+                    ToolType back = th->getLastWritingToolType();
+                    if (!ToolHandler::isHandwritingOrDrawingTool(back) || back == TOOL_ERASER) {
+                        back = TOOL_PEN;
+                    }
+                    th->selectTool(back);
+                    th->fireToolChanged();
+                    if (win) {
+                        win->syncToolbarForToolState(true);
+                    }
+                    if (this->xournal->getCursor()) {
+                        this->xournal->getCursor()->updateCursor();
+                    }
                 }
             }
         }
@@ -1298,47 +1328,142 @@ auto XojPageView::paintPage(cairo_t* cr, GdkRectangle* rect) -> bool {
     return true;
 }
 
+namespace {
+bool isAiSparkleNote(const PdfStickyNote& n) {
+    return !n.isTranslationNote && n.author.find("AI") != std::string::npos;
+}
+
+void drawRoundedBoxHelper(cairo_t* cr, double x, double y, double w, double h, double r) {
+    const double rad = std::min({r, w * 0.5, h * 0.5});
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - rad, y + rad, rad, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - rad, y + h - rad, rad, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + rad, y + h - rad, rad, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + rad, y + rad, rad, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+void drawFourPointSparkle(cairo_t* cr, double cx, double cy, double outerR) {
+    const double innerR = outerR * 0.34;
+    cairo_new_path(cr);
+    for (int i = 0; i < 8; ++i) {
+        const double ang = -M_PI * 0.5 + i * (M_PI * 0.25);
+        const double rad = (i % 2 == 0) ? outerR : innerR;
+        const double px = cx + std::cos(ang) * rad;
+        const double py = cy + std::sin(ang) * rad;
+        if (i == 0) cairo_move_to(cr, px, py);
+        else cairo_line_to(cr, px, py);
+    }
+    cairo_close_path(cr);
+}
+}  // namespace
+
+std::string XojPageView::hitTestStickyNoteId(double pageX, double pageY) const {
+    if (!this->page) {
+        return {};
+    }
+    for (const auto& n: this->page->getStickyNotes()) {
+        if (pageX >= n.x - 4.0 && pageX <= n.x + 24.0 && pageY >= n.y - 4.0 && pageY <= n.y + 24.0) {
+            return n.id;
+        }
+    }
+    return {};
+}
+
 void XojPageView::paintStickyNotesAndAltOverlay(cairo_t* cr) const {
-    // 1. Sticky / translation note badges
+    // 1. Sticky / translation notes & Margin AI sparkle anchors
     const auto& notes = this->page->getStickyNotes();
     for (const auto& n: notes) {
+        const bool isAi = isAiSparkleNote(n);
+        const bool active = (!n.id.empty() && (n.id == this->hoveredStickyNoteId || n.id == this->openStickyNoteId));
         const double x = n.x;
         const double y = n.y;
-        const double sz = 18.0;
-        const double r = 4.2;
+        const double sz = isAi ? 20.0 : 18.0;
+        const double r = isAi ? 6.5 : 4.2;
+
+        // Draw soft dashed anchor rectangle & Bezier leader line when hovering/opening an anchored note
+        if (active && std::abs(n.anchorX2 - n.anchorX1) > 4.0 && std::abs(n.anchorY2 - n.anchorY1) > 4.0) {
+            const double ax1 = std::min(n.anchorX1, n.anchorX2) - 3.0;
+            const double ay1 = std::min(n.anchorY1, n.anchorY2) - 3.0;
+            const double ax2 = std::max(n.anchorX1, n.anchorX2) + 3.0;
+            const double ay2 = std::max(n.anchorY1, n.anchorY2) + 3.0;
+            cairo_save(cr);
+            drawRoundedBoxHelper(cr, ax1, ay1, ax2 - ax1, ay2 - ay1, 5.0);
+            if (isAi) {
+                cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.08);
+            } else {
+                cairo_set_source_rgba(cr, 0.961, 0.620, 0.043, 0.10);
+            }
+            cairo_fill_preserve(cr);
+            if (isAi) {
+                cairo_set_source_rgba(cr, 0.161, 0.373, 0.812, 0.68);
+            } else {
+                cairo_set_source_rgba(cr, 0.851, 0.467, 0.024, 0.68);
+            }
+            cairo_set_line_width(cr, 1.25);
+            const double dash[] = {4.5, 3.0};
+            cairo_set_dash(cr, dash, 2, 0.0);
+            cairo_stroke(cr);
+
+            // Subtle cubic Bezier guide connecting anchor right edge to margin badge
+            const double startX = ax2;
+            const double startY = std::clamp(y + sz * 0.5, ay1 + 4.0, ay2 - 4.0);
+            const double endX = x;
+            const double endY = y + sz * 0.5;
+            if (endX > startX + 2.0) {
+                const double midX = (startX + endX) * 0.5;
+                cairo_set_dash(cr, nullptr, 0, 0.0);
+                cairo_set_line_width(cr, 1.15);
+                cairo_move_to(cr, startX, startY);
+                cairo_curve_to(cr, midX, startY, midX, endY, endX, endY);
+                cairo_stroke(cr);
+            }
+            cairo_restore(cr);
+        }
 
         cairo_save(cr);
-        cairo_set_source_rgba(cr, 0.08, 0.12, 0.20, 0.18);
-        cairo_new_sub_path(cr);
-        cairo_arc(cr, x + sz - r + 0.8, y + r + 1.2, r, -M_PI * 0.5, 0.0);
-        cairo_arc(cr, x + sz - r + 0.8, y + sz - r + 1.2, r, 0.0, M_PI * 0.5);
-        cairo_arc(cr, x + r + 0.8, y + sz - r + 1.2, r, M_PI * 0.5, M_PI);
-        cairo_arc(cr, x + r + 0.8, y + r + 1.2, r, M_PI, M_PI * 1.5);
-        cairo_close_path(cr);
+        // Ambient drop shadow
+        drawRoundedBoxHelper(cr, x + 0.8, y + 1.4, sz, sz, r);
+        cairo_set_source_rgba(cr, 0.06, 0.10, 0.18, active ? 0.26 : 0.18);
         cairo_fill(cr);
 
-        cairo_set_source_rgba(cr, n.color.red / 255.0, n.color.green / 255.0, n.color.blue / 255.0, 0.96);
-        cairo_new_sub_path(cr);
-        cairo_arc(cr, x + sz - r, y + r, r, -M_PI * 0.5, 0.0);
-        cairo_arc(cr, x + sz - r, y + sz - r, r, 0.0, M_PI * 0.5);
-        cairo_arc(cr, x + r, y + sz - r, r, M_PI * 0.5, M_PI);
-        cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
-        cairo_close_path(cr);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 0.65, 0.45, 0.06, 0.55);
-        cairo_set_line_width(cr, 0.85);
-        cairo_stroke(cr);
+        if (isAi) {
+            cairo_pattern_t* grad = cairo_pattern_create_linear(x, y, x + sz, y + sz);
+            cairo_pattern_add_color_stop_rgb(grad, 0.0, active ? 0x1D / 255.0 : 0x29 / 255.0,
+                                             active ? 0x4E / 255.0 : 0x5F / 255.0,
+                                             active ? 0xD8 / 255.0 : 0xCF / 255.0);
+            cairo_pattern_add_color_stop_rgb(grad, 1.0, 0x3B / 255.0, 0x82 / 255.0, 0xF6 / 255.0);
+            drawRoundedBoxHelper(cr, x, y, sz, sz, r);
+            cairo_set_source(cr, grad);
+            cairo_fill_preserve(cr);
+            cairo_pattern_destroy(grad);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, active ? 0.72 : 0.42);
+            cairo_set_line_width(cr, active ? 1.1 : 0.8);
+            cairo_stroke(cr);
 
-        cairo_set_source_rgba(cr, 0.25, 0.19, 0.05, 0.85);
-        cairo_set_line_width(cr, 1.2);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_move_to(cr, x + 4.5, y + 6.0);
-        cairo_line_to(cr, x + sz - 4.5, y + 6.0);
-        cairo_move_to(cr, x + 4.5, y + 9.4);
-        cairo_line_to(cr, x + sz - 4.5, y + 9.4);
-        cairo_move_to(cr, x + 4.5, y + 12.8);
-        cairo_line_to(cr, x + sz - 7.5, y + 12.8);
-        cairo_stroke(cr);
+            // Pure white 4-point sparkle icon
+            drawFourPointSparkle(cr, x + sz * 0.5, y + sz * 0.5, 6.2);
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_fill(cr);
+        } else {
+            drawRoundedBoxHelper(cr, x, y, sz, sz, r);
+            cairo_set_source_rgba(cr, n.color.red / 255.0, n.color.green / 255.0, n.color.blue / 255.0, 0.96);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0.65, 0.45, 0.06, 0.55);
+            cairo_set_line_width(cr, 0.85);
+            cairo_stroke(cr);
+
+            cairo_set_source_rgba(cr, 0.25, 0.19, 0.05, 0.85);
+            cairo_set_line_width(cr, 1.2);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_move_to(cr, x + 4.5, y + 6.0);
+            cairo_line_to(cr, x + sz - 4.5, y + 6.0);
+            cairo_move_to(cr, x + 4.5, y + 9.4);
+            cairo_line_to(cr, x + sz - 4.5, y + 9.4);
+            cairo_move_to(cr, x + 4.5, y + 12.8);
+            cairo_line_to(cr, x + sz - 7.5, y + 12.8);
+            cairo_stroke(cr);
+        }
         cairo_restore(cr);
     }
 
@@ -1363,17 +1488,30 @@ void XojPageView::paintStickyNotesAndAltOverlay(cairo_t* cr) const {
 
 bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
     for (const auto& n: this->page->getStickyNotes()) {
-        if (pageX >= n.x - 4.0 && pageX <= n.x + 22.0 && pageY >= n.y - 4.0 && pageY <= n.y + 22.0) {
-            GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        if (pageX >= n.x - 4.0 && pageX <= n.x + 24.0 && pageY >= n.y - 4.0 && pageY <= n.y + 24.0) {
+            const bool isAi = isAiSparkleNote(n);
+            this->openStickyNoteId = n.id;
+            repaintPage();
+
+            GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
             gtk_widget_set_margin_start(box, 14);
             gtk_widget_set_margin_end(box, 14);
             gtk_widget_set_margin_top(box, 14);
             gtk_widget_set_margin_bottom(box, 14);
-            gtk_widget_set_size_request(box, 460, -1);
+            gtk_widget_set_size_request(box, isAi ? 440 : 420, -1);
+
+            if (isAi) {
+                GtkWidget* badge = gtk_label_new("✦ AI 页边知识锚点");
+                gtk_label_set_xalign(GTK_LABEL(badge), 0.0f);
+                gtk_style_context_add_class(gtk_widget_get_style_context(badge), "sidebar-annot-badge");
+                gtk_box_pack_start(GTK_BOX(box), badge, FALSE, FALSE, 0);
+            }
 
             if (!n.quoteText.empty()) {
                 GtkWidget* q = gtk_label_new(n.quoteText.c_str());
                 gtk_label_set_line_wrap(GTK_LABEL(q), TRUE);
+                gtk_label_set_lines(GTK_LABEL(q), 3);
+                gtk_label_set_ellipsize(GTK_LABEL(q), PANGO_ELLIPSIZE_END);
                 gtk_label_set_xalign(GTK_LABEL(q), 0.0f);
                 gtk_style_context_add_class(gtk_widget_get_style_context(q), "sidebar-annot-quote");
                 gtk_box_pack_start(GTK_BOX(box), q, FALSE, FALSE, 0);
@@ -1381,16 +1519,30 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
 
             GtkWidget* tv = gtk_text_view_new();
             gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
-            gtk_text_view_set_editable(GTK_TEXT_VIEW(tv), TRUE);
+            gtk_text_view_set_editable(GTK_TEXT_VIEW(tv), !isAi);
+            gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(tv), !isAi);
             gtk_text_view_set_pixels_above_lines(GTK_TEXT_VIEW(tv), 3);
             gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(tv), 3);
             gtk_text_view_set_left_margin(GTK_TEXT_VIEW(tv), 10);
             gtk_text_view_set_right_margin(GTK_TEXT_VIEW(tv), 10);
             gtk_text_view_set_top_margin(GTK_TEXT_VIEW(tv), 10);
             gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 10);
-            gtk_style_context_add_class(gtk_widget_get_style_context(tv), "translate-result-view");
+            gtk_style_context_add_class(gtk_widget_get_style_context(tv),
+                                        isAi ? "ai-transcript-view" : "translate-result-view");
             GtkTextBuffer* buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv));
-            gtk_text_buffer_set_text(buf, n.noteText.c_str(), static_cast<gint>(n.noteText.size()));
+            if (isAi) {
+                const bool dark = this->xournal->getControl()->getWindow() &&
+                                  this->xournal->getControl()->getWindow()->isDarkTheme();
+                size_t totalPages = 0;
+                if (Document* d = this->xournal->getControl()->getDocument()) {
+                    d->lock_shared();
+                    totalPages = d->getPageCount();
+                    d->unlock_shared();
+                }
+                AcademicTranslatePopover::populateRichTextBuffer(buf, n.noteText, dark, totalPages);
+            } else {
+                gtk_text_buffer_set_text(buf, n.noteText.c_str(), static_cast<gint>(n.noteText.size()));
+            }
             GtkWidget* sc = gtk_scrolled_window_new(nullptr, nullptr);
             gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
             gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sc), 280);
@@ -1398,22 +1550,50 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
             gtk_container_add(GTK_CONTAINER(sc), tv);
             gtk_box_pack_start(GTK_BOX(box), sc, TRUE, TRUE, 0);
 
-            XojPdfRectangle rect{n.x, n.y, n.x + 18.0, n.y + 18.0};
+            XojPdfRectangle rect{n.x, n.y, n.x + (isAi ? 20.0 : 18.0), n.y + (isAi ? 20.0 : 18.0)};
             GtkWidget* popover = makePopover(rect, box);
+            g_signal_connect(popover, "closed",
+                             G_CALLBACK(+[](GtkPopover*, gpointer vp) {
+                                 auto* self = static_cast<XojPageView*>(vp);
+                                 self->openStickyNoteId.clear();
+                                 self->repaintPage();
+                             }),
+                             this);
 
             GtkWidget* btnRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-            GtkWidget* btnDel = gtk_button_new_with_label("删除便签");
+            GtkWidget* btnDel = gtk_button_new_with_label(isAi ? "移除锚点" : "删除便签");
             gtk_style_context_add_class(gtk_widget_get_style_context(btnDel), "translate-footer-btn");
-            GtkWidget* btnSave = gtk_button_new_with_label("更新内容");
+            GtkWidget* btnEditToggle = isAi ? gtk_button_new_with_label("编辑") : nullptr;
+            if (btnEditToggle) {
+                gtk_style_context_add_class(gtk_widget_get_style_context(btnEditToggle), "translate-footer-btn");
+            }
+            GtkWidget* btnSave = gtk_button_new_with_label(isAi ? "✦ 继续追问" : "更新内容");
             gtk_style_context_add_class(gtk_widget_get_style_context(btnSave), "translate-primary-btn");
 
             struct NoteCtx {
                 XojPageView* view;
                 std::string noteId;
+                std::string quote;
+                std::string body;
+                XojPdfRectangle anchor;
+                bool isAi;
+                bool editing;
+                GtkWidget* tv;
                 GtkTextBuffer* buf;
+                GtkWidget* btnSave;
                 GtkWidget* popover;
             };
-            auto* ctx = new NoteCtx{this, n.id, buf, popover};
+            auto* ctx = new NoteCtx{this,
+                                    n.id,
+                                    n.quoteText,
+                                    n.noteText,
+                                    {n.anchorX1, n.anchorY1, n.anchorX2, n.anchorY2},
+                                    isAi,
+                                    !isAi,
+                                    tv,
+                                    buf,
+                                    btnSave,
+                                    popover};
             auto onDelNote = +[](GtkButton*, gpointer p) {
                 auto* c = static_cast<NoteCtx*>(p);
                 Document* doc = c->view->xournal->getControl()->getDocument();
@@ -1427,7 +1607,7 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
                 if (prevNote) {
                     c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
                             std::make_unique<StickyNoteUndoAction>(c->view->page, prevNote, std::nullopt,
-                                                                   "删除页内便签"));
+                                                                   c->isAi ? "移除 AI 页边锚点" : "删除页内便签"));
                 }
                 if (auto* win = c->view->xournal->getControl()->getWindow()) {
                     win->refreshAnnotationsSidebar();
@@ -1435,8 +1615,31 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
                 c->view->repaintPage();
                 gtk_popover_popdown(GTK_POPOVER(c->popover));
             };
+            auto onEditToggle = +[](GtkButton* b, gpointer p) {
+                auto* c = static_cast<NoteCtx*>(p);
+                c->editing = true;
+                gtk_text_view_set_editable(GTK_TEXT_VIEW(c->tv), TRUE);
+                gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(c->tv), TRUE);
+                gtk_text_buffer_set_text(c->buf, c->body.c_str(), static_cast<gint>(c->body.size()));
+                gtk_button_set_label(GTK_BUTTON(c->btnSave), "保存修改");
+                gtk_widget_hide(GTK_WIDGET(b));
+                gtk_widget_grab_focus(c->tv);
+            };
             auto onSaveNote = +[](GtkButton*, gpointer p) {
                 auto* c = static_cast<NoteCtx*>(p);
+                if (c->isAi && !c->editing) {
+                    gtk_popover_popdown(GTK_POPOVER(c->popover));
+                    if (auto* win = c->view->xournal->getControl()->getWindow()) {
+                        if (auto* pop = win->getTranslatePopover()) {
+                            Document* doc = c->view->xournal->getControl()->getDocument();
+                            doc->lock_shared();
+                            const size_t pIdx = doc->indexOf(c->view->page);
+                            doc->unlock_shared();
+                            pop->resumeFromMarginAnchor(pIdx, c->quote, c->body, c->anchor);
+                        }
+                    }
+                    return;
+                }
                 GtkTextIter st, en;
                 gtk_text_buffer_get_bounds(c->buf, &st, &en);
                 gchar* txt = gtk_text_buffer_get_text(c->buf, &st, &en, FALSE);
@@ -1456,7 +1659,8 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
                 g_free(txt);
                 if (prevNote && updNote) {
                     c->view->xournal->getControl()->getUndoRedoHandler()->addUndoAction(
-                            std::make_unique<StickyNoteUndoAction>(c->view->page, prevNote, updNote, "修改页内便签"));
+                            std::make_unique<StickyNoteUndoAction>(c->view->page, prevNote, updNote,
+                                                                   c->isAi ? "修改 AI 锚点" : "修改页内便签"));
                 }
                 if (auto* win = c->view->xournal->getControl()->getWindow()) {
                     win->refreshAnnotationsSidebar();
@@ -1464,10 +1668,16 @@ bool XojPageView::tryOpenStickyNoteAt(double pageX, double pageY) {
                 gtk_popover_popdown(GTK_POPOVER(c->popover));
             };
             g_signal_connect(btnDel, "clicked", G_CALLBACK(onDelNote), ctx);
+            if (btnEditToggle) {
+                g_signal_connect(btnEditToggle, "clicked", G_CALLBACK(onEditToggle), ctx);
+            }
             g_signal_connect_data(btnSave, "clicked", G_CALLBACK(onSaveNote), ctx,
                                   [](gpointer p, GClosure*) { delete static_cast<NoteCtx*>(p); }, GConnectFlags(0));
 
             gtk_box_pack_start(GTK_BOX(btnRow), btnDel, FALSE, FALSE, 0);
+            if (btnEditToggle) {
+                gtk_box_pack_start(GTK_BOX(btnRow), btnEditToggle, FALSE, FALSE, 0);
+            }
             gtk_box_pack_end(GTK_BOX(btnRow), btnSave, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(box), btnRow, FALSE, FALSE, 0);
 

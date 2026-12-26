@@ -111,6 +111,12 @@ private:
     void createTextMarkup(PdfMarkupKind kind);
     void applyPillOrder();
     void refreshHighlightColorDot();
+    void ensureScrollListeners();
+    void disconnectScrollListeners();
+    void stopRevealAnim();
+    bool isReduceMotionEnabled() const;
+    static gboolean onPillDraw(GtkWidget* widget, cairo_t* cr, gpointer userData);
+    static void onScrollAdjChanged(GtkAdjustment*, gpointer userData);
 
 private:
     GtkWidget* floatingToolbox;
@@ -126,6 +132,23 @@ private:
         int x;
         int y;
     } position;
+
+    // Anti-jump lock & intentional-scroll dismiss tracking
+    int lockedPlacementSide = 0;  // 0 = unlocked, +1 = below selection, -1 = above selection
+    double openScrollX = 0.0;
+    double openScrollY = 0.0;
+    bool hasOpenScrollBaseline = false;
+    GtkAdjustment* hAdjWatched = nullptr;
+    GtkAdjustment* vAdjWatched = nullptr;
+    gulong hAdjHandlerId = 0;
+    gulong vAdjHandlerId = 0;
+
+    // Smooth micro-overlay reveal/fade animation (130ms in / 95ms out + 6dp slide)
+    double revealProgress = 0.0;
+    double animFromProgress = 0.0;
+    bool animShowing = false;
+    gint64 animStartUs = 0;
+    guint animTickId = 0;
 
     GtkWidget* pillBox = nullptr;
     GtkWidget* pillSep = nullptr;

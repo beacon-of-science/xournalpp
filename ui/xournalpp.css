@@ -20,8 +20,8 @@
 @define-color studio_muted_dark #A2B1C8;
 @define-color studio_icon_light #3F516A;
 @define-color studio_icon_dark #CCD5E3;
-@define-color studio_titlebar_light #DFE6F0;
-@define-color studio_titlebar_dark #252C38;
+@define-color studio_titlebar_light #F6F8FB;
+@define-color studio_titlebar_dark #1B2029;
 @define-color studio_paper_strip_light #F2F4F8;
 @define-color studio_paper_strip_dark #E6EAF1;
 
@@ -40,25 +40,129 @@ window#mainWindow.darkMode {
 }
 
 window#mainWindow menubar {
-    background-color: rgba(255, 255, 255, 0.96);
+    background-color: @studio_titlebar_light;
     border-bottom: 1px solid @studio_divider_light;
-    padding: 3px 8px;
+    padding: 2px 10px;
 }
 
 window#mainWindow menubar > menuitem {
-    font-size: 17.5px;
-    padding: 7px 14px;
+    font-size: 14.5px;
+    padding: 5px 11px;
+    border-radius: 7px;
+}
+
+window#mainWindow menubar > menuitem:hover {
+    background-color: rgba(41, 95, 207, 0.08);
+    color: @studio_accent;
+}
+
+menu,
+.context-menu {
+    background-color: #FFFFFF;
+    border: 1px solid #D5DFEC;
+    border-radius: 12px;
+    padding: 6px;
+    box-shadow: none;
+}
+
+window.darkMode menu,
+menu.darkMode {
+    background-color: #222834;
+    border: 1px solid #364054;
 }
 
 menu menuitem {
-    font-size: 17.5px;
-    padding: 8px 16px;
+    font-size: 14.5px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    color: #1E293B;
+    transition: background-color 110ms ease, color 110ms ease;
+}
+
+menu menuitem:hover {
+    background-color: #EBF2FF;
+    color: #1D4ED8;
+}
+
+menu menuitem:disabled {
+    color: #94A3B8;
+}
+
+menu separator {
+    background-color: #E2E8F0;
+    min-height: 1px;
+    margin: 4px 6px;
+}
+
+menu menuitem check,
+menu menuitem radio {
+    min-width: 16px;
+    min-height: 16px;
+    margin-right: 8px;
+    border: 1.5px solid #BCC9DC;
+    border-radius: 4px;
+    background-color: #FFFFFF;
+    background-image: none;
+    box-shadow: none;
+}
+
+menu menuitem radio {
+    border-radius: 999px;
+}
+
+menu menuitem check:checked,
+menu menuitem:hover check:checked {
+    background-color: #295FCF;
+    border-color: #295FCF;
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+    color: #FFFFFF;
+}
+
+menu menuitem radio:checked,
+menu menuitem:hover radio:checked {
+    background-color: #295FCF;
+    border-color: #295FCF;
+    -gtk-icon-source: -gtk-icontheme("radio-checked-symbolic");
+    color: #FFFFFF;
+}
+
+window.darkMode menu menuitem {
+    color: #E2E8F0;
+}
+
+window.darkMode menu menuitem:hover {
+    background-color: rgba(75, 128, 238, 0.22);
+    color: #A8C7FF;
+}
+
+window.darkMode menu separator {
+    background-color: #343E50;
+}
+
+window.darkMode menu menuitem check,
+window.darkMode menu menuitem radio {
+    border-color: #4B5870;
+    background-color: #1D2330;
+}
+
+window.darkMode menu menuitem check:checked,
+window.darkMode menu menuitem:hover check:checked,
+window.darkMode menu menuitem radio:checked,
+window.darkMode menu menuitem:hover radio:checked {
+    background-color: #3B71E0;
+    border-color: #3B71E0;
+    color: #FFFFFF;
 }
 
 window#mainWindow.darkMode menubar {
-    background-color: rgba(28, 31, 39, 0.98);
-    border-bottom: 1px solid @studio_divider_dark;
+    background-color: @studio_titlebar_dark;
+    border-bottom: 1px solid #2B3342;
     color: @studio_text_dark;
+}
+
+window#mainWindow.darkMode menubar > menuitem:hover {
+    background-color: rgba(153, 188, 255, 0.14);
+    color: @studio_accent_dark;
 }
 
 menubar, toolbar {
@@ -108,37 +212,37 @@ window.darkMode .csd-zero-titlebar {
 
 .modern-header-bar {
     background-color: @studio_titlebar_light;
-    border-bottom: none;
+    border-bottom: 1px solid #E1E7F0;
     padding: 0;
-    min-height: 64px;
+    min-height: 54px;
     box-shadow: none;
 }
 
 window.darkMode .modern-header-bar {
     background-color: @studio_titlebar_dark;
-    border-bottom: none;
+    border-bottom: 1px solid #2B3342;
     box-shadow: none;
 }
 
 .header-left-cluster {
-    padding-left: 14px;
-    padding-right: 12px;
+    padding-left: 12px;
+    padding-right: 8px;
     background-color: transparent;
 }
 
 .doc-tab-strip {
-    padding: 0 6px 0 8px;
+    padding: 0 6px 0 4px;
     background-color: transparent;
 }
 
 .doc-tab-card {
-    min-height: 64px;
-    padding: 0 28px 0 24px;
+    min-height: 54px;
+    padding: 0 18px 0 14px;
     background-color: transparent;
 }
 
 .header-doc-title {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 600;
     color: #24344A;
 }
@@ -148,8 +252,8 @@ window.darkMode .header-doc-title {
 }
 
 button.header-brand-btn {
-    min-width: 46px;
-    min-height: 46px;
+    min-width: 40px;
+    min-height: 40px;
     padding: 0;
     margin: 0 2px;
     border-radius: 999px;
@@ -164,8 +268,8 @@ button.header-brand-btn:hover {
 }
 
 button.header-plus-btn {
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 30px;
+    min-height: 30px;
     padding: 0;
     margin: 0;
     border-radius: 8px;
@@ -182,11 +286,11 @@ button.header-plus-btn {
 }
 
 button.modern-header-btn {
-    min-width: 46px;
-    min-height: 46px;
-    padding: 6px;
+    min-width: 38px;
+    min-height: 38px;
+    padding: 4px;
     margin: 0 2px;
-    border-radius: 10px;
+    border-radius: 9px;
     border: none;
     background-color: transparent;
     background-image: none;
@@ -196,17 +300,29 @@ button.modern-header-btn {
 }
 
 button.modern-header-btn:hover {
-    background-color: rgba(36, 52, 74, 0.08);
+    background-color: rgba(36, 52, 74, 0.07);
 }
 
 window.darkMode button.modern-header-btn:hover {
     background-color: rgba(255, 255, 255, 0.09);
 }
 
+button.header-ai-btn.ai-panel-active,
+button.header-translate-btn.ai-panel-active {
+    background-color: #E7EFFF;
+    color: #1D4ED8;
+}
+
+window.darkMode button.header-ai-btn.ai-panel-active,
+window.darkMode button.header-translate-btn.ai-panel-active {
+    background-color: rgba(75, 128, 238, 0.24);
+    color: #A8C7FF;
+}
+
 separator.header-win-sep {
-    background-color: rgba(36, 52, 74, 0.16);
+    background-color: rgba(36, 52, 74, 0.14);
     min-width: 1px;
-    min-height: 22px;
+    min-height: 20px;
 }
 
 window.darkMode separator.header-win-sep {
@@ -214,8 +330,8 @@ window.darkMode separator.header-win-sep {
 }
 
 button.header-win-ctrl-btn {
-    min-width: 64px;
-    min-height: 64px;
+    min-width: 50px;
+    min-height: 54px;
     padding: 0;
     margin: 0;
     border-radius: 0;
@@ -1055,17 +1171,17 @@ window.darkMode .modern-toc-empty {
 
 /* Quick Tool-Switch Micro-Toast */
 .quick-tool-toast {
-    background-color: rgba(255, 255, 255, 0.96);
-    border: 1px solid @studio_divider_light;
+    background-color: rgba(255, 255, 255, 0.97);
+    border: 1px solid #CFD9E6;
     border-radius: 999px;
-    box-shadow: 0 8px 22px rgba(24, 38, 63, 0.12);
+    box-shadow: none;
     padding: 10px 22px;
 }
 
 window.darkMode .quick-tool-toast {
-    background-color: rgba(36, 41, 51, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44);
+    background-color: rgba(36, 41, 51, 0.97);
+    border: 1px solid #384357;
+    box-shadow: none;
 }
 
 .quick-tool-toast-label {
@@ -1197,18 +1313,131 @@ popover label,
 popover radiobutton,
 popover checkbutton,
 popover.toolbar button {
-    font-size: 17.5px;
-    min-height: 38px;
-    padding: 6px 12px;
+    font-size: 15px;
+    min-height: 34px;
+    padding: 5px 10px;
     border-radius: 9px;
+}
+
+/* Global Crisp Vector Checkboxes & Radiobuttons (zero ugly Win32 hover box) */
+checkbutton,
+radiobutton {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 4px 8px;
+    color: @studio_text_light;
+    transition: background-color 120ms ease;
+}
+
+checkbutton:hover,
+radiobutton:hover {
+    background-color: rgba(41, 95, 207, 0.06);
+}
+
+window.darkMode checkbutton,
+window.darkMode radiobutton {
+    color: @studio_text_dark;
+}
+
+window.darkMode checkbutton:hover,
+window.darkMode radiobutton:hover {
+    background-color: rgba(153, 188, 255, 0.09);
+}
+
+checkbutton > check,
+radiobutton > radio {
+    min-width: 18px;
+    min-height: 18px;
+    margin-right: 9px;
+    padding: 0;
+    background-color: #FFFFFF;
+    background-image: none;
+    border: 1.5px solid #BCC9DC;
+    border-radius: 5px;
+    box-shadow: none;
+    color: transparent;
+    transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+radiobutton > radio {
+    border-radius: 999px;
+}
+
+checkbutton:hover > check,
+radiobutton:hover > radio {
+    border-color: #295FCF;
+    background-color: #F4F8FF;
+}
+
+checkbutton > check:checked,
+checkbutton:hover > check:checked {
+    background-color: #295FCF;
+    border-color: #295FCF;
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+    color: #FFFFFF;
+}
+
+checkbutton:hover > check:checked {
+    background-color: #1E4FAE;
+    border-color: #1E4FAE;
+}
+
+radiobutton > radio:checked,
+radiobutton:hover > radio:checked {
+    background-color: #295FCF;
+    border-color: #295FCF;
+    -gtk-icon-source: -gtk-icontheme("radio-checked-symbolic");
+    color: #FFFFFF;
+}
+
+radiobutton:hover > radio:checked {
+    background-color: #1E4FAE;
+    border-color: #1E4FAE;
+}
+
+window.darkMode checkbutton > check,
+window.darkMode radiobutton > radio {
+    background-color: #1D2330;
+    border-color: #4B5870;
+}
+
+window.darkMode checkbutton:hover > check,
+window.darkMode radiobutton:hover > radio {
+    border-color: #7AA7FF;
+    background-color: #263146;
+}
+
+window.darkMode checkbutton > check:checked,
+window.darkMode checkbutton:hover > check:checked {
+    background-color: #3B71E0;
+    border-color: #3B71E0;
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+    color: #FFFFFF;
+}
+
+window.darkMode checkbutton:hover > check:checked {
+    background-color: #4E83F0;
+    border-color: #4E83F0;
+}
+
+window.darkMode radiobutton > radio:checked,
+window.darkMode radiobutton:hover > radio:checked {
+    background-color: #3B71E0;
+    border-color: #3B71E0;
+    -gtk-icon-source: -gtk-icontheme("radio-checked-symbolic");
+    color: #FFFFFF;
 }
 
 #searchBar,
 #searchBar.floating-search-card {
     background-color: rgba(255, 255, 255, 0.98);
-    border: 1px solid @studio_divider_light;
+    border: 1px solid #CFD9E6;
     border-radius: 15px;
-    box-shadow: 0 10px 28px rgba(24, 38, 63, 0.13), 0 2px 6px rgba(24, 38, 63, 0.05);
+    box-shadow: none;
     padding: 8px 10px;
     margin: 2px 2px 12px 12px;
 }
@@ -1216,8 +1445,8 @@ popover.toolbar button {
 window.darkMode #searchBar,
 window.darkMode #searchBar.floating-search-card {
     background-color: rgba(36, 41, 51, 0.98);
-    border: 1px solid #343B4A;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.46);
+    border: 1px solid #384357;
+    box-shadow: none;
 }
 
 #searchTextField {
@@ -2054,10 +2283,10 @@ window.modern-studio-dialog radiobutton {
 
 window.modern-studio-dialog checkbutton check,
 window.modern-studio-dialog radiobutton radio {
-    min-width: 20px;
-    min-height: 20px;
+    min-width: 19px;
+    min-height: 19px;
     margin-right: 10px;
-    border-radius: 6px;
+    border-radius: 5px;
 }
 
 window.modern-studio-dialog radiobutton radio {
@@ -2065,16 +2294,35 @@ window.modern-studio-dialog radiobutton radio {
 }
 
 window.modern-studio-dialog checkbutton check:checked,
-window.modern-studio-dialog radiobutton radio:checked {
+window.modern-studio-dialog checkbutton:hover check:checked {
     background-color: #295FCF;
     border-color: #295FCF;
-    background-image: none;
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+    color: #FFFFFF;
+}
+
+window.modern-studio-dialog radiobutton radio:checked,
+window.modern-studio-dialog radiobutton:hover radio:checked {
+    background-color: #295FCF;
+    border-color: #295FCF;
+    -gtk-icon-source: -gtk-icontheme("radio-checked-symbolic");
+    color: #FFFFFF;
 }
 
 window.modern-studio-dialog.darkMode checkbutton check:checked,
-window.modern-studio-dialog.darkMode radiobutton radio:checked {
+window.modern-studio-dialog.darkMode checkbutton:hover check:checked {
     background-color: #4B80EE;
     border-color: #4B80EE;
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+    color: #FFFFFF;
+}
+
+window.modern-studio-dialog.darkMode radiobutton radio:checked,
+window.modern-studio-dialog.darkMode radiobutton:hover radio:checked {
+    background-color: #4B80EE;
+    border-color: #4B80EE;
+    -gtk-icon-source: -gtk-icontheme("radio-checked-symbolic");
+    color: #FFFFFF;
 }
 
 window.modern-studio-dialog list,
@@ -2305,15 +2553,15 @@ tooltip,
 tooltip.background {
     background-color: rgba(24, 32, 46, 0.96);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 10px;
-    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.22);
+    border-radius: 8px;
+    box-shadow: none;
 }
 
 tooltip label {
     color: #F8FAFC;
-    font-size: 16px;
+    font-size: 13.5px;
     font-weight: 500;
-    padding: 6px 12px;
+    padding: 5px 10px;
 }
 
 /* =========================================================
@@ -2540,17 +2788,17 @@ window.darkMode entry.hud-page-entry {
  * ========================================================= */
 
 .modern-pdf-sel-pill {
-    background-color: rgba(255, 255, 255, 0.98);
-    border: 1px solid #D9E1EC;
-    border-radius: 14px;
-    padding: 6px 10px;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 9px 14px;
+    box-shadow: none;
 }
 
 window.darkMode .modern-pdf-sel-pill {
-    background-color: rgba(34, 40, 52, 0.98);
-    border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
 }
 
 button.pdf-sel-translate-btn {
@@ -2668,9 +2916,9 @@ button.ai-provider-chip:hover {
 }
 
 button.ai-provider-chip.needs-key {
-    background-color: #FEF3C7;
-    color: #92400E;
-    border-color: rgba(217, 119, 6, 0.32);
+    background-color: #FAFBFD;
+    color: #B45309;
+    border-color: rgba(217, 119, 6, 0.34);
 }
 
 window.darkMode button.ai-provider-chip {
@@ -2680,29 +2928,61 @@ window.darkMode button.ai-provider-chip {
 }
 
 window.darkMode button.ai-provider-chip.needs-key {
-    background-color: rgba(217, 119, 6, 0.22);
-    color: #FCD34D;
-    border-color: rgba(251, 191, 36, 0.35);
+    background-color: #262E3D;
+    color: #FBBF24;
+    border-color: rgba(251, 191, 36, 0.32);
 }
 
 .ai-body-box {
     padding-top: 2px;
 }
 
-.ai-config-drawer {
-    background-color: #F6F8FC;
-    border: 1px solid #DDE5F0;
+.ai-welcome-card {
+    background-color: #F8FAFE;
+    border: 1px solid #DCE4F0;
     border-radius: 12px;
-    padding: 10px 12px;
+    padding: 16px 16px;
+}
+
+window.darkMode .ai-welcome-card {
+    background-color: #232A37;
+    border-color: #2F3849;
+}
+
+label.ai-welcome-title {
+    font-size: 16.5px;
+    font-weight: 700;
+    color: #1E293B;
+}
+
+window.darkMode label.ai-welcome-title {
+    color: #F1F5F9;
+}
+
+label.ai-welcome-item {
+    font-size: 14.5px;
+    font-weight: 500;
+    color: #334155;
+}
+
+window.darkMode label.ai-welcome-item {
+    color: #CBD5E1;
+}
+
+.ai-config-drawer {
+    background-color: #F8FAFE;
+    border: 1px solid #DCE4F0;
+    border-radius: 12px;
+    padding: 14px 14px;
 }
 
 window.darkMode .ai-config-drawer {
-    background-color: #242B38;
-    border-color: rgba(255, 255, 255, 0.10);
+    background-color: #232A37;
+    border-color: #2F3849;
 }
 
 label.ai-cfg-title {
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 700;
     color: #1E293B;
 }
@@ -2712,7 +2992,7 @@ window.darkMode label.ai-cfg-title {
 }
 
 label.ai-cfg-lbl {
-    font-size: 13px;
+    font-size: 14.5px;
     font-weight: 600;
     color: #475569;
 }
@@ -2722,7 +3002,7 @@ window.darkMode label.ai-cfg-lbl {
 }
 
 label.ai-cfg-hint {
-    font-size: 12px;
+    font-size: 13.5px;
     color: #64748B;
 }
 
@@ -2731,10 +3011,10 @@ window.darkMode label.ai-cfg-hint {
 }
 
 .ai-provider-combo button {
-    min-height: 34px;
-    padding: 3px 10px;
+    min-height: 36px;
+    padding: 4px 10px;
     border-radius: 9px;
-    font-size: 13px;
+    font-size: 14.5px;
     font-weight: 600;
     background-image: none;
     background-color: #FFFFFF;
@@ -2760,13 +3040,13 @@ window.darkMode .ai-provider-combo button:hover {
 }
 
 button.ai-adv-toggle {
-    min-height: 24px;
-    padding: 1px 4px;
+    min-height: 28px;
+    padding: 2px 6px;
     border: none;
     background-image: none;
     background-color: transparent;
     color: #475569;
-    font-size: 12.5px;
+    font-size: 13.5px;
     font-weight: 600;
     box-shadow: none;
 }
@@ -2780,7 +3060,7 @@ window.darkMode button.ai-adv-toggle {
 }
 
 label.ai-test-status {
-    font-size: 12.5px;
+    font-size: 13.5px;
     font-weight: 600;
     color: #64748B;
 }
@@ -2802,10 +3082,10 @@ window.darkMode label.ai-test-status.status-err {
 }
 
 button.ai-chip-btn {
-    min-height: 29px;
-    padding: 2px 8px;
+    min-height: 32px;
+    padding: 3px 10px;
     border-radius: 8px;
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 600;
     background-image: none;
     background-color: #F2F5FA;
@@ -2821,10 +3101,10 @@ button.ai-chip-btn:hover {
 }
 
 button.ai-chip-primary {
-    min-height: 29px;
-    padding: 2px 8px;
+    min-height: 32px;
+    padding: 3px 10px;
     border-radius: 8px;
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 600;
     background-image: none;
     background-color: #EAF2FF;
@@ -2855,12 +3135,12 @@ window.darkMode button.ai-chip-primary {
 }
 
 label.ai-quote-strip {
-    padding: 6px 10px;
+    padding: 8px 12px;
     border-left: 3px solid #295FCF;
     background-color: #F4F7FC;
     border-radius: 0 8px 8px 0;
     color: #334155;
-    font-size: 13px;
+    font-size: 14.5px;
 }
 
 window.darkMode label.ai-quote-strip {
@@ -2870,22 +3150,22 @@ window.darkMode label.ai-quote-strip {
 }
 
 .ai-thumb-card {
-    background-color: #F4F7FC;
-    border: 1px solid #E1E8F2;
-    border-radius: 10px;
-    padding: 6px;
+    background-color: #F8FAFE;
+    border: 1px solid #DCE4F0;
+    border-radius: 12px;
+    padding: 10px;
 }
 
 window.darkMode .ai-thumb-card {
-    background-color: #242C3A;
-    border-color: rgba(255, 255, 255, 0.10);
+    background-color: #232A37;
+    border-color: #2F3849;
 }
 
 textview.ai-transcript-view,
 textview.ai-transcript-view text {
     background-color: transparent;
     color: #1E293B;
-    font-size: 14.5px;
+    font-size: 16.5px;
     border-radius: 0;
 }
 
@@ -2900,16 +3180,16 @@ window.darkMode textview.ai-transcript-view text {
 }
 
 label.ai-jump-lbl {
-    font-size: 12px;
+    font-size: 13.5px;
     font-weight: 600;
     color: #64748B;
 }
 
 button.ai-page-jump-chip {
-    min-height: 24px;
-    padding: 1px 8px;
+    min-height: 28px;
+    padding: 2px 10px;
     border-radius: 999px;
-    font-size: 12px;
+    font-size: 13.5px;
     font-weight: 600;
     background-image: none;
     background-color: #EBF2FF;
@@ -2929,12 +3209,19 @@ window.darkMode button.ai-page-jump-chip {
 }
 
 entry.ai-prompt-entry {
-    min-height: 36px;
-    padding: 4px 10px;
-    border-radius: 10px;
-    font-size: 14px;
+    min-height: 46px;
+    padding: 0 14px;
+    border-radius: 12px;
+    font-size: 15px;
     background-color: #F8FAFD;
-    border: 1px solid #D5DEEC;
+    border: 1px solid #DCE4F0;
+}
+
+.ai-input-row button.translate-primary-btn {
+    min-height: 46px;
+    padding: 0 18px;
+    border-radius: 12px;
+    font-size: 14.5px;
 }
 
 entry.ai-prompt-entry:focus {
@@ -2944,7 +3231,7 @@ entry.ai-prompt-entry:focus {
 
 window.darkMode entry.ai-prompt-entry {
     background-color: #252C3A;
-    border-color: rgba(255, 255, 255, 0.14);
+    border-color: #2F3849;
     color: #F1F5F9;
 }
 
@@ -2999,17 +3286,222 @@ window.darkMode button.pdf-sel-action-btn:hover {
 }
 
 .translate-popover-card {
-    background-color: #FFFFFF;
-    border: 1px solid #DFE4EB;
-    border-radius: 16px;
-    padding: 14px 16px 12px 16px;
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.05);
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 16px 18px 16px 18px;
+    box-shadow: none;
 }
 
 window.darkMode .translate-popover-card {
-    background-color: #1E242E;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.translate-popover-card.docked-right-drawer {
+    background-color: #FFFFFF;
+    border: none;
+    border-left: 1px solid #DCE4F0;
+    border-radius: 0;
+    padding: 14px 16px 14px 16px;
+    box-shadow: none;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact {
+    padding: 10px 10px 10px 10px;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.panel-mode-seg-btn {
+    min-height: 26px;
+    padding: 2px 7px;
+    font-size: 12px;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.ai-provider-chip {
+    min-height: 26px;
+    padding: 2px 7px;
+    font-size: 11.5px;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.ai-font-scale-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 1px 4px;
+    font-size: 12px;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.translate-mini-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.translate-close-btn {
+    min-width: 28px;
+    min-height: 28px;
+    font-size: 18px;
+}
+
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.ai-chip-btn,
+.translate-popover-card.docked-right-drawer.ai-drawer-compact button.ai-chip-primary {
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 12px;
+}
+
+window.darkMode .translate-popover-card.docked-right-drawer {
+    background-color: #1C222D;
+    border-left: 1px solid #2F3849;
+    box-shadow: none;
+}
+
+.right-ai-drawer,
+.right-ai-overlay-drawer {
+    background-color: #FFFFFF;
+    border: none;
+    border-left: 1px solid #DCE4F0;
+}
+
+window.darkMode .right-ai-drawer,
+window.darkMode .right-ai-overlay-drawer {
+    background-color: #1C222D;
+    border-left: 1px solid #2F3849;
+}
+
+/* Quick Settings Popover */
+popover.quick-settings-popover {
+    padding: 10px 12px;
+    min-width: 348px;
+}
+
+label.qs-section-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #64748B;
+    margin-top: 6px;
+    margin-bottom: 2px;
+}
+
+window.darkMode label.qs-section-title {
+    color: #94A3B8;
+}
+
+.qs-seg-box {
+    background-color: #EEF2F7;
+    border-radius: 9px;
+    padding: 3px;
+}
+
+window.darkMode .qs-seg-box {
+    background-color: #272F3E;
+}
+
+button.qs-seg-btn {
+    min-height: 30px;
+    padding: 2px 10px;
+    border-radius: 7px;
+    border: none;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #475569;
+}
+
+button.qs-seg-btn:hover {
+    color: #1E293B;
+}
+
+button.qs-seg-btn.active {
+    background-color: #FFFFFF;
+    color: #1D4ED8;
+    border: 1px solid rgba(41, 95, 207, 0.22);
+}
+
+window.darkMode button.qs-seg-btn {
+    color: #94A3B8;
+}
+
+window.darkMode button.qs-seg-btn.active {
+    background-color: #1B212B;
+    color: #A8C7FF;
+    border: 1px solid rgba(130, 173, 255, 0.28);
+}
+
+button.qs-action-btn {
+    min-height: 36px;
+    padding: 5px 12px;
+    border-radius: 9px;
+    border: 1px solid #D5DEEC;
+    background-image: none;
+    background-color: #F6F8FC;
+    color: #1E293B;
+    font-size: 13.5px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.qs-action-btn:hover {
+    background-color: #E7EFFF;
+    border-color: rgba(41, 95, 207, 0.35);
+    color: #1D4ED8;
+}
+
+button.qs-action-btn.qs-primary {
+    background-color: #295FCF;
+    border-color: #295FCF;
+    color: #FFFFFF;
+}
+
+button.qs-action-btn.qs-primary:hover {
+    background-color: #1E4FAE;
+}
+
+window.darkMode button.qs-action-btn {
+    background-color: #252C3A;
     border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.48);
+    color: #E2E8F0;
+}
+
+window.darkMode button.qs-action-btn:hover {
+    background-color: rgba(75, 128, 238, 0.22);
+    color: #A8C7FF;
+}
+
+window.darkMode button.qs-action-btn.qs-primary {
+    background-color: #3B71E0;
+    border-color: #3B71E0;
+    color: #FFFFFF;
+}
+
+button.ai-font-scale-btn {
+    min-width: 34px;
+    min-height: 28px;
+    padding: 2px 7px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background-image: none;
+    background-color: transparent;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 700;
+    box-shadow: none;
+}
+
+button.ai-font-scale-btn:hover {
+    background-color: rgba(36, 52, 74, 0.08);
+    color: #1D4ED8;
+}
+
+window.darkMode button.ai-font-scale-btn {
+    color: #CBD5E1;
+}
+
+window.darkMode button.ai-font-scale-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #A8C7FF;
 }
 
 label.translate-head-title {
@@ -3296,14 +3788,14 @@ button.translate-close-btn {
 
 .sidebar-annot-card {
     background-color: #FFFFFF;
-    border: 1px solid #D8E1EE;
+    border: 1px solid #DCE4F0;
     border-radius: 12px;
-    padding: 13px 14px;
+    padding: 14px 14px;
 }
 
 window.darkMode .sidebar-annot-card {
-    background-color: #262C38;
-    border-color: rgba(255, 255, 255, 0.10);
+    background-color: #232A37;
+    border-color: #2F3849;
 }
 
 button.sidebar-annot-jump {
@@ -3844,17 +4336,17 @@ window.darkMode button.floating-search-hit.active {
  * SmartInk Mini Floating Toolbar (Reading mode overlay)
  * ========================================================= */
 .mini-ink-floating-bar {
-    background-color: rgba(255, 255, 255, 0.96);
-    border: 1px solid #DFE4EB;
+    background-color: rgba(255, 255, 255, 0.97);
+    border: 1px solid #CFD9E6;
     border-radius: 14px;
     padding: 4px 8px;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    box-shadow: none;
 }
 
 window.darkMode .mini-ink-floating-bar {
-    background-color: rgba(34, 40, 52, 0.96);
-    border-color: rgba(255, 255, 255, 0.14);
-    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.44);
+    background-color: rgba(34, 40, 52, 0.97);
+    border-color: #384357;
+    box-shadow: none;
 }
 
 button.mini-ink-tool-btn {
@@ -4262,15 +4754,15 @@ window.darkMode button.annot-footer-btn:hover {
     min-height: 38px;
     padding: 3px 6px;
     border-radius: 12px;
-    background-color: rgba(255, 255, 255, 0.96);
-    border: 1px solid #D5DFEC;
-    box-shadow: 0 8px 24px rgba(24, 38, 63, 0.14), 0 1px 4px rgba(24, 38, 63, 0.06);
+    background-color: rgba(255, 255, 255, 0.97);
+    border: 1px solid #CFD9E6;
+    box-shadow: none;
 }
 
 window.darkMode #studioFloatingHud .studio-hud-capsule {
     background-color: #232832;
-    border-color: rgba(255, 255, 255, 0.12);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
+    border-color: #384357;
+    box-shadow: none;
 }
 
 #studioFloatingHud button.hud-capsule-left-gray-btn {
@@ -4734,14 +5226,14 @@ window.darkMode .docked-section-label {
 
 .docked-source-card {
     background-color: @studio_surface_light;
-    border: 1px solid @studio_divider_light;
-    border-radius: 10px;
-    padding: 10px 12px;
+    border: 1px solid #DCE4F0;
+    border-radius: 12px;
+    padding: 14px 14px;
 }
 
 window.darkMode .docked-source-card {
     background-color: @studio_surface_dark;
-    border-color: @studio_divider_dark;
+    border-color: #2F3849;
 }
 
 .docked-source-quote {

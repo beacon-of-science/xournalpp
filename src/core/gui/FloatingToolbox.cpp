@@ -199,6 +199,10 @@ void FloatingToolbox::stopSnapAnimation() {
         }
         this->snapTickId = 0;
     }
+    this->snapFadeOpacity = false;
+    if (this->floatingToolbox && GTK_IS_WIDGET(this->floatingToolbox)) {
+        gtk_widget_set_opacity(this->floatingToolbox, 1.0);
+    }
 }
 
 void FloatingToolbox::setOnUndockCallback(std::function<void()> cb) { this->onUndockCallback = std::move(cb); }
@@ -272,16 +276,35 @@ void FloatingToolbox::setCollapsed(bool collapsed) {
     int tw = 0;
     int th = 0;
     getToolboxNaturalSize(tw, th);
+    const double startCenterX = this->floatingToolboxX;
+    const double startCenterY = this->floatingToolboxY;
     // Keep snapped side cleanly aligned after size changes
     this->floatingToolboxX = this->dockedLeft ? (DOCK_EDGE_MARGIN + tw * 0.5) : (vw - DOCK_EDGE_MARGIN - tw * 0.5);
     int clampedX = 0;
     int clampedY = 0;
     clampPositionToViewport(tw, th, clampedX, clampedY);
-    this->floatingToolboxX = clampedX + tw * 0.5;
-    this->floatingToolboxY = clampedY + th * 0.5;
+    const double targetCenterX = clampedX + tw * 0.5;
+    const double targetCenterY = clampedY + th * 0.5;
 
     if (this->mainWindow) {
         this->mainWindow->updateFloatingExitFocusVisibility();
+    }
+
+    const bool reduce = this->mainWindow && this->mainWindow->getControl() &&
+                        this->mainWindow->getControl()->getSettings() &&
+                        this->mainWindow->getControl()->getSettings()->isReduceMotionEnabled();
+    if (!reduce && this->floatingToolbox && gtk_widget_get_mapped(this->floatingToolbox)) {
+        this->snapFromX = startCenterX;
+        this->snapFromY = startCenterY;
+        this->snapToX = targetCenterX;
+        this->snapToY = targetCenterY;
+        this->snapFadeOpacity = true;
+        this->snapStartTimeUs = g_get_monotonic_time();
+        gtk_widget_set_opacity(this->floatingToolbox, 0.35);
+        this->snapTickId = gtk_widget_add_tick_callback(this->floatingToolbox, onSnapTick, this, nullptr);
+    } else {
+        this->floatingToolboxX = targetCenterX;
+        this->floatingToolboxY = targetCenterY;
     }
     gtk_widget_queue_resize(GTK_WIDGET(this->overlay));
 }
@@ -609,17 +632,25 @@ void FloatingToolbox::startSnapAnimation() {
 gboolean FloatingToolbox::onSnapTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
     auto* self = static_cast<FloatingToolbox*>(userData);
     const gint64 elapsed = g_get_monotonic_time() - self->snapStartTimeUs;
-    double t = std::clamp(static_cast<double>(elapsed) / SNAP_DURATION_US, 0.0, 1.0);
-    // Cubic ease-out
+    const double dur = self->snapFadeOpacity ? 180000.0 : static_cast<double>(SNAP_DURATION_US);
+    double t = std::clamp(static_cast<double>(elapsed) / dur, 0.0, 1.0);
+    // Shared quartic ease-out curve for crisp dock/puck settling
     const double inv = 1.0 - t;
-    const double ease = 1.0 - inv * inv * inv;
+    const double ease = 1.0 - inv * inv * inv * inv;
 
     self->floatingToolboxX = self->snapFromX + (self->snapToX - self->snapFromX) * ease;
     self->floatingToolboxY = self->snapFromY + (self->snapToY - self->snapFromY) * ease;
+    if (self->snapFadeOpacity && self->floatingToolbox) {
+        gtk_widget_set_opacity(self->floatingToolbox, 0.35 + 0.65 * ease);
+    }
     self->floatingToolboxState = recalcSize;
     gtk_widget_queue_resize(GTK_WIDGET(self->overlay));
 
     if (t >= 1.0) {
+        if (self->snapFadeOpacity && self->floatingToolbox) {
+            gtk_widget_set_opacity(self->floatingToolbox, 1.0);
+        }
+        self->snapFadeOpacity = false;
         self->snapTickId = 0;
         return G_SOURCE_REMOVE;
     }

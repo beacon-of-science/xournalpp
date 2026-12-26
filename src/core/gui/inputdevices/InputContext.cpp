@@ -12,6 +12,7 @@
 #include "control/Control.h"                            // for Control
 #include "control/DeviceListHelper.h"                   // for InputDevice
 #include "control/settings/Settings.h"                  // for Settings
+#include "gui/MainWindow.h"
 #include "gui/XournalView.h"                            // for XournalView
 #include "gui/XournalppCursor.h"                        // for XournalppCursor
 #include "gui/dialog/DeviceTestingArea.h"               // for DeviceTestingArea
@@ -199,9 +200,26 @@ auto InputContext::handle(GdkEvent* sourceEvent) -> bool {
          event.deviceClass == INPUT_DEVICE_MOUSE)) {
         this->view->getCursor()->setInputDeviceClass(event.deviceClass);
         if (event.type == BUTTON_PRESS_EVENT &&
-            (event.deviceClass == INPUT_DEVICE_PEN || event.deviceClass == INPUT_DEVICE_ERASER) &&
-            this->mouseHandler) {
-            this->mouseHandler->cancelSmartPan();
+            (event.deviceClass == INPUT_DEVICE_PEN || event.deviceClass == INPUT_DEVICE_ERASER)) {
+            if (this->mouseHandler) {
+                this->mouseHandler->cancelSmartPan();
+            }
+            if (Settings* s = this->getSettings()) {
+                bool checked = false;
+                auto& ms = s->getCustomElement("modernStudio");
+                if (!ms.getBool("studioV8RuntimePenAutoSplitChecked", checked) || !checked) {
+                    ms.setBool("studioV8RuntimePenAutoSplitChecked", true);
+                    if (!s->getMousePanStylusWrite()) {
+                        s->setMousePanStylusWrite(true);
+                        if (auto* ctrl = this->view->getControl(); ctrl && ctrl->getWindow()) {
+                            ctrl->getWindow()->refreshQuickSettingsPopover();
+                            ctrl->getWindow()->showQuickToolToast(
+                                    "已识别数位笔：开启智能鼠笔分流（可在顶栏设置调整）", Color{0xFF295FCFU}, false);
+                        }
+                    }
+                    s->save();
+                }
+            }
         }
     }
 

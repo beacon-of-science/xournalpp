@@ -400,7 +400,33 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
+    this->compactJumpBackRevealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(this->compactJumpBackRevealer),
+                                     GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(this->compactJumpBackRevealer), 150);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(this->compactJumpBackRevealer), FALSE);
+    this->compactJumpBackBtn = gtk_button_new_with_label("← 返回");
+    gtk_button_set_relief(GTK_BUTTON(this->compactJumpBackBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->compactJumpBackBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->compactJumpBackBtn, "返回跳转前的位置 (Alt+←)");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->compactJumpBackBtn), "hud-jump-back-btn");
+    g_signal_connect(this->compactJumpBackBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<FloatingHud*>(selfPtr);
+                         const size_t fallbackPage = self->jumpBackTargetPage;
+                         self->hideJumpBack();
+                         if (self->control && self->control->getNavigationHistory() &&
+                             self->control->getNavigationHistory()->canNavigate(-1)) {
+                             self->control->getNavigationHistory()->navigate(-1);
+                         } else if (self->control && self->control->getScrollHandler()) {
+                             self->control->getScrollHandler()->scrollToPage(fallbackPage);
+                         }
+                     }),
+                     this);
+    gtk_container_add(GTK_CONTAINER(this->compactJumpBackRevealer), this->compactJumpBackBtn);
+
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactExpandBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactJumpBackRevealer, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactPageStack, FALSE, FALSE, 1);
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactPaperBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->compactBox), makeHudSep(refWin), FALSE, FALSE, 2);
@@ -491,6 +517,10 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
+    this->jumpBackRevealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(this->jumpBackRevealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT);
+    gtk_revealer_set_transition_duration(GTK_REVEALER(this->jumpBackRevealer), 150);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(this->jumpBackRevealer), FALSE);
     this->jumpBackBtn = gtk_button_new_with_label("← 返回");
     gtk_button_set_relief(GTK_BUTTON(this->jumpBackBtn), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->jumpBackBtn, FALSE);
@@ -509,8 +539,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                          }
                      }),
                      this);
-    gtk_widget_set_no_show_all(this->jumpBackBtn, TRUE);
-    gtk_widget_hide(this->jumpBackBtn);
+    gtk_container_add(GTK_CONTAINER(this->jumpBackRevealer), this->jumpBackBtn);
 
     this->btnPrev = makeHudBtn(mainWindow, control, HudGlyph::Prev, "上一页", "hud-capsule-icon-btn", 14, false,
                                &this->prevArea);
@@ -594,7 +623,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
 
     gtk_box_pack_start(GTK_BOX(this->expandedBox), this->expShrinkBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->expandedBox), this->saveBtn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(this->expandedBox), this->jumpBackBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->expandedBox), this->jumpBackRevealer, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->expandedBox), makeHudSep(refWin), FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(this->expandedBox), this->btnPrev, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->expandedBox), this->pageStack, FALSE, FALSE, 1);
@@ -1126,21 +1155,40 @@ void FloatingHud::setDisplayState(DisplayState state) {
     setDisplayStateInternal(state);
 }
 
+void FloatingHud::setRightOverlayInsetPx(int insetPx) {
+    this->externalRightInsetPx = insetPx;
+    if (!this->container) return;
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    if (insetPx >= 0) {
+        gtk_widget_set_margin_end(this->container, insetPx);
+    } else {
+        gtk_widget_set_margin_end(
+                this->container,
+                StudioDpi::dp(this->displayState == DisplayState::Collapsed ? 12.0 : 14.0, refWin));
+    }
+}
+
 void FloatingHud::syncDisplayStateUi() {
     if (!this->stateStack || !this->container) return;
     GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
     switch (this->displayState) {
         case DisplayState::Compact:
             gtk_stack_set_visible_child_name(GTK_STACK(this->stateStack), "compact");
-            gtk_widget_set_margin_end(this->container, StudioDpi::dp(14.0, refWin));
+            gtk_widget_set_margin_end(this->container,
+                                      this->externalRightInsetPx >= 0 ? this->externalRightInsetPx
+                                                                      : StudioDpi::dp(14.0, refWin));
             break;
         case DisplayState::Expanded:
             gtk_stack_set_visible_child_name(GTK_STACK(this->stateStack), "expanded");
-            gtk_widget_set_margin_end(this->container, StudioDpi::dp(14.0, refWin));
+            gtk_widget_set_margin_end(this->container,
+                                      this->externalRightInsetPx >= 0 ? this->externalRightInsetPx
+                                                                      : StudioDpi::dp(14.0, refWin));
             break;
         case DisplayState::Collapsed:
             gtk_stack_set_visible_child_name(GTK_STACK(this->stateStack), "collapsed");
-            gtk_widget_set_margin_end(this->container, StudioDpi::dp(12.0, refWin));
+            gtk_widget_set_margin_end(this->container,
+                                      this->externalRightInsetPx >= 0 ? this->externalRightInsetPx
+                                                                      : StudioDpi::dp(12.0, refWin));
             break;
     }
 }
@@ -1287,10 +1335,22 @@ void FloatingHud::setModeIsDock(bool isDock) { this->modeIsDock = isDock; }
 
 void FloatingHud::showJumpBack(size_t fromPageIdx) {
     this->jumpBackTargetPage = fromPageIdx;
+    const int dur = isReduceMotionEnabled() ? 0 : 150;
     if (this->jumpBackBtn) {
         std::string lbl = "← 返回第 " + std::to_string(fromPageIdx + 1) + " 页";
         gtk_button_set_label(GTK_BUTTON(this->jumpBackBtn), lbl.c_str());
-        gtk_widget_show(this->jumpBackBtn);
+    }
+    if (this->compactJumpBackBtn) {
+        std::string lbl = "← P." + std::to_string(fromPageIdx + 1);
+        gtk_button_set_label(GTK_BUTTON(this->compactJumpBackBtn), lbl.c_str());
+    }
+    if (this->jumpBackRevealer) {
+        gtk_revealer_set_transition_duration(GTK_REVEALER(this->jumpBackRevealer), dur);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->jumpBackRevealer), TRUE);
+    }
+    if (this->compactJumpBackRevealer) {
+        gtk_revealer_set_transition_duration(GTK_REVEALER(this->compactJumpBackRevealer), dur);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->compactJumpBackRevealer), TRUE);
     }
     if (this->jumpBackTimerId != 0) g_source_remove(this->jumpBackTimerId);
     this->jumpBackTimerId = g_timeout_add(
@@ -1309,7 +1369,15 @@ void FloatingHud::hideJumpBack() {
         g_source_remove(this->jumpBackTimerId);
         this->jumpBackTimerId = 0;
     }
-    if (this->jumpBackBtn) gtk_widget_hide(this->jumpBackBtn);
+    const int dur = isReduceMotionEnabled() ? 0 : 150;
+    if (this->jumpBackRevealer) {
+        gtk_revealer_set_transition_duration(GTK_REVEALER(this->jumpBackRevealer), dur);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->jumpBackRevealer), FALSE);
+    }
+    if (this->compactJumpBackRevealer) {
+        gtk_revealer_set_transition_duration(GTK_REVEALER(this->compactJumpBackRevealer), dur);
+        gtk_revealer_set_reveal_child(GTK_REVEALER(this->compactJumpBackRevealer), FALSE);
+    }
 }
 
 void FloatingHud::updateZoomLabel() {

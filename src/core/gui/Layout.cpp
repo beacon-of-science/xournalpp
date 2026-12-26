@@ -10,6 +10,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <gdk/gdkwin32.h>
 #endif
 #include <iterator>     // for begin, end, distance
 #include <numeric>      // for accumulate
@@ -106,12 +107,33 @@ gint64 Layout::queryMonitorFrameIntervalUs() const {
                 }
             }
         }
+#ifdef _WIN32
+        // GDK on Windows often reports 0 or 60000 mHz on high-refresh displays; query Win32 DEVMODE directly.
+        if (interval >= 16000) {
+            HWND hwnd = gwin ? static_cast<HWND>(gdk_win32_window_get_handle(gwin)) : nullptr;
+            const wchar_t* devName = nullptr;
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (hwnd) {
+                HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if (hmon && GetMonitorInfoW(hmon, &mi)) {
+                    devName = mi.szDevice;
+                }
+            }
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(devName, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 65) {
+                interval = std::clamp<gint64>(1000000LL / static_cast<gint64>(dm.dmDisplayFrequency), 4000, 16667);
+            }
+        }
+#endif
     }
     mutSelf->cachedMonitorIntervalUs = interval;
     return interval;
 }
 
-void Layout::notifyDrawCompleted(gint64 drawEndUs, gint64 drawCostUs) {
+void Layout::notifyDrawCompleted(gint64 drawBeginUs, gint64 drawEndUs, gint64 drawCostUs) {
+    this->lastDrawBeginUs = drawBeginUs;
     this->lastDrawEndUs = drawEndUs;
     const double clampedCost = std::clamp(static_cast<double>(drawCostUs), 250.0, 25000.0);
     this->drawCostEwmaUs = this->drawCostEwmaUs * 0.72 + clampedCost * 0.28;
@@ -146,8 +168,8 @@ void Layout::ensureScrollPumpActive() {
                     this->win32HiResTimerActive = true;
                 }
             }
-            const guint timerMs = std::max<guint>(1, static_cast<guint>(targetUs / 1000));
-            this->highRefreshTimerId = g_timeout_add_full(G_PRIORITY_HIGH_IDLE, timerMs, onHighRefreshTimer, this, nullptr);
+            // Lightweight 2ms poller paces high-refresh displays without coarse integer timer rounding drift.
+            this->highRefreshTimerId = g_timeout_add_full(G_PRIORITY_HIGH_IDLE, 2, onHighRefreshTimer, this, nullptr);
         }
     }
 #endif
@@ -247,9 +269,11 @@ void Layout::stepScrollFrame(gint64 nowUs, bool allowProcessUpdates) {
         gtk_widget_queue_draw(w);
         if (allowProcessUpdates && gtk_widget_get_realized(w)) {
             const gint64 targetUs = queryMonitorFrameIntervalUs();
-            const gint64 effectiveUs =
-                    std::max<gint64>(targetUs, static_cast<gint64>(this->drawCostEwmaUs * 1.55));
-            if ((nowUs - this->lastDrawEndUs) >= (effectiveUs - 450)) {
+            // Gate against frame-start interval (not frame-end!) plus a small main-thread breathing margin.
+            const bool frameStartDue = (this->lastDrawBeginUs == 0) || ((nowUs - this->lastDrawBeginUs) >= (targetUs - 650));
+            const gint64 marginUs = std::max<gint64>(1000, static_cast<gint64>(this->drawCostEwmaUs * 0.40));
+            const bool breatheOk = (this->lastDrawEndUs == 0) || ((nowUs - this->lastDrawEndUs) >= marginUs);
+            if (frameStartDue && breatheOk) {
                 GdkWindow* gwin = gtk_widget_get_window(w);
                 if (gwin) {
                     gdk_window_process_updates(gwin, FALSE);
@@ -273,6 +297,16 @@ gboolean Layout::onScrollPumpTick(GtkWidget*, GdkFrameClock*, gpointer userData)
     ScrollProfiler::instance().record(ScrollProfileEvent::FrameTick,
                                       static_cast<double>(self->observedTickIntervalUs),
                                       self->wheelGlideActive ? 1.0 : 0.0, 0);
+    // Hand off frame stepping exclusively to the 2ms high-refresh poller while it is active on >65Hz displays
+    // to eliminate beat-frequency jitter between GTK's ~60Hz frame clock and the high-refresh timer.
+    if (self->highRefreshTimerId != 0 && self->lastPresentedStepUs != 0) {
+        const gint64 targetUs = self->queryMonitorFrameIntervalUs();
+        const bool clockAlreadyFast = (self->observedTickIntervalUs > 0 && self->observedTickIntervalUs <= targetUs + 1800);
+        if (targetUs < 14000 && !clockAlreadyFast) {
+            return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+        }
+    }
+    self->lastPresentedStepUs = nowUs;
     self->stepScrollFrame(nowUs, false);
     return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
@@ -287,7 +321,8 @@ gboolean Layout::onHighRefreshTimer(gpointer userData) {
     const gint64 targetUs = self->queryMonitorFrameIntervalUs();
     // If GTK's native frame clock is already pacing close to the monitor refresh rate, stay idle.
     const bool clockAlreadyFast = (self->observedTickIntervalUs > 0 && self->observedTickIntervalUs <= targetUs + 1800);
-    if (!clockAlreadyFast) {
+    if (!clockAlreadyFast && (self->lastPresentedStepUs == 0 || (nowUs - self->lastPresentedStepUs) >= (targetUs - 500))) {
+        self->lastPresentedStepUs = nowUs;
         self->stepScrollFrame(nowUs, true);
     }
     return self->scrollPumpActive ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;

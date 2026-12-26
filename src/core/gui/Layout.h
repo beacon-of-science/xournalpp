@@ -79,7 +79,7 @@ public:
 
     bool isScrollingActive() const { return this->scrollPumpActive; }
     int getLastScrollDirectionY() const { return this->lastScrollDirY; }
-    void notifyDrawCompleted(gint64 drawEndUs, gint64 drawCostUs);
+    void notifyDrawCompleted(gint64 drawBeginUs, gint64 drawEndUs, gint64 drawCostUs);
 
     // Todo(Fabian): move to XournalView
     /**
@@ -252,7 +252,9 @@ private:
     bool scrollMaybeAddPageDirty = false;
     gint64 lastScrollEventUs = 0;
     gint64 lastPumpStepUs = 0;
+    gint64 lastDrawBeginUs = 0;
     gint64 lastDrawEndUs = 0;
+    gint64 lastPresentedStepUs = 0;
     double drawCostEwmaUs = 2800.0;
     double lastAdjValY = 0.0;
     int lastScrollDirY = 1;

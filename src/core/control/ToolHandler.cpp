@@ -186,7 +186,7 @@ void ToolHandler::selectTool(ToolType type) {
         g_warning("unknown tool selected: %i\n", type);
         return;
     }
-    if (isHandwritingOrDrawingTool(type)) {
+    if (isHandwritingOrDrawingTool(type) && type != TOOL_ERASER) {
         this->lastWritingToolType = type;
     }
     this->toolbarSelectedTool = &getTool(type);
@@ -219,7 +219,12 @@ auto ToolHandler::getToolbarToolType() const -> ToolType {
     return this->toolbarSelectedTool ? this->toolbarSelectedTool->type : this->activeTool->type;
 }
 
-auto ToolHandler::getLastWritingToolType() const -> ToolType { return this->lastWritingToolType; }
+auto ToolHandler::getLastWritingToolType() const -> ToolType {
+    if (this->lastWritingToolType == TOOL_ERASER || !isHandwritingOrDrawingTool(this->lastWritingToolType)) {
+        return TOOL_PEN;
+    }
+    return this->lastWritingToolType;
+}
 
 auto ToolHandler::isHandwritingOrDrawingTool(ToolType t) -> bool {
     return t == TOOL_PEN || t == TOOL_HIGHLIGHTER || t == TOOL_ERASER || t == TOOL_LASER_POINTER_PEN ||
@@ -605,7 +610,7 @@ void ToolHandler::loadState() {
             if (selectedTool == tool->getName()) {
                 this->activeTool = tool.get();
                 this->toolbarSelectedTool = tool.get();
-                if (isHandwritingOrDrawingTool(tool->type)) {
+                if (isHandwritingOrDrawingTool(tool->type) && tool->type != TOOL_ERASER) {
                     this->lastWritingToolType = tool->type;
                 }
             }

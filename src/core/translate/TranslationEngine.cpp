@@ -38,7 +38,7 @@ const std::vector<ProviderPreset> kPresets = {
         {"qwen", "通义千问 (百炼)", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus",
          "qwen-vl-max", false, true, true},
         {"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen2.5-7B-Instruct",
-         "Qwen/Qwen2.5-VL-7B-Instruct", false, true, true},
+         "Qwen/Qwen3-VL-32B-Instruct", false, true, true},
         {"baidu", "百度翻译 API", "https://fanyi-api.baidu.com/api/trans/vip/translate", "", "", true, false, true},
         {"youdao", "有道智云 API", "https://openapi.youdao.com/api", "", "", true, false, true},
         {"ollama", "本地 Ollama", "http://127.0.0.1:11434/v1/chat/completions", "qwen2.5:7b", "qwen2.5vl:7b", false,
@@ -50,7 +50,7 @@ const std::vector<ProviderPreset> kPresets = {
 const std::vector<AiProviderPreset> kAiPresets = {
         {"siliconflow", "硅基流动（推荐 · 单 Key 双模型）", "硅基流动",
          "https://api.siliconflow.cn/v1/chat/completions", "deepseek-ai/DeepSeek-V3",
-         "Qwen/Qwen2.5-VL-72B-Instruct", true, true},
+         "Qwen/Qwen3-VL-32B-Instruct", true, true},
         {"gemini", "Google Gemini", "Gemini",
          "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash",
          "gemini-2.5-flash", true, true},
@@ -1868,16 +1868,24 @@ std::string buildAiSystemPrompt(AiTaskKind kind, const std::string& overview, co
     oss << "你是嵌入在 Xournal++ Studio PDF 阅读与手写批注软件中的学术与理工学习助手。\n"
         << "回答规范：\n"
         << "- 默认使用清晰、自然的简体中文，直击要害，拒绝空泛套话；\n"
-        << "- 结构紧凑易读，可用 ## 小标题、**重点**、• 要点列表与 `行内公式/代码`（必要时用 $$公式块$$）；\n"
+        << "- 结构紧凑易读，可用 ## 小标题、**重点**、• 要点列表；\n"
+        << "- 界面采用原生易读数学排版而非网页 LaTeX 引擎：正文中严禁堆砌 \\text{...}、\\quad、\\dfrac、\\left、\\right 等原始 LaTeX 宏代码；请直接使用清晰易读的数学符号（如 (x² - 1) / (x² - 3x + 2)、x ≠ 1、≤、≥、→、∞、√、∫、·、×）并分步写清推导；仅当用户明确要求提取 LaTeX 源码时才输出 ```latex 代码块；\n"
         << "- 数学与物理推理尽量写出关键中间步骤，不确定处坦诚说明，不要臆造。";
 
     switch (kind) {
         case AiTaskKind::DocSummary:
-            oss << "\n当前任务：【全文导读】请基于文档目录与各页抽样内容，依次输出：\n"
+            oss << "\n当前任务：【全文快速导读】请基于文档目录与所提供的代表性页面内容，依次输出：\n"
                 << "1. ## 核心问题（1～2 句）\n"
                 << "2. ## 主要方法与关键概念（分点精炼）\n"
                 << "3. ## 关键结论与重点页\n"
-                << "凡提到具体章节或结论，请务必在句末附上 `[P.页码]` 锚点（例如 `[P.4]`），便于读者点击跳转。";
+                << "凡提到具体章节或结论，请务必在句末附上文中实际出现过的 `[P.页码]` 锚点（严禁编造未出现的页码），便于读者点击跳转。";
+            break;
+        case AiTaskKind::DocDeepSummary:
+            oss << "\n当前任务：【全文深度导读】请综合文档目录与全部章节的分段研读笔记，输出结构清晰、论据可靠的全篇综合报告：\n"
+                << "1. ## 研究背景与核心问题\n"
+                << "2. ## 章节脉络与核心方法（按逻辑分点）\n"
+                << "3. ## 关键结论、局限与重点页\n"
+                << "严格保留原笔记中真实出现的 `[P.页码]` 锚点（严禁臆造页码）。";
             break;
         case AiTaskKind::PageSummary:
             oss << "\n当前任务：【本页精讲】请结合当前页内容（或渲染图片中的印刷与手写笔迹），用通俗清晰的语言梳理本页核心概念、推导主线与容易忽略的细节。";
@@ -1888,12 +1896,25 @@ std::string buildAiSystemPrompt(AiTaskKind kind, const std::string& overview, co
         case AiTaskKind::SelectionExplain:
             oss << "\n当前任务：【划词精解与追问】用户正在阅读文档并选中了一段内容提问。请结合提供的文章背景与上下文，用准确又通俗的方式回答，并允许自然衔接后续追问。";
             break;
+        case AiTaskKind::SymbolGenealogy:
+            oss << "\n当前任务：【符号与术语溯源】请严格依据本地检索出的各页原文证据（`=== [P.x] ===`），用简洁直白的 3 点回答：\n"
+                << "1. **首次定义与出处**：指出在哪个 `[P.x]` 首次引入或定义（严禁编造证据中未出现的页码）；\n"
+                << "2. **核心含义与作用**：解释其数学/物理/工程意义及单位或约束；\n"
+                << "3. **当前页语境指代**：说明它在本页公式或论述中具体承担的角色。";
+            break;
+        case AiTaskKind::ScannedDocVisionSummary:
+            oss << "\n当前任务：【扫描版文档视觉导读】所附图片是该无文字层扫描 PDF/试卷的关键页拼图，每格左上角标注有 `[P.x]`。请识别印刷正文与手写批注，依次输出：\n"
+                << "1. ## 文档主题与类型\n"
+                << "2. ## 页面/题型结构脉络（附上对应 `[P.x]`）\n"
+                << "3. ## 关键重点与建议先读页";
+            break;
         case AiTaskKind::FreeChat:
         case AiTaskKind::ConnectionTest:
             break;
     }
 
-    if (!overview.empty() && kind != AiTaskKind::DocSummary && kind != AiTaskKind::ConnectionTest) {
+    if (!overview.empty() && kind != AiTaskKind::DocSummary && kind != AiTaskKind::DocDeepSummary &&
+        kind != AiTaskKind::ConnectionTest) {
         oss << "\n\n【文档背景摘录】\n" << utf8SafeTruncate(overview, 1200);
     }
     if (!ctxSnippet.empty() && kind == AiTaskKind::SelectionExplain) {
@@ -2001,10 +2022,15 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
         }
 
         const std::string url = !req.config.aiApiBase.empty() ? req.config.aiApiBase : preset.defaultBaseUrl;
-        std::string model = hasImage ? (!req.config.aiVisionModel.empty() ? req.config.aiVisionModel
-                                                                          : preset.defaultVisionModel)
-                                     : (!req.config.aiTextModel.empty() ? req.config.aiTextModel
-                                                                        : preset.defaultTextModel);
+        std::string textModelName =
+                !req.config.aiTextModel.empty() ? req.config.aiTextModel : preset.defaultTextModel;
+        std::string visionModelName =
+                !req.config.aiVisionModel.empty() ? req.config.aiVisionModel : preset.defaultVisionModel;
+        // Gracefully upgrade retired SiliconFlow Qwen2.5-VL-72B-Instruct default at runtime
+        if (std::string(preset.id) == "siliconflow" && visionModelName == "Qwen/Qwen2.5-VL-72B-Instruct") {
+            visionModelName = "Qwen/Qwen3-VL-32B-Instruct";
+        }
+        std::string model = hasImage ? visionModelName : textModelName;
         if (model.empty()) {
             model = hasImage ? preset.defaultVisionModel : preset.defaultTextModel;
         }
@@ -2023,11 +2049,11 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
         }
         TranslateCrypto::secureZero(apiKey);
 
-        // Connection test (fast non-streaming ping)
+        // Connection test (fast non-streaming ping for text AND vision model when configured)
         if (req.taskKind == AiTaskKind::ConnectionTest) {
             const auto t0 = std::chrono::steady_clock::now();
             std::ostringstream pingBody;
-            pingBody << "{\"model\":\"" << jsonEscape(model)
+            pingBody << "{\"model\":\"" << jsonEscape(textModelName)
                      << "\",\"stream\":false,\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"回复 OK\"}]}";
             std::string rawResp;
             DWORD statusCode = 0;
@@ -2041,7 +2067,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                     setHandle, isCancelled, statusCode, errMsg, 12000);
             if (isCancelled()) return;
             if (statusCode >= 400) {
-                emitError(st, gen, formatAiHttpError(statusCode, rawResp),
+                emitError(st, gen, "文本模型测试失败：" + formatAiHttpError(statusCode, rawResp),
                           statusCode == 401 || statusCode == 402 || statusCode == 403 || statusCode == 404);
                 return;
             }
@@ -2054,15 +2080,157 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                                     extractSseDeltaField(rawResp, "reasoning_content", content);
             const bool hasChoicesJson = (rawResp.find("\"choices\"") != std::string::npos &&
                                          rawResp.find('{') != std::string::npos);
+            if (statusCode != 200 || !(hasContent || hasChoicesJson)) {
+                emitError(st, gen, "已连通地址但未收到合法 OpenAI JSON 响应，请核对 API 地址。", true);
+                return;
+            }
+
+            const bool shouldTestVision =
+                    (preset.supportsVision || !req.config.aiVisionModel.empty()) && !visionModelName.empty() &&
+                    visionModelName != textModelName;
+            if (shouldTestVision) {
+                // Minimal valid 1x1 white PNG data-URL for real multimodal endpoint probe
+                static constexpr const char* kTinyPngB64 =
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+                std::ostringstream vBody;
+                vBody << "{\"model\":\"" << jsonEscape(visionModelName)
+                      << "\",\"stream\":false,\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":["
+                      << "{\"type\":\"text\",\"text\":\"OK\"},"
+                      << "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"
+                      << kTinyPngB64 << "\"}}]}]}";
+                std::string vResp;
+                DWORD vStatus = 0;
+                std::string vErr;
+                const bool vOk = runWinHttpPost(
+                        url, headers, vBody.str(),
+                        [&](const char* d, size_t n) {
+                            vResp.append(d, n);
+                            return vResp.size() < 16384;
+                        },
+                        setHandle, isCancelled, vStatus, vErr, 15000);
+                if (isCancelled()) return;
+                const auto totalMs =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+                                .count();
+                if (vStatus >= 400) {
+                    emitError(st, gen,
+                              "文本已通（" + textModelName + "），但视觉模型（" + visionModelName + "）不可用：" +
+                                      formatAiHttpError(vStatus, vResp),
+                              true);
+                    return;
+                }
+                if (!vOk && !vErr.empty()) {
+                    emitError(st, gen, "文本已通，但视觉模型（" + visionModelName + "）连接异常：" + vErr, false);
+                    return;
+                }
+                std::string vContent;
+                const bool vHasContent = extractSseDeltaField(vResp, "content", vContent) ||
+                                         extractSseDeltaField(vResp, "reasoning_content", vContent);
+                const bool vHasChoicesJson = (vResp.find("\"choices\"") != std::string::npos &&
+                                              vResp.find('{') != std::string::npos);
+                if (vStatus != 200 || !(vHasContent || vHasChoicesJson)) {
+                    emitError(st, gen,
+                              "文本已通（" + textModelName + "），但视觉模型（" + visionModelName +
+                                      "）未返回合法 OpenAI JSON 响应，请核对模型名。",
+                              true);
+                    return;
+                }
+                emitDone(st, gen,
+                         "✓ 文本已通（" + textModelName + "）· 视觉已通（" + visionModelName + ", " +
+                                 std::to_string(totalMs) + " ms）",
+                         false, preset.shortLabel);
+                return;
+            }
+
             const auto ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            if (statusCode == 200 && (hasContent || hasChoicesJson)) {
-                emitDone(st, gen, "✓ 已连通（" + std::to_string(ms) + " ms）· " + model, false,
-                         preset.shortLabel);
-            } else {
-                emitError(st, gen, "已连通地址但未收到合法 OpenAI JSON 响应，请核对 API 地址。", true);
-            }
+            emitDone(st, gen, "✓ 已连通（" + std::to_string(ms) + " ms）· " + textModelName, false,
+                     preset.shortLabel);
             return;
+        }
+
+        // Two-stage Map-Reduce pipeline for long-document deep summary
+        if (req.taskKind == AiTaskKind::DocDeepSummary && req.deepChunks.size() >= 2) {
+            std::vector<std::wstring> mapHeaders = {L"Content-Type: application/json"};
+            if (!apiKey.empty()) {
+                mapHeaders.push_back(L"Authorization: Bearer " + utf8ToWide(apiKey));
+            }
+            const size_t totalChunks = req.deepChunks.size();
+            const size_t totalPages = req.docTotalPages;
+            size_t cumAnalyzed = 0;
+            std::vector<std::string> chunkNotes;
+            chunkNotes.reserve(totalChunks);
+
+            for (size_t ci = 0; ci < totalChunks; ++ci) {
+                if (isCancelled()) return;
+                const auto& ch = req.deepChunks[ci];
+                cumAnalyzed += ch.analyzedPages;
+                emitSourceInfo(st, gen,
+                               "深度导读：正在研读第 " + std::to_string(ci + 1) + "/" +
+                                       std::to_string(totalChunks) + " 部分（P." + std::to_string(ch.startPage1) +
+                                       "–" + std::to_string(ch.endPage1) + "，累计 " + std::to_string(cumAnalyzed) +
+                                       "/" + std::to_string(totalPages) + " 页）…");
+
+                const std::string mapSys =
+                        "你是严谨的学术文献研读助手。请严格依据本段原文（`=== [P.x] ===`），用 3～5 条精炼中文要点总结核心论点、方法/公式与结论。每条要点末尾务必附上原文真实出现的 `[P.x]` 页码锚点，严禁编造未出现的页码。";
+                std::ostringstream mapBody;
+                mapBody << "{\"model\":\"" << jsonEscape(textModelName)
+                        << "\",\"stream\":false,\"temperature\":0.2,\"max_tokens\":900,\"messages\":["
+                        << "{\"role\":\"system\",\"content\":\"" << jsonEscape(mapSys) << "\"},"
+                        << "{\"role\":\"user\",\"content\":\"" << jsonEscape(ch.text) << "\"}]}";
+
+                std::string mapResp;
+                DWORD mapStatus = 0;
+                std::string mapErr;
+                const bool mapOk = runWinHttpPost(
+                        url, mapHeaders, mapBody.str(),
+                        [&](const char* d, size_t n) {
+                            mapResp.append(d, n);
+                            return mapResp.size() < 262144;
+                        },
+                        setHandle, isCancelled, mapStatus, mapErr, 45000);
+                if (isCancelled()) return;
+                if (mapStatus >= 400) {
+                    emitError(st, gen,
+                              "深度导读第 " + std::to_string(ci + 1) + " 部分失败：" +
+                                      formatAiHttpError(mapStatus, mapResp),
+                              mapStatus == 401 || mapStatus == 402 || mapStatus == 403 || mapStatus == 404);
+                    return;
+                }
+                if (!mapOk && !mapErr.empty()) {
+                    emitError(st, gen, "深度导读分段请求异常：" + mapErr, false);
+                    return;
+                }
+                std::string note;
+                if (!extractSseDeltaField(mapResp, "content", note) || note.empty()) {
+                    extractSseDeltaField(mapResp, "reasoning_content", note);
+                }
+                if (note.empty()) {
+                    emitError(st, gen, "深度导读第 " + std::to_string(ci + 1) + " 部分未返回有效摘要内容。", false);
+                    return;
+                }
+                chunkNotes.push_back("### " + ch.title + "（P." + std::to_string(ch.startPage1) + "–" +
+                                     std::to_string(ch.endPage1) + "，已分析 " + std::to_string(ch.analyzedPages) +
+                                     " 页）\n" + note);
+            }
+
+            if (isCancelled()) return;
+            emitSourceInfo(st, gen,
+                           "深度导读：正在生成全篇综合报告（已覆盖 " + std::to_string(cumAnalyzed) + "/" +
+                                   std::to_string(totalPages) + " 页）…");
+
+            std::ostringstream reduceUser;
+            reduceUser << "文档总页数：" << totalPages << "，累计实际精读页数：" << cumAnalyzed << "\n";
+            if (!req.paperOverview.empty()) {
+                reduceUser << "=== 目录结构 ===\n" << utf8SafeTruncate(req.paperOverview, 3000) << "\n\n";
+            }
+            reduceUser << "以下为全部章节的分段研读笔记，请整合成结构清晰的全篇深度导读：\n\n";
+            for (const auto& n: chunkNotes) {
+                reduceUser << n << "\n\n";
+            }
+            req.history.clear();
+            req.history.push_back({"user", reduceUser.str(), {}, {}});
+            req.docAnalyzedPages = cumAnalyzed;
         }
 
         const std::string sysPrompt = buildAiSystemPrompt(req.taskKind, req.paperOverview, req.contextSnippet);
@@ -2087,7 +2255,13 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
         }
         body << "]}";
 
-        const std::string activeBadge = std::string(preset.shortLabel) + " · " + model;
+        const std::string coverageSuffix =
+                (req.docTotalPages > 0 && (req.taskKind == AiTaskKind::DocSummary ||
+                                           req.taskKind == AiTaskKind::DocDeepSummary))
+                        ? (" · 已覆盖 " + std::to_string(req.docAnalyzedPages) + "/" +
+                           std::to_string(req.docTotalPages) + " 页")
+                        : "";
+        const std::string activeBadge = std::string(preset.shortLabel) + " · " + model + coverageSuffix;
         std::string sseLineBuffer;
         std::string utf8TailBuffer;
         std::string fullResponse;

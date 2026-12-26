@@ -1124,6 +1124,24 @@ auto Settings::load() -> bool {
         save();
     }
 
+    // One-time v8 pen-device auto-split migration: if user already has a stylus registered,
+    // enable smart mouse-pan vs stylus-write out of the box so mouse drags pan effortlessly.
+    bool v8PenMigrated = false;
+    if (!ms.getBool("studioV8PenDeviceAutoSplitMigrated", v8PenMigrated) || !v8PenMigrated) {
+        bool hasKnownPen = false;
+        for (const auto& [devName, info]: this->inputDeviceClasses) {
+            if (info.first == InputDeviceTypeOption::Pen || info.first == InputDeviceTypeOption::Eraser) {
+                hasKnownPen = true;
+                break;
+            }
+        }
+        if (hasKnownPen) {
+            this->mousePanStylusWrite = true;
+        }
+        ms.setBool("studioV8PenDeviceAutoSplitMigrated", true);
+        save();
+    }
+
     int zMode = 0;
     if (ms.getInt("PdfOpenZoomMode", zMode)) {
         this->pdfOpenZoomMode = std::clamp(zMode, 0, 3);

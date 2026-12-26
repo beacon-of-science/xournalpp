@@ -811,6 +811,9 @@ void XournalView::clearSelection() {
 
     getCursor()->setMouseSelectionType(CURSOR_SELECTION_NONE);
     control->getToolHandler()->setSelectionEditTools(false, false, false, false);
+    if (auto* mw = control->getWindow()) {
+        mw->syncLassoAiActionBar();
+    }
 }
 
 void XournalView::deleteSelection(EditSelection* sel) {
@@ -876,6 +879,9 @@ void XournalView::setSelection(EditSelection* selection) {
     control->getToolHandler()->setSelectionEditTools(canChangeColor, canChangeSize, canChangeFill, canChangeLineStyle);
 
     repaintSelection();
+    if (auto* mw = control->getWindow()) {
+        mw->syncLassoAiActionBar();
+    }
 }
 
 void XournalView::repaintSelection(bool evenWithoutSelection) {

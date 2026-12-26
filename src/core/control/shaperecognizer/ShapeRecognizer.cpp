@@ -188,42 +188,234 @@ std::unique_ptr<Stroke> makeUniformStroke(const Stroke* raw, const std::vector<P
     return s;
 }
 
-bool tryFitStraightLine(const std::vector<Point>& pts, Point& outStart, Point& outEnd, double& outMaxPerp) {
-    if (pts.size() < 2) return false;
-    const Point p0 = pts.front();
-    const Point p1 = pts.back();
-    const double chord = pointDist(p0, p1);
-    if (chord < 16.0) return false;
-    const double totalLen = polylineLength(pts);
-    if (totalLen > chord * 1.18) return false;
-
-    double maxPerp = 0.0;
-    for (size_t i = 1; i + 1 < pts.size(); ++i) {
-        maxPerp = std::max(maxPerp, pointLineDist(pts[i], p0, p1));
+// Zero-phase cusp-preserving denoiser for open strokes (prevents high-jitter micro-loops from breaking lines/arrows)
+std::vector<Point> denoiseOpenStrokePreservingCusps(const std::vector<Point>& pts) {
+    if (pts.size() < 6) {
+        return pts;
     }
-    if (maxPerp > std::max(5.5, chord * 0.075)) return false;
+    std::vector<Point> cur = pts;
+    std::vector<Point> nxt = pts;
+    const size_t n = pts.size();
 
-    // Reject sharp turns so hooks/square-roots never flatten into a line
+    for (int pass = 0; pass < 3; ++pass) {
+        std::vector<bool> frozen(n, false);
+        frozen.front() = true;
+        frozen.back() = true;
+        // Detect TRUE macro cusps over a wide window (>= 4 samples / ~8px) so high-frequency pen jitter
+        // never freezes itself as fake cusps while genuine arrow tips & sqrt corners stay razor sharp.
+        const size_t win = std::min<size_t>(5, std::max<size_t>(3, n / 10));
+        for (size_t i = win; i + win < n; ++i) {
+            const double ax = cur[i].x - cur[i - win].x;
+            const double ay = cur[i].y - cur[i - win].y;
+            const double bx = cur[i + win].x - cur[i].x;
+            const double by = cur[i + win].y - cur[i].y;
+            const double la = std::hypot(ax, ay);
+            const double lb = std::hypot(bx, by);
+            if (la > 6.0 && lb > 6.0) {
+                const double cosAng = (ax * bx + ay * by) / (la * lb);
+                if (cosAng < 0.20) {  // > ~78 deg macro turn
+                    frozen[i] = true;
+                    frozen[i - 1] = true;
+                    frozen[i + 1] = true;
+                }
+            }
+        }
+        nxt[0] = cur[0];
+        nxt[n - 1] = cur[n - 1];
+        for (size_t i = 1; i + 1 < n; ++i) {
+            if (frozen[i]) {
+                nxt[i] = cur[i];
+            } else {
+                nxt[i] = Point(0.25 * cur[i - 1].x + 0.50 * cur[i].x + 0.25 * cur[i + 1].x,
+                               0.25 * cur[i - 1].y + 0.50 * cur[i].y + 0.25 * cur[i + 1].y, Point::NO_PRESSURE);
+            }
+        }
+        cur.swap(nxt);
+    }
+
+    // Soften pen-down / pen-up endpoint spike by linear extrapolation from nearby smoothed interior points.
+    if (n >= 6) {
+        const double ex0 = cur[2].x - (cur[4].x - cur[2].x);
+        const double ey0 = cur[2].y - (cur[4].y - cur[2].y);
+        if (pointDist(cur[0], Point(ex0, ey0)) <= 12.0) {
+            cur[0] = Point(0.35 * cur[0].x + 0.65 * ex0, 0.35 * cur[0].y + 0.65 * ey0, Point::NO_PRESSURE);
+        }
+        const double ex1 = cur[n - 3].x + (cur[n - 3].x - cur[n - 5].x);
+        const double ey1 = cur[n - 3].y + (cur[n - 3].y - cur[n - 5].y);
+        if (pointDist(cur[n - 1], Point(ex1, ey1)) <= 12.0) {
+            cur[n - 1] = Point(0.35 * cur[n - 1].x + 0.65 * ex1, 0.35 * cur[n - 1].y + 0.65 * ey1, Point::NO_PRESSURE);
+        }
+    }
+    return cur;
+}
+
+bool computeLinePcaEndpoints(const std::vector<Point>& pts, size_t lo, size_t hiInclusive, Point& outStart,
+                             Point& outEnd, double& outUx, double& outUy) {
+    if (hiInclusive <= lo) return false;
+    const size_t count = hiInclusive - lo + 1;
+    double cx = 0.0, cy = 0.0;
+    for (size_t i = lo; i <= hiInclusive; ++i) {
+        cx += pts[i].x;
+        cy += pts[i].y;
+    }
+    cx /= static_cast<double>(count);
+    cy /= static_cast<double>(count);
+    double xx = 0.0, yy = 0.0, xy = 0.0;
+    for (size_t i = lo; i <= hiInclusive; ++i) {
+        const double dx = pts[i].x - cx;
+        const double dy = pts[i].y - cy;
+        xx += dx * dx;
+        yy += dy * dy;
+        xy += dx * dy;
+    }
+    const double theta = 0.5 * std::atan2(2.0 * xy, xx - yy);
+    double ux = std::cos(theta);
+    double uy = std::sin(theta);
+    // Align direction from first point to last point
+    const double chordX = pts[hiInclusive].x - pts[lo].x;
+    const double chordY = pts[hiInclusive].y - pts[lo].y;
+    if (chordX * ux + chordY * uy < 0.0) {
+        ux = -ux;
+        uy = -uy;
+    }
+    const double t0 = (pts[lo].x - cx) * ux + (pts[lo].y - cy) * uy;
+    const double t1 = (pts[hiInclusive].x - cx) * ux + (pts[hiInclusive].y - cy) * uy;
+    outStart = Point(cx + t0 * ux, cy + t0 * uy, Point::NO_PRESSURE);
+    outEnd = Point(cx + t1 * ux, cy + t1 * uy, Point::NO_PRESSURE);
+    outUx = ux;
+    outUy = uy;
+    return true;
+}
+
+bool isOneSidedArcOrWave(const std::vector<Point>& pts, size_t lo, size_t hiInclusive, const Point& p0, double ux,
+                         double uy, double chord) {
+    if (hiInclusive <= lo + 3) return false;
+    // Measure signed deviations against the TRUE endpoint chord (not the PCA axis, which shifts into an arc's belly).
+    const double cdx = pts[hiInclusive].x - pts[lo].x;
+    const double cdy = pts[hiInclusive].y - pts[lo].y;
+    const double clen = std::hypot(cdx, cdy);
+    const double axX = (clen > 1e-4) ? (cdx / clen) : ux;
+    const double axY = (clen > 1e-4) ? (cdy / clen) : uy;
+    const Point origin = (clen > 1e-4) ? pts[lo] : p0;
+    const double nx = -axY;
+    const double ny = axX;
+
+    double signedSum = 0.0;
+    int posCnt = 0, negCnt = 0;
+    double firstHalfSum = 0.0, secondHalfSum = 0.0;
+    int firstHalfCnt = 0, secondHalfCnt = 0;
+    const size_t mid = lo + (hiInclusive - lo) / 2;
+    const size_t interior = (hiInclusive - lo) > 1 ? (hiInclusive - lo - 1) : 1;
+    for (size_t i = lo + 1; i < hiInclusive; ++i) {
+        const double s = (pts[i].x - origin.x) * nx + (pts[i].y - origin.y) * ny;
+        signedSum += s;
+        if (s > 0.35) ++posCnt;
+        else if (s < -0.35) ++negCnt;
+        if (i <= mid) {
+            firstHalfSum += s;
+            ++firstHalfCnt;
+        } else {
+            secondHalfSum += s;
+            ++secondHalfCnt;
+        }
+    }
+    const double meanSigned = signedSum / static_cast<double>(interior);
+    const double sameSideRatio =
+            static_cast<double>(std::max(posCnt, negCnt)) / static_cast<double>(std::max(1, posCnt + negCnt));
+    // Guard A: deliberate single-sided curve such as '(', 'C', shallow crescent
+    if (sameSideRatio >= 0.78 && std::abs(meanSigned) > std::max(2.6, chord * 0.032)) {
+        return true;
+    }
+    // Guard C: deliberate S-wave / tilde '~'
+    if (firstHalfCnt >= 2 && secondHalfCnt >= 2) {
+        const double m1 = firstHalfSum / static_cast<double>(firstHalfCnt);
+        const double m2 = secondHalfSum / static_cast<double>(secondHalfCnt);
+        const double waveThr = std::max(2.5, chord * 0.028);
+        if ((m1 > waveThr && m2 < -waveThr) || (m1 < -waveThr && m2 > waveThr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tryFitStraightLine(const std::vector<Point>& rawPts, const std::vector<Point>& smoothPts, Point& outStart,
+                        Point& outEnd, double& outMaxPerp) {
+    if (smoothPts.size() < 2 || rawPts.size() < 2) return false;
+    Point fitStart{}, fitEnd{};
+    double ux = 1.0, uy = 0.0;
+    if (!computeLinePcaEndpoints(smoothPts, 0, smoothPts.size() - 1, fitStart, fitEnd, ux, uy)) {
+        return false;
+    }
+    const double chord = pointDist(fitStart, fitEnd);
+    if (chord < 16.0) return false;
+    const double smoothLen = polylineLength(smoothPts);
+    const double rawLen = polylineLength(rawPts);
+    if (smoothLen > chord * 1.18 || rawLen > chord * 2.40) return false;
+
+    double smoothMaxPerp = 0.0;
+    double smoothSq = 0.0;
+    for (const auto& p: smoothPts) {
+        const double d = pointLineDist(p, fitStart, fitEnd);
+        smoothMaxPerp = std::max(smoothMaxPerp, d);
+        smoothSq += d * d;
+    }
+    const double smoothRms = std::sqrt(smoothSq / static_cast<double>(smoothPts.size()));
+    if (smoothMaxPerp > std::max(7.0, chord * 0.085) || smoothRms > std::max(3.8, chord * 0.045)) {
+        return false;
+    }
+
+    double rawMaxPerp = 0.0;
+    for (const auto& p: rawPts) {
+        rawMaxPerp = std::max(rawMaxPerp, pointLineDist(p, fitStart, fitEnd));
+    }
+    if (rawMaxPerp > std::max(11.0, chord * 0.135)) return false;
+
+    // Guard A & C: reject intentional curves / parens / tildes while accepting symmetric hand tremor.
+    if (isOneSidedArcOrWave(smoothPts, 0, smoothPts.size() - 1, fitStart, ux, uy, chord)) {
+        return false;
+    }
+
+    // Guard B: macro-segment turn rejection protects sqrt, checkmark, '1'/'7', 'L'.
+    const double macroStep = std::max(10.0, chord * 0.15);
     double prevDx = 0.0, prevDy = 0.0, prevLen = 0.0;
     size_t anchor = 0;
-    for (size_t i = 1; i < pts.size(); ++i) {
-        const double sdx = pts[i].x - pts[anchor].x;
-        const double sdy = pts[i].y - pts[anchor].y;
+    for (size_t i = 1; i < smoothPts.size(); ++i) {
+        const double sdx = smoothPts[i].x - smoothPts[anchor].x;
+        const double sdy = smoothPts[i].y - smoothPts[anchor].y;
         const double slen = std::hypot(sdx, sdy);
-        if (slen < 5.0) continue;
-        if (prevLen >= 5.0) {
-            const double cosAng = (sdx * prevDx + sdy * prevDy) / (slen * prevLen);
-            if (cosAng < 0.20) return false;
+        if (slen < macroStep && i + 1 < smoothPts.size()) continue;
+        if (slen >= 4.0) {
+            if (prevLen >= 4.0) {
+                const double cosAng = (sdx * prevDx + sdy * prevDy) / (slen * prevLen);
+                if (cosAng < 0.38) return false;
+            }
+            prevDx = sdx;
+            prevDy = sdy;
+            prevLen = slen;
+            anchor = i;
         }
-        prevDx = sdx;
-        prevDy = sdy;
-        prevLen = slen;
-        anchor = i;
+    }
+    // Check head and tail sub-segments against main axis (<= 48 deg) to catch small hooks.
+    const double endSpan = std::clamp(chord * 0.16, 8.0, 22.0);
+    size_t headIdx = 1;
+    while (headIdx + 1 < smoothPts.size() && pointDist(smoothPts.front(), smoothPts[headIdx]) < endSpan) {
+        ++headIdx;
+    }
+    size_t tailIdx = smoothPts.size() - 2;
+    while (tailIdx > 0 && pointDist(smoothPts.back(), smoothPts[tailIdx]) < endSpan) {
+        --tailIdx;
+    }
+    const double headAng = radToDeg(angleBetweenVecs(smoothPts[headIdx].x - smoothPts.front().x,
+                                                     smoothPts[headIdx].y - smoothPts.front().y, ux, uy));
+    const double tailAng = radToDeg(angleBetweenVecs(smoothPts.back().x - smoothPts[tailIdx].x,
+                                                     smoothPts.back().y - smoothPts[tailIdx].y, ux, uy));
+    if (headAng > 48.0 || tailAng > 48.0) {
+        return false;
     }
 
-    outStart = Point(p0.x, p0.y, Point::NO_PRESSURE);
-    outEnd = snapLineEndAngle(outStart, p1, 4.0, 2.5);
-    outMaxPerp = maxPerp;
+    outStart = fitStart;
+    outEnd = snapLineEndAngle(outStart, fitEnd, 4.0, 2.5);
+    outMaxPerp = smoothMaxPerp;
     return true;
 }
 
@@ -231,39 +423,47 @@ bool tryFitSingleStrokeArrow(const std::vector<Point>& pts, Point& outStart, Poi
     const double totalLen = polylineLength(pts);
     if (pts.size() < 8 || totalLen < 30.0) return false;
 
-    // Build cumulative arc lengths
     std::vector<double> arc(pts.size(), 0.0);
     for (size_t i = 1; i < pts.size(); ++i) {
         arc[i] = arc[i - 1] + pointDist(pts[i - 1], pts[i]);
     }
 
-    // Find the best stem end / arrow tip; allow lower frac & longer tailSpan so
-    // both single-barb hooks and double-wing retrace arrows (stem->tip->w1->tip->w2) match.
     size_t bestIdx = 0;
     double bestTurnScore = -1.0;
+    Point bestStart{};
     for (size_t i = 2; i + 2 < pts.size(); ++i) {
         const double frac = arc[i] / totalLen;
-        if (frac < 0.50 || frac > 0.94) continue;
+        if (frac < 0.45 || frac > 0.95) continue;
         const double stemLen = pointDist(pts.front(), pts[i]);
         if (stemLen < 22.0) continue;
 
-        // Check stem straightness
+        Point stemFitStart{}, stemFitEnd{};
+        double sux = 1.0, suy = 0.0;
+        if (!computeLinePcaEndpoints(pts, 0, i, stemFitStart, stemFitEnd, sux, suy)) continue;
+
+        // Check stem straightness on smoothed points (tolerates strong jitter while keeping bent stems out).
         double stemMaxPerp = 0.0;
-        for (size_t k = 1; k < i; ++k) {
-            stemMaxPerp = std::max(stemMaxPerp, pointLineDist(pts[k], pts.front(), pts[i]));
+        double stemSq = 0.0;
+        for (size_t k = 0; k <= i; ++k) {
+            const double d = pointLineDist(pts[k], stemFitStart, stemFitEnd);
+            stemMaxPerp = std::max(stemMaxPerp, d);
+            stemSq += d * d;
         }
-        if (stemMaxPerp > std::max(5.5, stemLen * 0.085)) continue;
+        const double stemRms = std::sqrt(stemSq / static_cast<double>(i + 1));
+        if (stemMaxPerp > std::max(7.2, stemLen * 0.095) || stemRms > std::max(4.0, stemLen * 0.052)) continue;
         const double stemArc = arc[i];
-        if (stemArc > stemLen * 1.16) continue;
+        if (stemArc > stemLen * 1.18) continue;
+        if (isOneSidedArcOrWave(pts, 0, i, stemFitStart, sux, suy, stemLen)) continue;
 
-        const double fdx = pts[i].x - pts.front().x;
-        const double fdy = pts[i].y - pts.front().y;
-        const double ux = fdx / stemLen;
-        const double uy = fdy / stemLen;
+        const double fdx = pts[i].x - stemFitStart.x;
+        const double fdy = pts[i].y - stemFitStart.y;
+        const double flen = std::hypot(fdx, fdy);
+        if (flen < 20.0) continue;
+        const double ux = fdx / flen;
+        const double uy = fdy / flen;
         const double tailSpan = totalLen - arc[i];
-        if (tailSpan < 6.0 || tailSpan > stemLen * 0.90) continue;
+        if (tailSpan < 5.5 || tailSpan > stemLen * 1.05) continue;
 
-        // Scan entire tail so double-wing retraces (whose midpoint returns to the tip) still locate the wing tip.
         size_t farIdx = i;
         double maxWingDist = 0.0;
         double maxFwdOvershoot = 0.0;
@@ -280,26 +480,28 @@ bool tryFitSingleStrokeArrow(const std::vector<Point>& pts, Point& outStart, Poi
                 maxFwdOvershoot = fwdProj;
             }
         }
-        const double maxAllowedWing = std::max(26.0, stemLen * 0.36);
-        if (maxWingDist < 5.0 || maxWingDist > maxAllowedWing) continue;
-        if (maxFwdOvershoot > std::max(4.5, stemLen * 0.06)) continue;
+        const double maxAllowedWing = std::max(30.0, stemLen * 0.42);
+        if (maxWingDist < 5.2 || maxWingDist > maxAllowedWing) continue;
+        if (maxFwdOvershoot > std::max(7.0, stemLen * 0.09)) continue;
 
         const double tdx = pts[farIdx].x - pts[i].x;
         const double tdy = pts[farIdx].y - pts[i].y;
         const double turnDeg = radToDeg(angleBetweenVecs(fdx, fdy, tdx, tdy));
-        // Arrow head barb folds sharply backwards: 112 deg .. 170 deg from stem direction
-        if (turnDeg >= 112.0 && turnDeg <= 170.0) {
-            const double score = maxWingDist - stemMaxPerp * 2.0 - std::max(0.0, maxFwdOvershoot) * 3.0 +
-                                 ((pts[i].x - pts.front().x) * ux + (pts[i].y - pts.front().y) * uy) * 0.15;
+        const double wingPerp = pointLineDist(pts[farIdx], stemFitStart, pts[i]);
+        // Allow slightly wider barb angles (102..176 deg) while blocking straight-line micro-backtracking.
+        if (turnDeg >= 102.0 && turnDeg <= 176.0 && (turnDeg <= 170.0 || wingPerp >= 3.0)) {
+            const double score = maxWingDist - stemMaxPerp * 1.7 - std::max(0.0, maxFwdOvershoot) * 2.5 +
+                                 ((pts[i].x - stemFitStart.x) * ux + (pts[i].y - stemFitStart.y) * uy) * 0.14;
             if (score > bestTurnScore) {
                 bestTurnScore = score;
                 bestIdx = i;
+                bestStart = stemFitStart;
             }
         }
     }
 
     if (bestIdx == 0) return false;
-    const Point start(pts.front().x, pts.front().y, Point::NO_PRESSURE);
+    const Point start = bestStart;
     const Point tip = snapLineEndAngle(start, pts[bestIdx], 4.5, 2.5);
     const double stemLen = pointDist(start, tip);
     if (stemLen < 22.0) return false;
@@ -958,12 +1160,13 @@ auto ShapeRecognizer::recognizeFull(const Stroke* raw, double strokeMinSize) con
         return res;
     }
 
-    // 1. Single-stroke directional arrow (before self-intersection rejection so
-    // double-wing retraces with slight jitter along the wing don't get discarded as scribbles)
+    const std::vector<Point> smoothPts = denoiseOpenStrokePreservingCusps(pts);
+
+    // 1. Single-stroke directional arrow on cusp-preserved denoised stroke
     {
         Point s{}, tip{};
         double wingLen = 0.0;
-        if (tryFitSingleStrokeArrow(pts, s, tip, wingLen)) {
+        if (tryFitSingleStrokeArrow(smoothPts, s, tip, wingLen)) {
             res.kind = Kind::Arrow;
             res.anchorStart = s;
             res.anchorEnd = tip;
@@ -973,16 +1176,16 @@ auto ShapeRecognizer::recognizeFull(const Stroke* raw, double strokeMinSize) con
         }
     }
 
-    // 2. Reject complex handwriting / scribbles with multiple interior crossings
-    if (countInteriorSelfIntersections(pts) >= 2) {
+    // 2. Reject complex handwriting / scribbles using denoised points so micro-jitter loops never trigger false rejects
+    if (countInteriorSelfIntersections(smoothPts) >= 2) {
         return res;
     }
 
-    // 3. Straight line
+    // 3. Straight line (PCA-fitted with curve/wave/hook protection)
     {
         Point s{}, e{};
         double maxPerp = 0.0;
-        if (tryFitStraightLine(pts, s, e, maxPerp)) {
+        if (tryFitStraightLine(pts, smoothPts, s, e, maxPerp)) {
             res.kind = Kind::Line;
             res.anchorStart = s;
             res.anchorEnd = e;

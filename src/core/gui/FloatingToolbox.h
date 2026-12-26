@@ -119,6 +119,7 @@ private:
     double snapFromY = 0.0;
     double snapToX = 0.0;
     double snapToY = 0.0;
+    bool snapFadeOpacity = false;
 
     std::function<void()> onUndockCallback;
 };

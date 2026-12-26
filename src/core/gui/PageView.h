@@ -327,6 +327,11 @@ private:
     double readerPressX = 0.0;
     double readerPressY = 0.0;
 
+    // Margin AI sparkle anchor hover/open state (draws soft dashed anchor box + Bezier guide line)
+    std::string hoveredStickyNoteId;
+    std::string openStickyNoteId;
+
     bool tryDirectJumpLinkAt(double pageX, double pageY);
+    std::string hitTestStickyNoteId(double pageX, double pageY) const;
     void paintStickyNotesAndAltOverlay(cairo_t* cr) const;
 };

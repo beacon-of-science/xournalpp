@@ -24,6 +24,48 @@ void xoj::view::StrokeViewHelper::pathToCairo(cairo_t* cr, const std::vector<Poi
     }
 }
 
+namespace {
+// Progressive axis snap weight: 0..2 deg -> 1.0, 2..6 deg -> smoothstep 1..0, >=6 deg -> 0.0
+double computeProgressiveAxisSnapWeight(double offAxisDeg) {
+    const double d = std::abs(offAxisDeg);
+    if (d <= 2.0) {
+        return 1.0;
+    }
+    if (d >= 6.0) {
+        return 0.0;
+    }
+    const double t = (d - 2.0) / 4.0;
+    return 1.0 - t * t * (3.0 - 2.0 * t);
+}
+
+void snapUnitAxisProgressive(double& ux, double& uy) {
+    const double angDeg = std::atan2(uy, ux) * 180.0 / M_PI;
+    const double absDeg = std::abs(angDeg);
+    const double horizOff = std::min(absDeg, std::abs(180.0 - absDeg));
+    const double vertOff = std::abs(absDeg - 90.0);
+    if (horizOff < 6.0) {
+        const double w = computeProgressiveAxisSnapWeight(horizOff);
+        const double targetX = (ux >= 0.0) ? 1.0 : -1.0;
+        const double targetY = 0.0;
+        ux = ux + w * (targetX - ux);
+        uy = uy + w * (targetY - uy);
+    } else if (vertOff < 6.0) {
+        const double w = computeProgressiveAxisSnapWeight(vertOff);
+        const double targetX = 0.0;
+        const double targetY = (uy >= 0.0) ? 1.0 : -1.0;
+        ux = ux + w * (targetX - ux);
+        uy = uy + w * (targetY - uy);
+    } else {
+        return;
+    }
+    const double norm = std::hypot(ux, uy);
+    if (norm > 1e-6) {
+        ux /= norm;
+        uy /= norm;
+    }
+}
+}  // namespace
+
 std::vector<Point> xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(const std::vector<Point>& raw,
                                                                                 double strokeWidth, bool isFinal) {
     if (raw.empty()) {
@@ -76,16 +118,25 @@ std::vector<Point> xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
         const double weightedX = (sumLen > 1e-6) ? (sumWx / sumLen) : (0.5 * (S.x + E.x));
         const double weightedY = (sumLen > 1e-6) ? (sumWy / sumLen) : (0.5 * (S.y + E.y));
         const double absAng = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
+        const double horizOffDeg = std::min(absAng, std::abs(180.0 - absAng));
+        const double vertOffDeg = std::abs(absAng - 90.0);
         const double axisDevTol = std::max(4.5, strokeWidth * 0.42);
-        const double axisSpanLimit = std::max(7.0, strokeWidth * 0.90);
 
-        if ((absAng <= 5.5 || absAng >= 174.5) && maxPerpDev <= axisDevTol && std::abs(dy) <= axisSpanLimit) {
-            return {Point(S.x, weightedY, Point::NO_PRESSURE), Point(E.x, weightedY, Point::NO_PRESSURE)};
+        if (maxPerpDev <= axisDevTol) {
+            if (horizOffDeg < 6.0) {
+                const double w = computeProgressiveAxisSnapWeight(horizOffDeg);
+                const double y0 = S.y + w * (weightedY - S.y);
+                const double y1 = E.y + w * (weightedY - E.y);
+                return {Point(S.x, y0, Point::NO_PRESSURE), Point(E.x, y1, Point::NO_PRESSURE)};
+            }
+            if (vertOffDeg < 6.0) {
+                const double w = computeProgressiveAxisSnapWeight(vertOffDeg);
+                const double x0 = S.x + w * (weightedX - S.x);
+                const double x1 = E.x + w * (weightedX - E.x);
+                return {Point(x0, S.y, Point::NO_PRESSURE), Point(x1, E.y, Point::NO_PRESSURE)};
+            }
         }
-        if (std::abs(absAng - 90.0) <= 5.5 && maxPerpDev <= axisDevTol && std::abs(dx) <= axisSpanLimit) {
-            return {Point(weightedX, S.y, Point::NO_PRESSURE), Point(weightedX, E.y, Point::NO_PRESSURE)};
-        }
-        if (maxPerpDev <= std::max(3.2, strokeWidth * 0.30)) {
+        if (maxPerpDev <= std::max(3.6, strokeWidth * 0.34)) {
             return {Point(S.x, S.y, Point::NO_PRESSURE), Point(E.x, E.y, Point::NO_PRESSURE)};
         }
     }
@@ -93,33 +144,23 @@ std::vector<Point> xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
     // 2. Curved / multi-turn flat stroke: stabilize head and tail leads (>= 0.65 * width)
     // so CAIRO_LINE_CAP_BUTT never suffers wrist-jitter diagonal cuts or round-join bulge poke-through
     const double leadLen = std::max(6.0, strokeWidth * 0.65);
-    auto snapAxisSoft = [](double& ux, double& uy) {
-        const double absDeg = std::abs(std::atan2(uy, ux) * 180.0 / M_PI);
-        if (absDeg <= 6.5) {
-            ux = 1.0;
-            uy = 0.0;
-        } else if (absDeg >= 173.5) {
-            ux = -1.0;
-            uy = 0.0;
-        } else if (std::abs(absDeg - 90.0) <= 6.5) {
-            ux = 0.0;
-            uy = (uy >= 0.0) ? 1.0 : -1.0;
-        }
-    };
 
     if (arcLen <= leadLen * 1.8) {
         if (chord >= 2.2) {
-            double ux = dx / chord;
-            double uy = dy / chord;
-            const double absDeg = std::abs(std::atan2(uy, ux) * 180.0 / M_PI);
-            const double axisSpanLimit = std::max(7.0, strokeWidth * 0.90);
-            if ((absDeg <= 5.5 || absDeg >= 174.5) && std::abs(dy) <= axisSpanLimit) {
+            const double absDeg = std::abs(std::atan2(dy, dx) * 180.0 / M_PI);
+            const double horizOffDeg = std::min(absDeg, std::abs(180.0 - absDeg));
+            const double vertOffDeg = std::abs(absDeg - 90.0);
+            if (horizOffDeg < 6.0) {
+                const double w = computeProgressiveAxisSnapWeight(horizOffDeg);
                 const double my = 0.5 * (S.y + E.y);
-                return {Point(S.x, my, Point::NO_PRESSURE), Point(E.x, my, Point::NO_PRESSURE)};
+                return {Point(S.x, S.y + w * (my - S.y), Point::NO_PRESSURE),
+                        Point(E.x, E.y + w * (my - E.y), Point::NO_PRESSURE)};
             }
-            if (std::abs(absDeg - 90.0) <= 5.5 && std::abs(dx) <= axisSpanLimit) {
+            if (vertOffDeg < 6.0) {
+                const double w = computeProgressiveAxisSnapWeight(vertOffDeg);
                 const double mx = 0.5 * (S.x + E.x);
-                return {Point(mx, S.y, Point::NO_PRESSURE), Point(mx, E.y, Point::NO_PRESSURE)};
+                return {Point(S.x + w * (mx - S.x), S.y, Point::NO_PRESSURE),
+                        Point(E.x + w * (mx - E.x), E.y, Point::NO_PRESSURE)};
             }
             return {Point(S.x, S.y, Point::NO_PRESSURE), Point(E.x, E.y, Point::NO_PRESSURE)};
         }
@@ -157,7 +198,7 @@ std::vector<Point> xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
         uhx = -1.0;
         uhy = 0.0;
     }
-    snapAxisSoft(uhx, uhy);
+    snapUnitAxisProgressive(uhx, uhy);
     const double projH = std::max(leadLen, (S.x - anchorHead.x) * uhx + (S.y - anchorHead.y) * uhy);
     const Point cleanStart(anchorHead.x + uhx * projH, anchorHead.y + uhy * projH, Point::NO_PRESSURE);
 
@@ -190,7 +231,7 @@ std::vector<Point> xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
         utx = 1.0;
         uty = 0.0;
     }
-    snapAxisSoft(utx, uty);
+    snapUnitAxisProgressive(utx, uty);
     const double projT = std::max(leadLen, (E.x - anchorTail.x) * utx + (E.y - anchorTail.y) * uty);
     const Point cleanEnd(anchorTail.x + utx * projT, anchorTail.y + uty * projT, Point::NO_PRESSURE);
 

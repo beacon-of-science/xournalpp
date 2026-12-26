@@ -47,6 +47,7 @@ public:
     void setModeIsDock(bool isDock);
     void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
     void refreshForDpiAndWidth(int viewportWidth = -1);
+    void setRightOverlayInsetPx(int insetPx);
     void notifySaveState(bool isSaved, bool hasDiskPath, bool animateCheck = false);
     void syncPaperThemeVisuals();
     void setDisplayState(DisplayState state);
@@ -82,6 +83,8 @@ private:
     // Compact state widgets
     GtkWidget* compactBox = nullptr;
     GtkWidget* compactExpandBtn = nullptr;
+    GtkWidget* compactJumpBackRevealer = nullptr;
+    GtkWidget* compactJumpBackBtn = nullptr;
     GtkWidget* compactPageBtn = nullptr;
     GtkWidget* compactPageStack = nullptr;
     GtkWidget* compactPageLabel = nullptr;
@@ -102,6 +105,7 @@ private:
     GtkWidget* saveBtn = nullptr;
     GtkWidget* saveIconArea = nullptr;
     GtkWidget* saveLabel = nullptr;
+    GtkWidget* jumpBackRevealer = nullptr;
     GtkWidget* jumpBackBtn = nullptr;
     GtkWidget* btnPrev = nullptr;
     GtkWidget* btnNext = nullptr;
@@ -139,6 +143,7 @@ private:
     std::array<GtkWidget*, 4> paperRowBtns{};
 
     int lastViewportWidth = -1;
+    int externalRightInsetPx = -1;
     bool syncingFitWidth = false;
     guint jumpBackTimerId = 0;
     size_t jumpBackTargetPage = 0;

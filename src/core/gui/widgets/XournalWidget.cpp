@@ -424,7 +424,7 @@ static auto gtk_xournal_draw(GtkWidget* widget, cairo_t* cr) -> gboolean {
     const gint64 drawEndUs = g_get_monotonic_time();
     const gint64 drawCostUs = drawEndUs - drawStartUs;
     if (xournal->layout) {
-        xournal->layout->notifyDrawCompleted(drawEndUs, drawCostUs);
+        xournal->layout->notifyDrawCompleted(drawStartUs, drawEndUs, drawCostUs);
     }
     ScrollProfiler::instance().record(ScrollProfileEvent::DrawEnd, curV, static_cast<double>(drawCostUs),
                                       static_cast<int>(pages.size()));

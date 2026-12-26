@@ -17,6 +17,7 @@
 #include "control/tools/SnapToGridInputHandler.h"  // for SnapToGridInputHan...
 #include "control/zoom/ZoomControl.h"              // for ZoomControl
 #include "gui/Layout.h"                            // for Layout
+#include "gui/MainWindow.h"                        // for MainWindow
 #include "gui/PageView.h"                          // for XojPageView
 #include "gui/XournalView.h"                       // for XournalView
 #include "gui/XournalppCursor.h"                   // for XournalppCursor
@@ -516,6 +517,9 @@ void EditSelection::mouseUp() {
     updateMatrix();
     if (wasEdgePanning) {
         this->ensureWithinVisibleArea();
+    }
+    if (auto* mw = this->view->getXournal()->getControl()->getWindow()) {
+        mw->syncLassoAiActionBar();
     }
 }
 
@@ -1032,6 +1036,19 @@ auto EditSelection::getSelectionTypeForPos(double x, double y, double zoom) -> C
  * Paints the selection to cr, with the given zoom factor. The coordinates of cr
  * should be relative to the provided view by getView() (use translateEvent())
  */
+void EditSelection::paintElementsOnly(cairo_t* cr, double zoom) {
+    cairo_save(cr);
+    if (std::abs(this->rotation) > std::numeric_limits<double>::epsilon()) {
+        double rx = (snappedBounds.x + snappedBounds.width / 2) * zoom;
+        double ry = (snappedBounds.y + snappedBounds.height / 2) * zoom;
+        cairo_translate(cr, rx, ry);
+        cairo_rotate(cr, this->rotation);
+        cairo_translate(cr, -rx, -ry);
+    }
+    this->contents->paint(cr, this->x, this->y, this->rotation, this->width, this->height, zoom);
+    cairo_restore(cr);
+}
+
 void EditSelection::paint(cairo_t* cr, double zoom) {
     double x = this->x;
     double y = this->y;
