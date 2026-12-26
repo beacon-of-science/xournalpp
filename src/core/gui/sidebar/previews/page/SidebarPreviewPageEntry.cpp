@@ -22,7 +22,10 @@ void SidebarPreviewPageEntry::updateSize() {
 
 SidebarPreviewPageEntry::~SidebarPreviewPageEntry() {
     GtkWidget* w = this->getWidget();
-    gtk_fixed_remove(GTK_FIXED(gtk_widget_get_parent(w)), w);
+    GtkWidget* parent = w ? gtk_widget_get_parent(w) : nullptr;
+    if (parent && GTK_IS_FIXED(parent)) {
+        gtk_fixed_remove(GTK_FIXED(parent), w);
+    }
 }
 
 auto SidebarPreviewPageEntry::getRenderType() const -> PreviewRenderType { return RENDER_TYPE_PAGE_PREVIEW; }

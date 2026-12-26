@@ -15,6 +15,7 @@
 #include "gui/PageView.h"                         // for XojPageView
 #include "gui/XournalView.h"                      // for XournalView
 #include "model/Element.h"                        // for Element, Element::I...
+#include "model/Image.h"                          // for Image
 #include "model/Layer.h"                          // for Layer
 #include "model/LineStyle.h"                      // for LineStyle
 #include "model/Stroke.h"                         // for Stroke, StrokeTool...
@@ -47,6 +48,7 @@ using xoj::util::Rectangle;
 EditSelectionContents::EditSelectionContents(Rectangle<double> bounds, Rectangle<double> snappedBounds,
                                              const PageRef& sourcePage, Layer* sourceLayer, XojPageView* sourceView):
         originalBounds(bounds),
+        originalSnappedBounds(snappedBounds),
         lastBounds(bounds),
         lastSnappedBounds(snappedBounds),
         sourcePage(sourcePage),
@@ -284,6 +286,20 @@ auto EditSelectionContents::setColor(Color color) -> UndoActionPtr {
     return nullptr;
 }
 
+bool EditSelectionContents::setImageOpacity(double opacity) {
+    bool changed = false;
+    for (Element* e: this->selected) {
+        if (e && e->getType() == ELEMENT_IMAGE) {
+            static_cast<Image*>(e)->setOpacity(opacity);
+            changed = true;
+        }
+    }
+    if (changed) {
+        this->deleteViewBuffer();
+    }
+    return changed;
+}
+
 /**
  * Fills the undo item if the selection is deleted
  * the selection is cleared after
@@ -324,14 +340,21 @@ void EditSelectionContents::deleteViewBuffer() {
 
 InsertionOrder EditSelectionContents::makeMoveEffective(const xoj::util::Rectangle<double>& bounds,
                                                         const xoj::util::Rectangle<double>& snappedBounds) {
-    double fx = bounds.width / this->originalBounds.width;
-    double fy = bounds.height / this->originalBounds.height;
+    // Prefer snappedBounds for scale ratio so the 12pt padding does not skew flips or small selections.
+    const bool useSnappedScale = (snappedBounds.width != 0.0 && snappedBounds.height != 0.0 &&
+                                  this->originalSnappedBounds.width > 1e-6 && this->originalSnappedBounds.height > 1e-6);
+    double fx = useSnappedScale ? (snappedBounds.width / this->originalSnappedBounds.width)
+                                : (bounds.width / this->originalBounds.width);
+    double fy = useSnappedScale ? (snappedBounds.height / this->originalSnappedBounds.height)
+                                : (bounds.height / this->originalBounds.height);
 
-    bool scale = (bounds.width != this->originalBounds.width || bounds.height != this->originalBounds.height);
+    bool scale = (std::abs(fx - 1.0) > 1e-9 || std::abs(fy - 1.0) > 1e-9);
     bool rotate = (std::abs(this->rotation) > std::numeric_limits<double>::epsilon());
 
-    double mx = bounds.x - this->originalBounds.x;
-    double my = bounds.y - this->originalBounds.y;
+    double mx = useSnappedScale ? (snappedBounds.x - this->originalSnappedBounds.x) : (bounds.x - this->originalBounds.x);
+    double my = useSnappedScale ? (snappedBounds.y - this->originalSnappedBounds.y) : (bounds.y - this->originalBounds.y);
+    double sx0 = useSnappedScale ? snappedBounds.x : bounds.x;
+    double sy0 = useSnappedScale ? snappedBounds.y : bounds.y;
 
     bool move = mx != 0 || my != 0;
 
@@ -340,7 +363,7 @@ InsertionOrder EditSelectionContents::makeMoveEffective(const xoj::util::Rectang
             e->move(mx, my);
         }
         if (scale) {
-            e->scale(bounds.x, bounds.y, fx, fy, 0, this->restoreLineWidth);
+            e->scale(sx0, sy0, fx, fy, 0, this->restoreLineWidth);
         }
         if (rotate) {
             e->rotate(snappedBounds.x + this->lastSnappedBounds.width / 2,
@@ -468,7 +491,11 @@ void EditSelectionContents::paint(cairo_t* cr, double x, double y, double rotati
         cairo_scale(cr2, zoom, zoom);
 
         xoj::view::ElementContainerView view(this);
-        view.draw(xoj::view::Context::createDefault(cr2));
+        auto drawCtx = xoj::view::Context::createDefault(cr2);
+        if (this->sourcePage) {
+            drawCtx.highlighterOperator = this->sourcePage->getHighlighterOperator();
+        }
+        view.draw(drawCtx);
 
         cairo_destroy(cr2);
     }

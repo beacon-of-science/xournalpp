@@ -104,6 +104,8 @@ private:
     void setBgPdf(size_t pageno) override;
     void loadBgPdf(bool attach, const fs::path& filename) override;
     void addLayer(const std::optional<std::string_view>& name) override;
+    void setLayerOpacity(double opacity) override;
+    void setLayerLocked(bool locked) override;
     void finalizeLayer() override;
     void addStroke(StrokeTool tool, Color color, double width, int fill, StrokeCapStyle capStyle,
                    const LineStyle& lineStyle, fs::path filename, size_t timestamp) override;
@@ -117,6 +119,7 @@ private:
                         std::optional<xoj::util::Size<double>> size) override;
     void addImage(xoj::util::Matrix matrix) override;
     void setImageData(std::string data) override;
+    void setImageOpacity(double opacity) override;
     void setImageAttachment(const fs::path& filename) override;
     void finalizeImage() override;
     void addTexImageLegacy(double left, double top, double right, double bottom, std::string text,

@@ -90,6 +90,7 @@ protected:
      * @brief 	Toggle shift and control modifiers depending on initial drawing direction.
      */
     void modifyModifiersByDrawDir(double width, double height, double zoom, bool changeCursor = true);
+    double lastZoom = 1.0;
 
 protected:
     std::vector<Point> shape;

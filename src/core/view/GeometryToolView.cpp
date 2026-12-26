@@ -62,7 +62,8 @@ void GeometryToolView::showTextCenteredAndRotated(cairo_t* cr, const std::string
 
     cairo_rotate(cr, rad(angle));
     cairo_rel_move_to(cr, -dx, -dy);
-    cairo_text_path(cr, text.c_str());
+    // Use solid fill instead of hollow stroked outlines so scale numbers stay crisp at every zoom level
+    cairo_show_text(cr, text.c_str());
 }
 
 void GeometryToolView::zoomChanged() {

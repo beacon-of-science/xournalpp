@@ -723,9 +723,10 @@ void Layout::computePrecalculated() {
                      std::back_inserter(pc.stretchableVerticalPixelsAfterRow));
 
     auto* settings = view->getControl()->getSettings();
-    // Reserve constant DPI-scaled top clearance so floating pill/mini ink bar never overlap line 1
-    // and switching between Reading and Handwriting causes 0.0 px PDF jump.
-    pc.paddingTop = XOURNAL_PADDING + StudioDpi::dp(64.0, view->getWidget());
+    MainWindow* win = view->getControl()->getWindow();
+    const int topClearance = (win && !win->isFocusMode()) ? StudioDpi::dp(58.0, view->getWidget())
+                                                          : StudioDpi::dp(16.0, view->getWidget());
+    pc.paddingTop = XOURNAL_PADDING + topClearance;
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {
         pc.paddingTop += round_cast<int>(gtk_adjustment_get_page_size(scrollHandling->getVertical()));

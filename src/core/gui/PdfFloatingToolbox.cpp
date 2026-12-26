@@ -153,18 +153,30 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
                          this);
         gtk_box_pack_start(GTK_BOX(hlInner), this->hlColorDot, FALSE, FALSE, 0);
         gtk_container_add(GTK_CONTAINER(this->btnHl), hlInner);
-        gtk_widget_set_tooltip_text(this->btnHl, "文本高亮（右键更换高亮颜色或调整按钮顺序）");
+        gtk_widget_set_tooltip_text(this->btnHl, "文本高亮（点击右侧色点换色，右键可调整按钮顺序）");
 
         gtk_widget_add_events(this->btnHl, GDK_BUTTON_PRESS_MASK);
-        auto onHlRightClick = +[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
-            if (!ev || ev->button != 3) {
+        auto onHlClick = +[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
+            if (!ev) {
                 return FALSE;
             }
             auto* self = static_cast<PdfFloatingToolbox*>(p);
-            self->openHighlightColorMenu(w, reinterpret_cast<const GdkEvent*>(ev));
-            return TRUE;
+            if (ev->button == 3) {
+                self->openHighlightColorMenu(w, reinterpret_cast<const GdkEvent*>(ev));
+                return TRUE;
+            }
+            if (ev->button == 1 && self->hlColorDot) {
+                // Allow touch/stylus users to tap the right-side color dot directly to pick highlight color
+                GtkAllocation btnAlloc{};
+                gtk_widget_get_allocation(w, &btnAlloc);
+                if (ev->x >= btnAlloc.width - 22.0) {
+                    self->openHighlightColorMenu(w, reinterpret_cast<const GdkEvent*>(ev));
+                    return TRUE;
+                }
+            }
+            return FALSE;
         };
-        g_signal_connect(this->btnHl, "button-press-event", G_CALLBACK(onHlRightClick), this);
+        g_signal_connect(this->btnHl, "button-press-event", G_CALLBACK(onHlClick), this);
     }
 
     if (GTK_IS_BIN(this->floatingToolbox)) {
@@ -176,6 +188,9 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     applyPillOrder();
     refreshDpiMetrics();
     gtk_widget_show_all(this->pillBox);
+    gtk_widget_set_opacity(this->floatingToolbox, 0.0);
+    gtk_widget_hide(this->floatingToolbox);
+    gtk_widget_set_no_show_all(this->floatingToolbox, TRUE);
 
     this->clearSelection();
     this->hide();
@@ -501,17 +516,11 @@ bool PdfFloatingToolbox::triggerAskAi(bool hideToolbox) {
         return false;
     }
     const std::string text = this->pdfElemSelection->getSelectedText();
-    if (text.empty()) {
-        return false;
-    }
-    auto* pop = this->theMainWindow->getTranslatePopover();
-    if (!pop) {
-        return false;
-    }
+    const bool isRectMode = (this->pdfElemSelection->getToolType() == ToolType::TOOL_SELECT_PDF_TEXT_RECT);
     const size_t pdfPageNr = this->pdfElemSelection->getSelectionPageNr();
     const size_t pageIdx = this->theMainWindow->getXournal()->getCurrentPage();
     const auto rects = this->pdfElemSelection->getSelectedTextRects();
-    XojPdfRectangle anchor{100.0, 100.0, 300.0, 120.0};
+    XojPdfRectangle anchor = this->pdfElemSelection->getBounds();
     if (!rects.empty()) {
         anchor = rects.front();
         for (const auto& r: rects) {
@@ -527,6 +536,23 @@ bool PdfFloatingToolbox::triggerAskAi(bool hideToolbox) {
             gtk_widget_get_ancestor(this->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
     if (scrolledWindow) {
         gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(this->overlay.get()), wx, wy, &wx, &wy);
+    }
+
+    if (isRectMode || text.empty()) {
+        if (hideToolbox) {
+            this->hide();
+        }
+        if (this->theMainWindow->triggerVisionAskForPdfRect(pageIdx, pdfPageNr, anchor, text, wx, wy)) {
+            return true;
+        }
+        if (text.empty()) {
+            return false;
+        }
+    }
+
+    auto* pop = this->theMainWindow->getTranslatePopover();
+    if (!pop) {
+        return false;
     }
     if (hideToolbox) {
         this->hide();
@@ -567,6 +593,9 @@ void PdfFloatingToolbox::openHighlightColorMenu(GtkWidget* anchorWidget, const G
         return;
     }
     GtkWidget* menu = gtk_menu_new();
+    if (this->theMainWindow && this->theMainWindow->isDarkTheme()) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(menu), "darkMode");
+    }
     struct SwCtx {
         PdfFloatingToolbox* self;
         uint32_t col;
@@ -641,9 +670,6 @@ void PdfFloatingToolbox::hide() {
                 const double ease = 1.0 - inv * inv * inv;
                 self->revealProgress = self->animFromProgress * (1.0 - ease);
                 gtk_widget_set_opacity(w, self->revealProgress);
-                if (self->overlay) {
-                    gtk_widget_queue_allocate(GTK_WIDGET(self->overlay.get()));
-                }
                 if (rawT >= 1.0) {
                     self->revealProgress = 0.0;
                     self->animTickId = 0;
@@ -667,7 +693,10 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
     const int swH = scrolledWindow ? gtk_widget_get_allocated_height(scrolledWindow) : 800;
     const int gap = StudioDpi::dp(14.0, refWin);
     const int sidePad = StudioDpi::dp(10.0, refWin);
-    const int topPad = StudioDpi::dp(8.0, refWin);
+    int topPad = StudioDpi::dp(8.0, refWin);
+    if (self->theMainWindow && self->theMainWindow->isTopPillVisible()) {
+        topPad = std::max(topPad, self->theMainWindow->getTopPillClearance() + StudioDpi::dp(6.0, refWin));
+    }
     const int botPad = StudioDpi::dp(12.0, refWin);
     const int sideGap = StudioDpi::dp(14.0, refWin);
 
@@ -734,6 +763,16 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
                 const int hudW = std::min(swW, StudioDpi::dp(420.0, refWin));
                 const int hudH = StudioDpi::dp(68.0, refWin);
                 obstacles.push_back({swW - hudW, swH - hudH, hudW, hudH});
+            }
+            if (self->theMainWindow) {
+                if (GtkWidget* lassoPill = self->theMainWindow->getLassoAiPillForTest();
+                    lassoPill && gtk_widget_get_visible(lassoPill)) {
+                    GtkAllocation la{};
+                    gtk_widget_get_allocation(lassoPill, &la);
+                    if (la.width > 0 && la.height > 0) {
+                        obstacles.push_back({la.x, la.y, la.width, la.height});
+                    }
+                }
             }
 
             const int pw = allocation->width;
@@ -816,9 +855,6 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
         sy = bottomOK ? self->position.y - allocation->height - gap : self->position.y + gap;
     }
 
-    const int slideOff = static_cast<int>(
-            std::lround((1.0 - std::clamp(self->revealProgress, 0.0, 1.0)) * StudioDpi::dp(6.0, refWin)));
-    sy += (self->lockedPlacementSide < 0) ? -slideOff : slideOff;
     sy = std::clamp(sy, topPad, std::max(topPad, swH - botPad - allocation->height));
 
     allocation->x = sx;
@@ -965,7 +1001,10 @@ void PdfFloatingToolbox::show() {
     if (this->overlay && this->floatingToolbox) {
         gtk_overlay_set_overlay_pass_through(this->overlay.get(), this->floatingToolbox, FALSE);
     }
-    gtk_widget_show_all(this->floatingToolbox);
+    gtk_widget_show(this->floatingToolbox);
+    if (this->pillBox) {
+        gtk_widget_show_all(this->pillBox);
+    }
     if (isReduceMotionEnabled() || !gtk_widget_get_realized(this->floatingToolbox)) {
         stopRevealAnim();
         this->revealProgress = 1.0;
@@ -976,6 +1015,9 @@ void PdfFloatingToolbox::show() {
     this->revealProgress = 0.0;
     this->animFromProgress = 0.0;
     gtk_widget_set_opacity(this->floatingToolbox, 0.0);
+    if (this->overlay) {
+        gtk_widget_queue_allocate(GTK_WIDGET(this->overlay.get()));
+    }
     this->animStartUs = g_get_monotonic_time();
     this->animTickId = gtk_widget_add_tick_callback(
             this->floatingToolbox,
@@ -987,9 +1029,6 @@ void PdfFloatingToolbox::show() {
                 const double ease = 1.0 - inv * inv * inv;
                 self->revealProgress = ease;
                 gtk_widget_set_opacity(w, ease);
-                if (self->overlay) {
-                    gtk_widget_queue_allocate(GTK_WIDGET(self->overlay.get()));
-                }
                 if (rawT >= 1.0) {
                     self->revealProgress = 1.0;
                     self->animTickId = 0;
@@ -1081,6 +1120,9 @@ void PdfFloatingToolbox::createStrokes(PdfMarkerStyle position, PdfMarkerStyle w
 }
 
 void PdfFloatingToolbox::switchSelectTypeCb(GtkButton* button, PdfFloatingToolbox* pft) {
+    if (!pft || !pft->pdfElemSelection) {
+        return;
+    }
     ToolType type = pft->theMainWindow->getControl()->getToolHandler()->getToolType();
 
     type = type == ToolType::TOOL_SELECT_PDF_TEXT_LINEAR ? ToolType::TOOL_SELECT_PDF_TEXT_RECT :

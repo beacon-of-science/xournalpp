@@ -48,6 +48,7 @@
 #include "control/tools/TextEditor.h"               // for TextEditor, TextE...
 #include "control/tools/VerticalToolHandler.h"      // for VerticalToolHandler
 #include "gui/FloatingToolbox.h"                    // for FloatingToolbox
+#include "gui/FloatingHud.h"
 #include "gui/MainWindow.h"                         // for MainWindow
 #include "gui/PdfFloatingToolbox.h"                 // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                          // for SearchBar
@@ -256,6 +257,7 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
     double y = pos.y;
 
     if (x < 0 || y < 0) {
+        currentSequenceDeviceId.reset();
         return false;
     }
 
@@ -265,9 +267,18 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
 
     // Tier 0: Alt+Left-Drag (or single-shot AI region capture mode) captures a composite snapshot
     // (PDF + highlights + visible handwriting layers) for multimodal AI Q&A.
+    // Never hijack Alt away from explicit shape drawing, active selection transforms, or geometry tools.
     const bool aiCapture = this->xournal && this->xournal->getControl() && this->xournal->getControl()->getWindow() &&
                            this->xournal->getControl()->getWindow()->isAiRegionCaptureMode();
-    if (pos.isAltDown() || aiCapture) {
+    const DrawingType curDt = h ? h->getDrawingType(SelectedTool::toolbar) : DRAWING_TYPE_DEFAULT;
+    const bool isExplicitShapeMode = (curDt == DRAWING_TYPE_LINE || curDt == DRAWING_TYPE_RECTANGLE ||
+                                      curDt == DRAWING_TYPE_ELLIPSE || curDt == DRAWING_TYPE_ARROW ||
+                                      curDt == DRAWING_TYPE_DOUBLE_ARROW || curDt == DRAWING_TYPE_COORDINATE_SYSTEM ||
+                                      curDt == DRAWING_TYPE_SPLINE);
+    const bool altReservedForCad = isExplicitShapeMode || (this->xournal && this->xournal->getSelection() != nullptr) ||
+                                   (this->xournal && this->xournal->getControl() &&
+                                    this->xournal->getControl()->getGeometryTool() != nullptr);
+    if (aiCapture || (pos.isAltDown() && !altReservedForCad)) {
         this->altVisionSelecting = true;
         this->altSelX1 = x;
         this->altSelY1 = y;
@@ -297,6 +308,46 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
     XournalppCursor* cursor = xournal->getCursor();
     cursor->setMouseDown(true);
 
+    // Notify FloatingHud so it dodges and becomes click-through when writing near bottom-right.
+    if (auto* win = this->xournal->getControl() ? this->xournal->getControl()->getWindow() : nullptr) {
+        if (auto* hud = win->getFloatingHud()) {
+            const bool isDrawPress = (h->getToolType() == TOOL_PEN || h->getToolType() == TOOL_HIGHLIGHTER ||
+                                      h->getToolType() == TOOL_ERASER);
+            if (isDrawPress) {
+                hud->notifyPenDown();
+                GtkWidget* hudW = hud->getWidget();
+                if (hudW && this->xournal->getWidget()) {
+                    GtkWidget* parentOverlay = gtk_widget_get_parent(hudW);
+                    if (parentOverlay) {
+                        int ox = 0, oy = 0;
+                        const auto pp = this->getPixelPosition();
+                        const int px = static_cast<int>(pp.x + pos.x);
+                        const int py = static_cast<int>(pp.y + pos.y);
+                        if (gtk_widget_translate_coordinates(this->xournal->getWidget(), parentOverlay, px, py, &ox,
+                                                             &oy)) {
+                            hud->notifyPointerAt(ox, oy, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Block blind drawing on hidden or locked layers (prevents ghost ink disappearing on next rerender)
+    const Layer* activeLayer = this->page->getSelectedLayer();
+    if ((h->getToolType() == TOOL_PEN || h->getToolType() == TOOL_HIGHLIGHTER || h->getToolType() == TOOL_ERASER ||
+         h->getToolType() == TOOL_TEXT || h->getToolType() == TOOL_IMAGE || h->getToolType() == TOOL_LATEX) &&
+        (!this->page->isLayerVisible(this->page->getSelectedLayerId()) || (activeLayer && activeLayer->isLocked()))) {
+        if (auto* win = this->xournal->getControl() ? this->xournal->getControl()->getWindow() : nullptr) {
+            const bool isLock = activeLayer && activeLayer->isLocked() &&
+                                this->page->isLayerVisible(this->page->getSelectedLayerId());
+            win->showQuickToolToast(isLock ? "当前图层已锁定，请先解锁或切换图层" : "当前图层已隐藏，请先显示或切换图层",
+                                    Color(0xFFF59E0BU), false);
+        }
+        currentSequenceDeviceId.reset();
+        return true;
+    }
+
     if (((h->getToolType() == TOOL_PEN || h->getToolType() == TOOL_HIGHLIGHTER) &&
          h->getDrawingType() != DRAWING_TYPE_SPLINE) ||
         (h->getToolType() == TOOL_ERASER && h->getEraserType() == ERASER_TYPE_WHITEOUT)) {
@@ -314,6 +365,10 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
         }
 
         Control* control = this->xournal->getControl();
+        if (MainWindow* mw = control->getWindow();
+            mw && !mw->isReaderMode() && mw->getPdfToolbox() && !mw->getPdfToolbox()->isHidden()) {
+            mw->getPdfToolbox()->userCancelSelection();
+        }
         switch (h->getDrawingType()) {
             case DRAWING_TYPE_LINE:
                 this->inputHandler = std::make_unique<RulerHandler>(control, getPage());
@@ -349,6 +404,10 @@ auto XojPageView::onButtonPressEvent(const PositionInputData& pos) -> bool {
             this->inputHandler->onButtonPressEvent(pos, zoom);
         }
     } else if (h->getToolType() == TOOL_ERASER) {
+        if (MainWindow* mw = control->getWindow();
+            mw && !mw->isReaderMode() && mw->getPdfToolbox() && !mw->getPdfToolbox()->isHidden()) {
+            mw->getPdfToolbox()->userCancelSelection();
+        }
         this->eraser->erase(x, y);
         this->inEraser = true;
     } else if (h->getToolType() == TOOL_LASER_POINTER_PEN || h->getToolType() == TOOL_LASER_POINTER_HIGHLIGHTER) {
@@ -479,6 +538,7 @@ auto XojPageView::onButtonClickEvent(const PositionInputData& pos) -> bool {
     double y = pos.y;
 
     if (x < 0 || y < 0) {
+        currentSequenceDeviceId.reset();
         return false;
     }
 
@@ -498,6 +558,7 @@ auto XojPageView::onButtonDoublePressEvent(const PositionInputData& pos) -> bool
     double x = pos.x / zoom;
     double y = pos.y / zoom;
     if (x < 0 || y < 0) {
+        currentSequenceDeviceId.reset();
         return false;
     }
 
@@ -567,6 +628,7 @@ auto XojPageView::onButtonTriplePressEvent(const PositionInputData& pos) -> bool
     double x = pos.x / zoom;
     double y = pos.y / zoom;
     if (x < 0 || y < 0) {
+        currentSequenceDeviceId.reset();
         return false;
     }
 
@@ -614,6 +676,27 @@ auto XojPageView::onMotionNotifyEvent(const PositionInputData& pos) -> bool {
 
     ToolHandler* h = xournal->getControl()->getToolHandler();
     auto* pdfToolbox = this->xournal->getControl()->getWindow()->getPdfToolbox();
+
+    if (this->inputHandler || this->inEraser) {
+        if (auto* win = this->xournal->getControl() ? this->xournal->getControl()->getWindow() : nullptr) {
+            if (auto* hud = win->getFloatingHud()) {
+                GtkWidget* hudW = hud->getWidget();
+                if (hudW && this->xournal->getWidget()) {
+                    GtkWidget* parentOverlay = gtk_widget_get_parent(hudW);
+                    if (parentOverlay) {
+                        int ox = 0, oy = 0;
+                        const auto pp = this->getPixelPosition();
+                        const int px = static_cast<int>(pp.x + pos.x);
+                        const int py = static_cast<int>(pp.y + pos.y);
+                        if (gtk_widget_translate_coordinates(this->xournal->getWidget(), parentOverlay, px, py, &ox,
+                                                             &oy)) {
+                            hud->notifyPointerAt(ox, oy, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (this->inputHandler && this->inputHandler->onMotionNotifyEvent(pos, zoom)) {
         // input handler used this event
@@ -747,6 +830,9 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
     currentSequenceDeviceId.reset();
 
     Control* control = xournal->getControl();
+    if (control && control->getWindow() && control->getWindow()->getFloatingHud()) {
+        control->getWindow()->getFloatingHud()->notifyPenUp();
+    }
 
     // Finish Alt+Drag vision capture (2.5x Cairo PNG rasterization -> VLM translation popover)
     if (this->altVisionSelecting) {
@@ -1064,9 +1150,14 @@ void XojPageView::repaintArea(double x1, double y1, double x2, double y2) const 
 void XojPageView::flagDirtyRegion(const Range& rg) const { repaintArea(rg.minX, rg.minY, rg.maxX, rg.maxY); }
 
 void XojPageView::drawAndDeleteToolView(xoj::view::ToolView* v, const Range& rg) {
-    if (v->isViewOf(this->inputHandler.get()) || v->isViewOf(this->verticalSpace.get()) ||
-        v->isViewOf(this->textEditor.get())) {
-        // Draw the inputHandler's view onto the page buffer.
+    const Layer::Index selLayerId = this->page->getSelectedLayerId();
+    const Layer* selLayer = this->page->getSelectedLayer();
+    const bool activeLayerOpaque = !selLayer || selLayer->getOpacity() >= 0.999;
+    const bool activeLayerVisible = this->page->isLayerVisible(selLayerId);
+    if (activeLayerVisible && activeLayerOpaque &&
+        (v->isViewOf(this->inputHandler.get()) || v->isViewOf(this->verticalSpace.get()) ||
+         v->isViewOf(this->textEditor.get()))) {
+        // Draw the inputHandler's view onto the page buffer only when the active layer is visible.
         std::lock_guard lock(this->drawingMutex);
         if (auto cr = buffer.get(); cr) {
             v->drawWithoutDrawingAids(cr);
@@ -1997,8 +2088,11 @@ void XojPageView::elementChanged(const Element* elem) {
      *  * if the added element overflows out of the visible part of the page, the ToolView may not have drawn to the
      *    page buffer the part outside the visible area. Rerendering as well
      */
+    const Layer* selLayer = page->getSelectedLayer();
     const bool noRerender = inputHandler && elem == inputHandler->getStroke() &&
                             page->getSelectedLayerId() == page->getLayerCount() &&
+                            page->isLayerVisible(page->getSelectedLayerId()) &&
+                            (!selLayer || selLayer->getOpacity() >= 0.999) &&
                             getVisiblePart().contains(elem->getBoundingBox());
     if (!noRerender) {
         rerenderElement(elem);

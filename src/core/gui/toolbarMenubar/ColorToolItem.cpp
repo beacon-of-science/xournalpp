@@ -201,9 +201,9 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     cairo_set_source_rgb(cr, r, g, b);
     cairo_fill_preserve(cr);
 
-    if (dark && lum < 0.20) {
-        cairo_set_source_rgba(cr, 0.796, 0.835, 0.882, 0.46);
-        cairo_set_line_width(cr, 1.2);
+    if (dark && lum < 0.10) {
+        cairo_set_source_rgba(cr, 0.89, 0.92, 0.97, 0.56);
+        cairo_set_line_width(cr, 1.25);
     } else if (lum > 0.72) {
         cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.26);
         cairo_set_line_width(cr, 1.0);

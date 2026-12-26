@@ -4,6 +4,8 @@
 #include <glib-object.h>  // for G_CALLBACK, g_signal_connect, g_si...
 
 #include "gui/Shadow.h"  // for Shadow
+#include "model/Layer.h"
+#include "model/XojPage.h"
 #include "util/gtk4_helper.h"
 
 #include "SidebarPreviewLayers.h"  // for SidebarPreviewLayers
@@ -34,18 +36,75 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
             }),
             this);
     gtk_widget_set_margin_start(cbVisible, Shadow::getShadowTopLeftSize());
+    gtk_widget_set_margin_top(cbVisible, 2);
 
-    // This doesn't really do it. gtk_widget_get_allocated_height() always returns 1...
-    toolbarHeight = gtk_widget_get_allocated_height(cbVisible) + Shadow::getShadowTopLeftSize() + 20;
+    toolbarHeight = 32 + Shadow::getShadowTopLeftSize();
     gtk_box_append(GTK_BOX(box.get()), this->button.get());
     gtk_box_append(GTK_BOX(box.get()), cbVisible);
+
+    // Compact lock toggle & opacity slider for each annotation layer (layerId > 0)
+    if (layerId > 0) {
+        GtkWidget* ctrlRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_margin_start(ctrlRow, Shadow::getShadowTopLeftSize());
+        gtk_widget_set_margin_end(ctrlRow, Shadow::getShadowTopLeftSize());
+        gtk_widget_set_margin_top(ctrlRow, 2);
+        gtk_widget_set_margin_bottom(ctrlRow, 6);
+
+        Layer* layerPtr = page->getLayers().at(layerId - 1);
+        GtkWidget* lockBtn = gtk_toggle_button_new_with_label(layerPtr->isLocked() ? "已锁" : "锁定");
+        gtk_button_set_relief(GTK_BUTTON(lockBtn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(lockBtn, FALSE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(lockBtn), "layer-lock-btn");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lockBtn), layerPtr->isLocked());
+        g_signal_connect(lockBtn, "toggled",
+                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer d) {
+                             auto* self = static_cast<SidebarPreviewLayerEntry*>(d);
+                             if (!self || self->layerId == 0 || !self->page ||
+                                 self->layerId > self->page->getLayerCount()) {
+                                 return;
+                             }
+                             Layer* l = self->page->getLayers().at(self->layerId - 1);
+                             if (!l) return;
+                             const bool on = gtk_toggle_button_get_active(tb) != FALSE;
+                             l->setLocked(on);
+                             gtk_button_set_label(GTK_BUTTON(tb), on ? "已锁" : "锁定");
+                         }),
+                         this);
+
+        GtkWidget* opScale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 10.0, 100.0, 5.0);
+        gtk_scale_set_draw_value(GTK_SCALE(opScale), FALSE);
+        gtk_widget_set_tooltip_text(opScale, "图层不透明度");
+        gtk_range_set_value(GTK_RANGE(opScale), layerPtr->getOpacity() * 100.0);
+        g_signal_connect(opScale, "value-changed",
+                         G_CALLBACK(+[](GtkRange* r, gpointer d) {
+                             auto* self = static_cast<SidebarPreviewLayerEntry*>(d);
+                             if (!self || self->layerId == 0 || !self->page ||
+                                 self->layerId > self->page->getLayerCount()) {
+                                 return;
+                             }
+                             Layer* l = self->page->getLayers().at(self->layerId - 1);
+                             auto* sb = dynamic_cast<SidebarPreviewLayers*>(self->sidebar);
+                             if (!l || !sb) return;
+                             l->setOpacity(gtk_range_get_value(r) / 100.0);
+                             sb->layerOpacityChanged();
+                         }),
+                         this);
+
+        gtk_box_pack_start(GTK_BOX(ctrlRow), lockBtn, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(ctrlRow), opScale, TRUE, TRUE, 0);
+        gtk_box_append(GTK_BOX(box.get()), ctrlRow);
+        toolbarHeight += 42;
+    }
 
     gtk_widget_show_all(box.get());
 }
 
 SidebarPreviewLayerEntry::~SidebarPreviewLayerEntry() {
     GtkWidget* w = this->getWidget();
-    gtk_fixed_remove(GTK_FIXED(gtk_widget_get_parent(w)), w);
+    GtkWidget* parent = w ? gtk_widget_get_parent(w) : nullptr;
+    if (parent && GTK_IS_FIXED(parent)) {
+        gtk_fixed_remove(GTK_FIXED(parent), w);
+    }
 }
 
 void SidebarPreviewLayerEntry::mouseButtonPressCallback() {
@@ -56,7 +115,14 @@ auto SidebarPreviewLayerEntry::getRenderType() const -> PreviewRenderType {
     return stacked ? RENDER_TYPE_PAGE_LAYERSTACK : RENDER_TYPE_PAGE_LAYER;
 }
 
-auto SidebarPreviewLayerEntry::getHeight() const -> int { return imageHeight + toolbarHeight; }
+auto SidebarPreviewLayerEntry::getHeight() const -> int {
+    int minH = 0;
+    int natH = 0;
+    if (this->box && GTK_IS_WIDGET(this->box.get())) {
+        gtk_widget_get_preferred_height(this->box.get(), &minH, &natH);
+    }
+    return std::max(imageHeight + toolbarHeight, std::max(minH, natH) + 6);
+}
 
 auto SidebarPreviewLayerEntry::getLayer() const -> Layer::Index { return layerId; }
 

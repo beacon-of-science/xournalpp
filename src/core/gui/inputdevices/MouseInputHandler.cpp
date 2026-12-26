@@ -225,11 +225,25 @@ auto MouseInputHandler::changeTool(InputEvent const& event) -> bool {
     if (!isClickOnSelection) {
         auto* xoj = this->inputContext->getXournal();
         MainWindow* win = (xoj && xoj->view && xoj->view->getControl()) ? xoj->view->getControl()->getWindow() : nullptr;
+        if (win && win->isAiRegionCaptureMode()) {
+            return true;
+        }
+        if (win && !win->isReaderMode() && !modifier2 && !modifier3 && !modifier4 && !modifier5 &&
+            xoj::tool::isPdfSelectionTool(toolHandler->getToolbarToolType())) {
+            return true;
+        }
         if (win && !win->isReaderMode() && (event.state & GDK_CONTROL_MASK) != 0 && !modifier2 && !modifier3 &&
             !modifier4 && !modifier5) {
-            win->setInputIntent(InputIntent::TextSelection);
-            toolHandler->pointActiveToolToToolType(TOOL_SELECT_PDF_TEXT_LINEAR);
-            return true;
+            const DrawingType dt = toolHandler->getDrawingType(SelectedTool::toolbar);
+            const bool isExplicitShape = (dt == DRAWING_TYPE_LINE || dt == DRAWING_TYPE_RECTANGLE ||
+                                          dt == DRAWING_TYPE_ELLIPSE || dt == DRAWING_TYPE_ARROW ||
+                                          dt == DRAWING_TYPE_DOUBLE_ARROW || dt == DRAWING_TYPE_COORDINATE_SYSTEM ||
+                                          dt == DRAWING_TYPE_SPLINE);
+            if (!isExplicitShape) {
+                win->setInputIntent(InputIntent::TextSelection);
+                toolHandler->pointActiveToolToToolType(TOOL_SELECT_PDF_TEXT_LINEAR);
+                return true;
+            }
         }
         if (modifier2) {
             toolChanged = InputUtils::applyButton(toolHandler, settings, Button::BUTTON_MOUSE_MIDDLE);
@@ -272,6 +286,14 @@ bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
     }
     // Space+Drag pans the viewport globally in both modes.
     MainWindow* win = xournal->view->getControl() ? xournal->view->getControl()->getWindow() : nullptr;
+    if (win && win->isAiRegionCaptureMode()) {
+        return false;
+    }
+    ToolHandler* toolHandler = this->inputContext->getToolHandler();
+    if (toolHandler && (xoj::tool::isPdfSelectionTool(toolHandler->getToolType()) ||
+                        xoj::tool::isPdfSelectionTool(toolHandler->getToolbarToolType()))) {
+        return false;
+    }
     if (win && win->isSpacePanHeld()) {
         return true;
     }
@@ -298,7 +320,6 @@ bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
             return false;
         }
     }
-    ToolHandler* toolHandler = this->inputContext->getToolHandler();
     if (!toolHandler) {
         return false;
     }

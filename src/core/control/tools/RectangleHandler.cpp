@@ -26,12 +26,12 @@ auto RectangleHandler::createShape(bool isAltDown, bool isShiftDown, bool isCont
 
 
     this->modShift = isShiftDown;
-    this->modControl = isControlDown;
+    this->modControl = isControlDown || isAltDown;
 
     Settings* settings = control->getSettings();
     if (settings->getDrawDirModsEnabled()) {
         // change modifiers based on draw dir
-        this->modifyModifiersByDrawDir(width, height, true);
+        this->modifyModifiersByDrawDir(width, height, this->lastZoom);
     }
 
     if (this->modShift) {

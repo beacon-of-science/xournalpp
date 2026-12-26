@@ -97,6 +97,12 @@ public:
      */
     void setVisible(bool visible);
 
+    auto getOpacity() const -> double { return this->opacity; }
+    void setOpacity(double o) { this->opacity = (o < 0.05) ? 0.05 : (o > 1.0 ? 1.0 : o); }
+
+    auto isLocked() const -> bool { return this->locked; }
+    void setLocked(bool l) { this->locked = l; }
+
     /**
      * Creates a deep copy of this Layer by copying all of the Element%s contained in it
      */
@@ -121,6 +127,8 @@ private:
     std::vector<ElementPtr> elements;
 
     bool visible = true;
+    bool locked = false;
+    double opacity = 1.0;
 
     std::optional<std::string> name;
 };

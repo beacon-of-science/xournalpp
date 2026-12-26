@@ -25,6 +25,8 @@ struct BackgroundFlags {
     RulingBackgroundTreatment showRuling;
     BackgroundColorTreatment forceBackgroundColor = DONT_FORCE_BACKGROUND_COLOR;
     VisibilityTreatment forceVisible = USE_DOCUMENT_VISIBILITY;
+    /// Screen-only eye-care paper tint (0=original, 1=ivory, 2=warm cream, 3=mist gray). Always 0 for exports!
+    int screenPaperTheme = 0;
 };
 
 static constexpr BackgroundFlags BACKGROUND_SHOW_ALL = {SHOW_PDF_BACKGROUND, SHOW_IMAGE_BACKGROUND,

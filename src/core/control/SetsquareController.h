@@ -64,13 +64,16 @@ public:
      * @brief the point (in document coordinates) for a given position on the longest side of the setsquare
      * @param x the x-coordinate of the point on the longest side of the setsquare (when unrotated and untranslated)
      */
-    xoj::util::Point<double> getPointForPos(double x) const;
+    xoj::util::Point<double> getPointForPos(double x, Leg leg = HYPOTENUSE) const;
 
     /**
-     * @brief creates a stroke starting at the given position of the longest side of the setsquare
-     * @param x the x-coordinate of the point on the longest side of the setsquare (when unrotated and untranslated)
+     * @brief creates a stroke starting at the given position of the specified side of the setsquare
+     * @param x the coordinate along the specified side of the setsquare
+     * @param leg which edge of the setsquare to align the stroke along
      */
-    void createEdgeStroke(double x);
+    void createEdgeStroke(double x, Leg leg = HYPOTENUSE);
+
+    Leg getActiveEdgeLeg() const { return activeEdgeLeg; }
 
     /**
      * @brief updates the stroke aligned to the longest side of the setsquare
@@ -122,6 +125,7 @@ private:
      */
     double hypotenuseMax = std::numeric_limits<double>::lowest();
     double hypotenuseMin = std::numeric_limits<double>::max();
+    Leg activeEdgeLeg = HYPOTENUSE;
 
     /**
      * @brief the current angle at which the temporary radius is drawn

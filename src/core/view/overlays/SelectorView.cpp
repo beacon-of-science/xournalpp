@@ -26,11 +26,8 @@ void SelectorView::draw(cairo_t* cr) const {
     }
 
     xoj::util::CairoSaveGuard saveGuard(cr);  // cairo_save
-
-    // set the line always the same size on display
-    cairo_set_line_width(cr, BORDER_WIDTH_IN_PIXELS / this->parent->getZoom());
-
-    Util::cairo_set_source_rgbi(cr, selectorColor);
+    const double z = this->parent->getZoom();
+    const double lw = BORDER_WIDTH_IN_PIXELS / z;
 
     cairo_new_path(cr);
     for (auto& p: pts) {
@@ -38,9 +35,22 @@ void SelectorView::draw(cairo_t* cr) const {
     }
     cairo_close_path(cr);
 
+    // Subtle translucent interior fill
+    Util::cairo_set_source_rgbi(cr, selectorColor, 0.06);
+    cairo_fill_preserve(cr);
+
+    // Dual-contrast marching ants dashed border so lasso reads clearly on both light and dark paper
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_width(cr, lw + 1.0 / z);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.72);
     cairo_stroke_preserve(cr);
-    Util::cairo_set_source_rgbi(cr, selectorColor, FILLING_OPACITY);
-    cairo_fill(cr);
+
+    const double dashes[2] = {5.0 / z, 4.0 / z};
+    cairo_set_dash(cr, dashes, 2, 0.0);
+    cairo_set_line_width(cr, lw);
+    Util::cairo_set_source_rgbi(cr, selectorColor);
+    cairo_stroke(cr);
 }
 
 bool SelectorView::isViewOf(const OverlayBase* overlay) const { return overlay == this->selector; }

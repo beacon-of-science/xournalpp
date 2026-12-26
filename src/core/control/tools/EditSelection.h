@@ -138,6 +138,26 @@ public:
     double getRotation() const;
 
     /**
+     * Mirror the selection horizontally or vertically around its center (records ScaleUndoAction).
+     */
+    void flip(bool horizontal);
+
+    /**
+     * Whether the selection currently contains at least one Image element.
+     */
+    bool hasImage() const;
+
+    /**
+     * Read average opacity of images inside the selection (0.05..1.0).
+     */
+    double getImageOpacity() const;
+
+    /**
+     * Set opacity of all Image elements inside the selection (0.05..1.0).
+     */
+    void setImageOpacity(double opacity);
+
+    /**
      * Get the source page (where the selection was done)
      */
     PageRef getSourcePage() const;

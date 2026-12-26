@@ -129,7 +129,13 @@ void StrokeStabilizer::Active::quadraticSplineTo(const Event& ev) {
      * The first argument of std::min would give a symmetric quadratic spline segment.
      * The std::min and its second argument ensure the spline segment stays reasonably close to its nodes
      */
-    double distance = std::min(std::abs(squaredNormBC * normAB / (2 * MathVect2::scalarProduct(vAB, vBC))), normBC);
+    double dot = MathVect2::scalarProduct(vAB, vBC);
+    if (dot <= 1e-4) {
+        // Sharp reversal/flick hook at stroke end: connect linearly to avoid overshoot tail hook
+        drawEvent(ev);
+        return;
+    }
+    double distance = std::min(std::abs(squaredNormBC * normAB / (2 * dot)), normBC);
 
     /**
      * Rebalance the pressure values.
@@ -347,9 +353,10 @@ void StrokeStabilizer::VelocityGaussian::averageAndPaint(const Event& ev, guint3
          * Issue: timestamps are in ms. They are not precise enough. Different events can have the same timestamp.
          */
         VelocityEvent& last = eventBuffer.front();
-        guint32 timelaps = timestamp - lastEventTimestamp;
+        guint32 timelaps = (timestamp > lastEventTimestamp) ? (timestamp - lastEventTimestamp) : 0;
         if (timelaps == 0) {
-            timelaps = 1;
+            // Coalesced same-millisecond Win32/GDK batch events: use realistic 4ms step to avoid velocity spikes
+            timelaps = 4;
         }
         eventBuffer.emplace_front(ev, std::hypot(ev.x - last.x, ev.y - last.y) / static_cast<double>(timelaps));
     }

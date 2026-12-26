@@ -33,6 +33,12 @@ void pathToCairo(cairo_t* cr, const std::vector<Point>& pts);
 std::vector<Point> regularizeFlatHighlighterPoints(const std::vector<Point>& raw, double strokeWidth, bool isFinal);
 
 /**
+ * @brief Adds an upright fixed-angle chisel-nib Minkowski ribbon (convex hexagon per segment)
+ * so flat-tip highlighters produce wide horizontal bands and thin vertical strokes without spinning.
+ */
+void addFlatNibRibbonToCairo(cairo_t* cr, const std::vector<Point>& pts, double strokeWidth);
+
+/**
  * @brief No pressure sensitivity, one line is drawn, with given width and line style (dashes)
  */
 void drawNoPressure(cairo_t* cr, const std::vector<Point>& pts, const double strokeWidth, const LineStyle& lineStyle,

@@ -30,6 +30,7 @@
 #include "model/Stroke.h"
 #include "model/XojPage.h"
 #include "undo/InsertUndoAction.h"
+#include "undo/RecognizerUndoAction.h"
 #include "undo/UndoRedoHandler.h"
 #include "util/Assert.h"
 #include "util/DispatchPool.h"
@@ -240,20 +241,56 @@ void StrokeHandler::updateSnappedShapeOnMotion(const Point& rawPagePt) {
     double sy = 1.0;
     if (this->snappedKind == ShapeRecognizer::Kind::Circle) {
         const double uni = std::clamp(std::hypot(curDx, curDy) / std::hypot(baseDx, baseDy), 0.2, 5.0);
-        sx = sy = uni;
+        this->stroke->setWidth(this->holdSnappedWidth);
+        this->stroke->deletePointsFrom(0);
+        for (const auto& bp: this->snappedBasePoints) {
+            const double nx = this->holdFixedAnchor.x + (bp.x - this->holdFixedAnchor.x) * uni;
+            const double ny = this->holdFixedAnchor.y + (bp.y - this->holdFixedAnchor.y) * uni;
+            this->stroke->addPoint(Point(nx, ny, Point::NO_PRESSURE));
+        }
+        this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+        return;
+    }
+    if (this->snappedKind == ShapeRecognizer::Kind::Rectangle && this->snappedBasePoints.size() >= 3) {
+        // Scale along the rectangle's own orthogonal local axes (u, v) so tilted boxes never shear
+        const double ex = this->snappedBasePoints[1].x - this->snappedBasePoints[0].x;
+        const double ey = this->snappedBasePoints[1].y - this->snappedBasePoints[0].y;
+        const double elen = std::hypot(ex, ey);
+        if (elen > 1e-4) {
+            const double ux = ex / elen, uy = ey / elen;
+            const double vx = -uy, vy = ux;
+            const double bu = baseDx * ux + baseDy * uy;
+            const double bv = baseDx * vx + baseDy * vy;
+            const double cu = curDx * ux + curDy * uy;
+            const double cv = curDx * vx + curDy * vy;
+            const double su = (std::abs(bu) > 6.0) ? std::clamp(cu / bu, 0.2, 5.0) : 1.0;
+            const double sv = (std::abs(bv) > 6.0) ? std::clamp(cv / bv, 0.2, 5.0) : 1.0;
+            this->stroke->setWidth(this->holdSnappedWidth);
+            this->stroke->deletePointsFrom(0);
+            for (const auto& bp: this->snappedBasePoints) {
+                const double du = (bp.x - this->holdFixedAnchor.x) * ux + (bp.y - this->holdFixedAnchor.y) * uy;
+                const double dv = (bp.x - this->holdFixedAnchor.x) * vx + (bp.y - this->holdFixedAnchor.y) * vy;
+                const double nx = this->holdFixedAnchor.x + (du * su) * ux + (dv * sv) * vx;
+                const double ny = this->holdFixedAnchor.y + (du * su) * uy + (dv * sv) * vy;
+                this->stroke->addPoint(Point(nx, ny, Point::NO_PRESSURE));
+            }
+            this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+            this->viewPool->dispatch(xoj::view::StrokeToolView::STROKE_REPLACEMENT_REQUEST, *this->stroke);
+            return;
+        }
+    }
+    if (std::abs(baseDx) > 8.0) {
+        sx = std::clamp(curDx / baseDx, 0.2, 5.0);
     } else {
-        if (std::abs(baseDx) > 8.0) {
-            sx = std::clamp(curDx / baseDx, 0.2, 5.0);
-        } else {
-            const double dirX = (this->holdSnapRefEnd.x >= this->holdFixedAnchor.x) ? 1.0 : -1.0;
-            sx = std::clamp(1.0 + (rawPagePt.x - this->holdSnapRefEnd.x) * dirX / spanX, 0.2, 5.0);
-        }
-        if (std::abs(baseDy) > 8.0) {
-            sy = std::clamp(curDy / baseDy, 0.2, 5.0);
-        } else {
-            const double dirY = (this->holdSnapRefEnd.y >= this->holdFixedAnchor.y) ? 1.0 : -1.0;
-            sy = std::clamp(1.0 + (rawPagePt.y - this->holdSnapRefEnd.y) * dirY / spanY, 0.2, 5.0);
-        }
+        const double dirX = (this->holdSnapRefEnd.x >= this->holdFixedAnchor.x) ? 1.0 : -1.0;
+        sx = std::clamp(1.0 + (rawPagePt.x - this->holdSnapRefEnd.x) * dirX / spanX, 0.2, 5.0);
+    }
+    if (std::abs(baseDy) > 8.0) {
+        sy = std::clamp(curDy / baseDy, 0.2, 5.0);
+    } else {
+        const double dirY = (this->holdSnapRefEnd.y >= this->holdFixedAnchor.y) ? 1.0 : -1.0;
+        sy = std::clamp(1.0 + (rawPagePt.y - this->holdSnapRefEnd.y) * dirY / spanY, 0.2, 5.0);
     }
 
     this->stroke->setWidth(this->holdSnappedWidth);
@@ -295,7 +332,8 @@ auto StrokeHandler::onMotionNotifyEvent(const PositionInputData& pos, double zoo
     }
 
     const double moved = pagePt.lineLengthTo(this->holdLastRawPos);
-    if (moved > 3.5) {
+    const double holdThreshold = 3.5 / std::max(0.25, this->currentZoom);
+    if (moved > holdThreshold) {
         this->holdLastRawPos = pagePt;
         armHoldTimer();
     }
@@ -382,6 +420,21 @@ void StrokeHandler::finalizeStroke(double pressure) {
             this->viewPool->dispatch(xoj::view::StrokeToolView::THICKEN_FIRST_POINT_REQUEST, newPressure);
         }
         stroke->addPoint(pt);
+    } else if (auto const& pv2 = stroke->getPointVector(); pv2.size() >= 2 && this->hasPressure) {
+        // Taper final 2 micro-steps so StrokeContour's end cap (using path[n-2].z) finishes with a crisp nib point
+        const Point pPrev = pv2[pv2.size() - 2];
+        const Point pLast = pv2.back();
+        const double dx = pLast.x - pPrev.x;
+        const double dy = pLast.y - pPrev.y;
+        const double len = std::hypot(dx, dy);
+        const double lastZ = (pLast.z > 0.0) ? pLast.z : (pPrev.z > 0.0 ? pPrev.z : stroke->getWidth());
+        if (len > 0.4 && lastZ > 0.35) {
+            const double ux = dx / len;
+            const double uy = dy / len;
+            const double step = std::min(1.6, len * 0.4);
+            stroke->addPoint(Point(pLast.x + ux * step * 0.55, pLast.y + uy * step * 0.55, std::max(0.12, lastZ * 0.45)));
+            stroke->addPoint(Point(pLast.x + ux * step, pLast.y + uy * step, std::max(0.08, lastZ * 0.16)));
+        }
     }
 
     stroke->freeUnusedPointItems();
@@ -415,6 +468,9 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
         return;
     }
     const bool wasSnapped = this->holdSnappedShape;
+    const ShapeRecognizer::Kind prevSnappedKind = this->snappedKind;
+    const std::vector<Point> savedPreSnapPts = this->preSnapPoints;
+    const double savedPreSnapW = this->preSnapBaseWidth;
     this->holdSnappedShape = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
     this->preSnapBaseWidth = 0.0;
@@ -443,18 +499,32 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
     }
 
     bool recognizedOnRelease = false;
+    std::unique_ptr<Stroke> rawBeforeRecognize;
     ToolHandler* h = control->getToolHandler();
     if (!wasSnapped && h->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
         ShapeRecognizer reco;
         auto res = reco.recognizeFull(stroke.get(), control->getSettings()->getStrokeRecognizerMinSize());
         if (res.stroke) {
+            rawBeforeRecognize = stroke->cloneStroke();
             this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(stroke->getBoundingBox()));
-            applySnapToGridOnStroke(*res.stroke);
+            if (res.kind != ShapeRecognizer::Kind::Circle && res.kind != ShapeRecognizer::Kind::Arrow) {
+                applySnapToGridOnStroke(*res.stroke);
+            }
             this->stroke = std::move(res.stroke);
             recognizedOnRelease = true;
         }
     } else if (wasSnapped) {
-        applySnapToGridOnStroke(*this->stroke);
+        if (prevSnappedKind != ShapeRecognizer::Kind::Circle && prevSnappedKind != ShapeRecognizer::Kind::Arrow) {
+            applySnapToGridOnStroke(*this->stroke);
+        }
+        if (savedPreSnapPts.size() >= 2) {
+            rawBeforeRecognize = this->stroke->cloneStroke();
+            rawBeforeRecognize->deletePointsFrom(0);
+            rawBeforeRecognize->setWidth(savedPreSnapW > 0.0 ? savedPreSnapW : this->stroke->getWidth());
+            for (const auto& p: savedPreSnapPts) {
+                rawBeforeRecognize->addPoint(p);
+            }
+        }
     }
 
     bool flatHlRegularized = false;
@@ -473,10 +543,53 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
         }
     }
 
+    // Add natural velocity-based tapering for non-pressure freehand pen strokes (mouse / passive stylus)
+    bool velocityTapered = false;
+    if (!wasSnapped && !recognizedOnRelease && this->stroke &&
+        this->stroke->getToolType() == StrokeTool::PEN && !this->stroke->hasPressure() &&
+        this->stroke->getFill() == -1 && this->stroke->getPointCount() >= 4) {
+        const auto origPts = this->stroke->getPointVector();
+        const size_t n = origPts.size();
+        std::vector<double> arc(n, 0.0);
+        for (size_t i = 1; i < n; ++i) {
+            arc[i] = arc[i - 1] + std::hypot(origPts[i].x - origPts[i - 1].x, origPts[i].y - origPts[i - 1].y);
+        }
+        const double totalLen = arc.back();
+        if (totalLen >= 6.0) {
+            const double baseW = this->stroke->getWidth();
+            const double entryLen = std::min(4.5, totalLen * 0.10);
+            const double exitLen = std::min(11.0, totalLen * 0.18);
+            std::vector<Point> tapered;
+            tapered.reserve(n);
+            for (size_t i = 0; i < n; ++i) {
+                // Keep stroke body at 1.0x baseW so release never shrinks visibly; add subtle entry & crisp exit taper.
+                double factor = 1.0;
+                if (entryLen > 1e-4 && arc[i] < entryLen) {
+                    const double t = arc[i] / entryLen;
+                    const double ease = t * (2.0 - t);
+                    factor *= (0.82 + 0.18 * ease);
+                }
+                const double distEnd = totalLen - arc[i];
+                if (exitLen > 1e-4 && distEnd < exitLen) {
+                    const double t = distEnd / exitLen;
+                    const double ease = t * (2.0 - t);
+                    factor *= (0.26 + 0.74 * ease);
+                }
+                tapered.emplace_back(origPts[i].x, origPts[i].y, std::max(0.18, baseW * factor));
+            }
+            this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+            this->stroke->deletePointsFrom(0);
+            for (const auto& pt: tapered) {
+                this->stroke->addPoint(pt);
+            }
+            velocityTapered = true;
+        }
+    }
+
     Layer* layer = page->getSelectedLayer();
     UndoRedoHandler* undo = control->getUndoRedoHandler();
 
-    if (wasSnapped || recognizedOnRelease || flatHlRegularized) {
+    if (wasSnapped || recognizedOnRelease || flatHlRegularized || velocityTapered) {
         Range fullDirty = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
         fullDirty.addPadding(this->stroke->getWidth() + 6.0);
 
@@ -489,8 +602,13 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
         layer->addElement(std::move(this->stroke));
         doc->unlock();
 
-        // Single clean undo entry for the final shape (never resurrects the discarded raw stroke on Ctrl+Z).
-        undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, ptr));
+        // Two-step undo for shape recognition: Ctrl+Z #1 restores raw hand-drawn stroke, Ctrl+Z #2 deletes it.
+        if (rawBeforeRecognize) {
+            undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, rawBeforeRecognize.get()));
+            undo->addUndoAction(std::make_unique<RecognizerUndoAction>(page, layer, std::move(rawBeforeRecognize), ptr));
+        } else {
+            undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, ptr));
+        }
         page->fireRangeChanged(fullDirty);
         return;
     }
@@ -546,12 +664,8 @@ void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom
     this->holdLastRawPos = this->buttonDownPoint;
     cancelHoldTimer();
 
-    // Disable deadzone/buffer lag during shape recognition so strokes track the pen immediately
-    if (this->control->getToolHandler()->getDrawingType() == DRAWING_TYPE_SHAPE_RECOGNIZER) {
-        this->stabilizer = std::make_unique<StrokeStabilizer::Base>();
-    } else {
-        this->stabilizer = StrokeStabilizer::get(this->control->getSettings());
-    }
+    // Keep user's configured stabilizer active even during shape recognition so non-shape handwriting stays smooth
+    this->stabilizer = StrokeStabilizer::get(this->control->getSettings());
 
     stroke = createStroke(this->control);
     this->hasPressure = this->stroke->getToolType().isPressureSensitive() && pos.pressure != Point::NO_PRESSURE;

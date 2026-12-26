@@ -120,18 +120,25 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
 
     cairo_save(cr);
     if (!this->drawBottomBar) {
-        // Short crisp #295FCF brand-blue underline on shared sample-paper strip
-        const double barW = 11.0;
-        const double barH = 2.5;
-        const double barX = this->currX + (this->currW - barW) * 0.5;
-        const double barY = this->currY + this->currH - barH - 2.0;
-        drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
+        // Clean segmented-control active pill inside the shared size tray (no stray bottom tick mark)
+        const double px = this->currX + 3.0;
+        const double py = this->currY + 3.0;
+        const double pw = std::max(8.0, this->currW - 6.0);
+        const double ph = std::max(14.0, this->currH - 6.0);
+        drawRoundedRect(cr, px, py, pw, ph, 7.0);
         if (dark) {
-            cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.96 * this->currAlpha);
+            cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, 0.30 * this->currAlpha);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0.60, 0.74, 1.0, 0.28 * this->currAlpha);
+            cairo_set_line_width(cr, 0.9);
+            cairo_stroke(cr);
         } else {
-            cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.96 * this->currAlpha);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98 * this->currAlpha);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.28 * this->currAlpha);
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
         }
-        cairo_fill(cr);
         cairo_restore(cr);
         return;
     }
@@ -272,14 +279,27 @@ bool ModernToolbarAnimator::findActiveRectForAction(const char* actionName, GdkR
         if (!btn || !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(btn))) {
             continue;
         }
+        GtkWidget* measureWidget = btn;
+        if (GtkWidget* parent = gtk_widget_get_parent(btn);
+            parent && GTK_IS_BOX(parent) && parent != GTK_WIDGET(this->toolbar)) {
+            GList* ch = gtk_container_get_children(GTK_CONTAINER(parent));
+            for (GList* p = ch; p != nullptr; p = p->next) {
+                if (GTK_IS_WIDGET(p->data) &&
+                    gtk_style_context_has_class(gtk_widget_get_style_context(GTK_WIDGET(p->data)), "combo-arrow-btn")) {
+                    measureWidget = parent;
+                    break;
+                }
+            }
+            g_list_free(ch);
+        }
         GtkAllocation alloc{};
-        gtk_widget_get_allocation(btn, &alloc);
+        gtk_widget_get_allocation(measureWidget, &alloc);
         if (alloc.width <= 0 || alloc.height <= 0) {
             continue;
         }
         int tx = 0;
         int ty = 0;
-        if (gtk_widget_translate_coordinates(btn, GTK_WIDGET(this->toolbar), 0, 0, &tx, &ty)) {
+        if (gtk_widget_translate_coordinates(measureWidget, GTK_WIDGET(this->toolbar), 0, 0, &tx, &ty)) {
             outRect = {tx, ty, alloc.width, alloc.height};
             return true;
         }
@@ -406,9 +426,10 @@ gboolean ModernToolbarAnimator::onDraw(GtkWidget*, cairo_t* cr, gpointer userDat
             drawRoundedRect(cr, minX - padX, minY + padY, (maxX - minX) + padX * 2.0,
                             std::max(18.0, (maxY - minY) - padY * 2.0), 9.0);
             if (dark) {
-                cairo_set_source_rgb(cr, 0xE6 / 255.0, 0xEA / 255.0, 0xF1 / 255.0);
+                // Dark recessed tray that blends naturally into the dark toolbar island (no harsh white strip)
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.06);
                 cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.14);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.11);
             } else {
                 cairo_set_source_rgb(cr, 0xF2 / 255.0, 0xF4 / 255.0, 0xF8 / 255.0);
                 cairo_fill_preserve(cr);

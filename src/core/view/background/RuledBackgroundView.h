@@ -30,8 +30,8 @@ public:
 protected:
     double lineSpacing = 24.0;  // Between two horizontal lines
 
-    constexpr static Color DEFAULT_H_LINE_COLOR = Colors::xopp_dodgerblue;
-    constexpr static Color ALT_DEFAULT_H_LINE_COLOR = Colors::xopp_darkslategray;
+    constexpr static Color DEFAULT_H_LINE_COLOR = Color(0xffb8cce4U);
+    constexpr static Color ALT_DEFAULT_H_LINE_COLOR = Color(0xff384252U);
     constexpr static double DEFAULT_LINE_WIDTH = 0.5;
 
     constexpr static double HEADER_SIZE = 80.0;

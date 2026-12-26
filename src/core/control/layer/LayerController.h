@@ -50,6 +50,7 @@ public:
     void addListener(LayerCtrlListener* listener);
     void removeListener(LayerCtrlListener* listener);
     void fireRebuildLayerMenu();
+    void notifyLayerContentChanged();
 
 protected:
     void fireLayerVisibilityChanged();

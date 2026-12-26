@@ -226,7 +226,7 @@ void Settings::loadDefault() {
     this->selectionMarkerColor = Colors::xopp_cornflowerblue;
     this->activeSelectionColor = Colors::lawngreen;
 
-    this->recolorParameters = {false, false, Recolor(ColorU8{198, 208, 245}, ColorU8{48, 52, 70})};
+    this->recolorParameters = {false, false, Recolor(ColorU8{30, 35, 46}, ColorU8{226, 232, 244})};
 
     this->backgroundColor = Color(0xFFE9EEF4U);
 
@@ -692,6 +692,11 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->recolorParameters.recolor =
                 Recolor(this->recolorParameters.recolor.getLight(),
                         ColorU8(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10)));
+        // Migrate legacy swapped default recolor pair (light/dark inverted in older Studio builds)
+        if (this->recolorParameters.recolor.getLight() == ColorU8{198, 208, 245} &&
+            this->recolorParameters.recolor.getDark() == ColorU8{48, 52, 70}) {
+            this->recolorParameters.recolor = Recolor(ColorU8{30, 35, 46}, ColorU8{226, 232, 244});
+        }
 
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("backgroundColor")) == 0) {
         this->backgroundColor = Color(g_ascii_strtoull(reinterpret_cast<const char*>(value), nullptr, 10));

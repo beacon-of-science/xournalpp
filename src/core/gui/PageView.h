@@ -64,6 +64,7 @@ public:
 
 public:
     void addOverlayView(std::unique_ptr<xoj::view::OverlayView>);
+    bool isAltVisionSelecting() const { return this->altVisionSelecting; }
     void rerenderPage(bool sizeChanged = false) override;
     void requestPreloadRender();
     void rerenderRect(double x, double y, double width, double height) override;

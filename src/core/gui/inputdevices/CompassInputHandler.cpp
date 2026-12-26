@@ -6,6 +6,7 @@
 #include "control/Control.h"
 #include "control/ToolEnums.h"    // for TOOL_HAND, TOOL_HIGHLIGHTER
 #include "control/ToolHandler.h"  // for ToolHandler
+#include "control/actions/ActionDatabase.h"
 #include "gui/XournalView.h"      // for XournalView
 #include "gui/inputdevices/InputEvents.h"
 #include "model/Compass.h"
@@ -28,6 +29,10 @@ auto CompassInputHandler::handlePointer(InputEvent const& event) -> bool {
         case TOOL_HIGHLIGHTER:
         case TOOL_PEN:
             if (event.type == BUTTON_PRESS_EVENT) {
+                if (event.button == 3 && controller->isInsideGeometryTool(coords.x, coords.y, 0)) {
+                    xournal->getControl()->getActionDatabase()->fireChangeActionState(Action::COMPASS, false);
+                    return true;
+                }
                 if (controller->isInsideGeometryTool(coords.x, coords.y, 0) &&
                     !controller->isInsideGeometryTool(coords.x, coords.y, -0.5)) {
                     // initialize range
@@ -40,9 +45,17 @@ auto CompassInputHandler::handlePointer(InputEvent const& event) -> bool {
                            std::abs(compassController->posRelToSide(coords.x, coords.y).x - 0.5 * h) <= 0.5 * h) {
                     compassController->createRadialStroke(std::hypot(p.x, p.y));
                     return true;
+                } else if (controller->isInsideGeometryTool(coords.x, coords.y, 0)) {
+                    sequenceStart(event);
+                    this->handScrolling = true;
+                    return true;
                 }
                 return false;
             } else if (event.type == MOTION_EVENT) {
+                if (this->handScrolling) {
+                    scrollMotion(event);
+                    return true;
+                }
                 // update range and paint
                 if (compassController->existsOutlineStroke()) {
                     auto proj = std::atan2(-p.y, p.x);
@@ -55,6 +68,10 @@ auto CompassInputHandler::handlePointer(InputEvent const& event) -> bool {
                 }
                 return false;
             } else if (event.type == BUTTON_RELEASE_EVENT) {
+                if (this->handScrolling) {
+                    this->handScrolling = false;
+                    return true;
+                }
                 // add stroke to layer and reset
                 if (compassController->existsOutlineStroke()) {
                     compassController->finalizeOutlineStroke();

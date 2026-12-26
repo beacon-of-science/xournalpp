@@ -71,6 +71,9 @@ public:
     /// Returns the raw data
     inline const std::string& getBinaryData() const { return data; }
 
+    inline double getOpacity() const { return opacity; }
+    inline void setOpacity(double o) { opacity = (o < 0.05) ? 0.05 : (o > 1.0 ? 1.0 : o); }
+
     [[maybe_unused]] GdkPixbufFormat* getImageFormat() const;
 
 public:
@@ -89,4 +92,5 @@ private:
     mutable GdkPixbufFormat* format = nullptr;
 
     std::string data;
+    double opacity = 1.0;
 };

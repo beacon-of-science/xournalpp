@@ -126,21 +126,26 @@ menu menuitem:hover radio:checked {
     color: #FFFFFF;
 }
 
-window.darkMode menu menuitem {
+window.darkMode menu menuitem,
+menu.darkMode menuitem {
     color: #E2E8F0;
 }
 
-window.darkMode menu menuitem:hover {
+window.darkMode menu menuitem:hover,
+menu.darkMode menuitem:hover {
     background-color: rgba(75, 128, 238, 0.22);
     color: #A8C7FF;
 }
 
-window.darkMode menu separator {
+window.darkMode menu separator,
+menu.darkMode separator {
     background-color: #343E50;
 }
 
 window.darkMode menu menuitem check,
-window.darkMode menu menuitem radio {
+window.darkMode menu menuitem radio,
+menu.darkMode menuitem check,
+menu.darkMode menuitem radio {
     border-color: #4B5870;
     background-color: #1D2330;
 }
@@ -148,7 +153,11 @@ window.darkMode menu menuitem radio {
 window.darkMode menu menuitem check:checked,
 window.darkMode menu menuitem:hover check:checked,
 window.darkMode menu menuitem radio:checked,
-window.darkMode menu menuitem:hover radio:checked {
+window.darkMode menu menuitem:hover radio:checked,
+menu.darkMode menuitem check:checked,
+menu.darkMode menuitem:hover check:checked,
+menu.darkMode menuitem radio:checked,
+menu.darkMode menuitem:hover radio:checked {
     background-color: #3B71E0;
     border-color: #3B71E0;
     color: #FFFFFF;
@@ -1100,13 +1109,13 @@ window.darkMode #sidebar button.modern-toc-expander:hover {
 }
 
 .toc-title-root {
-    font-size: 17.5px;
+    font-size: 14.5px;
     font-weight: 600;
     color: #263447;
 }
 
 .toc-title-child {
-    font-size: 16.5px;
+    font-size: 13.5px;
     font-weight: 400;
     color: #4D5E73;
 }
@@ -1133,7 +1142,7 @@ window.darkMode .modern-toc-row.active .toc-title-child {
 
 /* Pure right-aligned tabular page number (high-contrast WCAG AA in light mode) */
 .modern-toc-badge {
-    font-size: 15.5px;
+    font-size: 13px;
     font-weight: 500;
     font-style: normal;
     min-width: 28px;
@@ -1161,7 +1170,7 @@ window.darkMode .modern-toc-row.active .modern-toc-badge {
 }
 
 .modern-toc-empty {
-    font-size: 16.5px;
+    font-size: 14px;
     color: @studio_muted_light;
 }
 
@@ -1185,7 +1194,7 @@ window.darkMode .quick-tool-toast {
 }
 
 .quick-tool-toast-label {
-    font-size: 17.5px;
+    font-size: 14.5px;
     font-weight: 600;
     color: @studio_text_light;
 }
@@ -1195,13 +1204,13 @@ window.darkMode .quick-tool-toast-label {
 }
 
 .sidebar-header-title {
-    font-size: 19px;
+    font-size: 15.5px;
     font-weight: 700;
     color: @studio_text_light;
 }
 
 .sidebar-header-count {
-    font-size: 16.5px;
+    font-size: 13.5px;
     font-weight: 500;
     color: @studio_muted_light;
 }
@@ -4490,16 +4499,47 @@ window.darkMode button.shape-picker-freehand-btn {
 }
 
 button.shape-picker-row {
-    min-height: 36px;
-    padding: 3px 10px;
-    border-radius: 8px;
+    min-height: 29px;
+    padding: 2px 8px;
+    border-radius: 7px;
     border: none;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
     color: @studio_text_light;
+}
+
+button.layer-lock-btn {
+    min-height: 22px;
+    min-width: 36px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    border: 1px solid rgba(32, 50, 74, 0.14);
+    background-image: none;
+    background-color: rgba(32, 50, 74, 0.04);
+    font-size: 11px;
+    font-weight: 500;
+    color: @studio_muted_light;
+}
+
+button.layer-lock-btn:checked {
+    border-color: rgba(41, 95, 207, 0.45);
+    background-color: rgba(41, 95, 207, 0.12);
+    color: @studio_accent;
+}
+
+window.darkMode button.layer-lock-btn {
+    border-color: rgba(255, 255, 255, 0.16);
+    background-color: rgba(255, 255, 255, 0.06);
+    color: @studio_muted_dark;
+}
+
+window.darkMode button.layer-lock-btn:checked {
+    border-color: rgba(122, 167, 255, 0.55);
+    background-color: rgba(59, 113, 224, 0.28);
+    color: @studio_accent_dark;
 }
 
 button.shape-picker-row:hover {
@@ -4680,10 +4720,26 @@ window.darkMode .annot-card-time {
 }
 
 .annot-quote {
-    font-family: "Georgia", "Times New Roman", serif;
-    font-style: italic;
-    font-size: 15px;
+    font-style: normal;
+    font-size: 13.5px;
     color: @studio_muted_light;
+    border-left: 2.5px solid alpha(@studio_accent, 0.45);
+    padding-left: 8px;
+}
+
+.studio-font-pill-btn {
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 13.5px;
+    background-color: rgba(41, 95, 207, 0.08);
+    border: 1px solid rgba(41, 95, 207, 0.22);
+    color: #1E3A8A;
+}
+
+window.darkMode .studio-font-pill-btn {
+    background-color: rgba(153, 188, 255, 0.14);
+    border-color: rgba(153, 188, 255, 0.30);
+    color: #E2ECFF;
 }
 
 window.darkMode .annot-quote {

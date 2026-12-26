@@ -59,14 +59,12 @@ void StrokeToolView::draw(cairo_t* cr) const {
     this->drawFilling(cr, pts);  // Noop in the base class.
 
     if (this->isFlatHighlighter && !this->replacedByShape) {
+        // Live true chisel-nib Minkowski ribbon (never collapses into 2-point straight lines mid-stroke)
         Util::cairo_set_source_argb(cr, strokeColor);
         this->mask.wipe();
-        cairo_set_line_cap(this->mask.get(), CAIRO_LINE_CAP_BUTT);
-        cairo_set_line_join(this->mask.get(), CAIRO_LINE_JOIN_ROUND);
-        const auto cleanPts =
-                StrokeViewHelper::regularizeFlatHighlighterPoints(this->rawAllPoints, this->strokeWidth, false);
-        if (cleanPts.size() >= 2) {
-            StrokeViewHelper::drawNoPressure(this->mask.get(), cleanPts, this->strokeWidth, this->lineStyle, 0.0);
+        if (!this->rawAllPoints.empty()) {
+            StrokeViewHelper::addFlatNibRibbonToCairo(this->mask.get(), this->rawAllPoints, this->strokeWidth);
+            cairo_fill(this->mask.get());
         }
         this->mask.blitTo(cr);
         return;

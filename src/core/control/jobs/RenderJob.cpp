@@ -10,6 +10,7 @@
 #include "control/ToolEnums.h"          // for TOOL_PLAY_OBJECT
 #include "control/ToolHandler.h"        // for ToolHandler
 #include "control/jobs/Job.h"           // for JOB_TYPE_RENDER, JobType
+#include "control/settings/Settings.h"  // for Settings
 #include "gui/PageView.h"               // for XojPageView
 #include "gui/XournalView.h"            // for XournalView
 #include "gui/widgets/XournalWidget.h"  // for gtk_xournal_repaint_area
@@ -112,8 +113,12 @@ void RenderJob::renderToBuffer(cairo_t* cr) const {
                                  TOOL_PLAY_OBJECT);
     localView.setPdfCache(this->view->xournal->getCache());
 
+    xoj::view::BackgroundFlags flags = xoj::view::BACKGROUND_SHOW_ALL;
+    if (auto* settings = this->view->getXournal()->getControl()->getSettings()) {
+        flags.screenPaperTheme = settings->getReadingPaperTheme();
+    }
     std::shared_lock<Document> lock(*this->view->xournal->getDocument());
-    localView.drawPage(this->view->page, cr, false);
+    localView.drawPage(this->view->page, cr, false, flags);
 }
 
 auto RenderJob::getType() -> JobType { return JOB_TYPE_RENDER; }

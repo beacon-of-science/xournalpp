@@ -132,7 +132,8 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
         Settings* settings = this->inputContext->getSettings();
         auto* ctrl = this->inputContext->getXournal()->view->getControl();
         auto* win = ctrl ? ctrl->getWindow() : nullptr;
-        if (win && win->isReaderMode()) {
+        const bool aiCaptureMode = win && win->isAiRegionCaptureMode();
+        if (!aiCaptureMode && win && win->isReaderMode()) {
             const ReaderPenBehavior behavior =
                     settings ? settings->getReaderPenBehavior() : ReaderPenBehavior::SmartInk;
             const bool isPhysEraser = (event.deviceClass == INPUT_DEVICE_ERASER);
@@ -168,6 +169,7 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
             } else if (event.button == 1 && event.deviceClass == INPUT_DEVICE_PEN) {
                 const bool smartEraserSelected = (win->getSmartInkToolType() == TOOL_ERASER);
                 if (!smartEraserSelected && hitReaderInteractiveTarget(event)) {
+                    // Do not kill ink on press: let short tap trigger link/markup on release while drag writes normally
                     this->readerPressHitInteractive = true;
                     this->lockedRole = LockedStylusRole::InteractiveTarget;
                     win->setInputIntent(InputIntent::LinkInteraction);
@@ -188,8 +190,13 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
                     win->notifySmartInkStrokeStart();
                 }
             }
-        } else if (win && !win->isReaderMode()) {
-            if ((event.state & GDK_CONTROL_MASK) != 0 && !xournal->selection && event.button == 1) {
+        } else if (!aiCaptureMode && win && !win->isReaderMode()) {
+            const DrawingType dt = this->inputContext->getToolHandler()->getDrawingType(SelectedTool::toolbar);
+            const bool isExplicitShape = (dt == DRAWING_TYPE_LINE || dt == DRAWING_TYPE_RECTANGLE ||
+                                          dt == DRAWING_TYPE_ELLIPSE || dt == DRAWING_TYPE_ARROW ||
+                                          dt == DRAWING_TYPE_DOUBLE_ARROW || dt == DRAWING_TYPE_COORDINATE_SYSTEM ||
+                                          dt == DRAWING_TYPE_SPLINE);
+            if ((event.state & GDK_CONTROL_MASK) != 0 && !xournal->selection && event.button == 1 && !isExplicitShape) {
                 this->lockedRole = LockedStylusRole::HandwritingCtrlSelect;
                 win->setInputIntent(InputIntent::TextSelection);
             } else {
@@ -203,7 +210,8 @@ auto StylusInputHandler::handleImpl(InputEvent const& event) -> bool {
         Settings* settings = this->inputContext->getSettings();
         auto* ctrl = this->inputContext->getXournal()->view->getControl();
         auto* win = ctrl ? ctrl->getWindow() : nullptr;
-        if (win && win->isReaderMode()) {
+        const bool aiCaptureMode = win && win->isAiRegionCaptureMode();
+        if (!aiCaptureMode && win && win->isReaderMode()) {
             const ReaderPenBehavior behavior =
                     settings ? settings->getReaderPenBehavior() : ReaderPenBehavior::SmartInk;
             if (behavior == ReaderPenBehavior::ReadOnly) {

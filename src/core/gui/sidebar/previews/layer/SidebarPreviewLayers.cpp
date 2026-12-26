@@ -141,3 +141,10 @@ void SidebarPreviewLayers::layerSelected(Layer::Index layerId) {
 void SidebarPreviewLayers::layerVisibilityChanged(Layer::Index layerIndex, bool enabled) {
     lc->setLayerVisible(layerIndex, enabled);
 }
+
+void SidebarPreviewLayers::layerOpacityChanged() {
+    for (auto& p: this->previews) {
+        p->repaint();
+    }
+    lc->notifyLayerContentChanged();
+}

@@ -231,13 +231,25 @@ void Stroke::setWidth(double width) {
 auto Stroke::getWidth() const -> double { return this->width; }
 
 auto Stroke::isInSelection(ShapeContainer* container) const -> bool {
+    if (this->points.empty()) {
+        return false;
+    }
+    size_t inside = 0;
     for (const auto& p: this->points) {
-        if (!container->contains(p.x, p.y)) {
-            return false;
+        if (container->contains(p.x, p.y)) {
+            ++inside;
         }
     }
-
-    return true;
+    // Accept strokes when >= 60% of sample points are inside the lasso, or midpoint of a 2-point straight segment
+    if (inside * 5 >= this->points.size() * 3) {
+        return true;
+    }
+    if (this->points.size() == 2) {
+        const double mx = 0.5 * (this->points[0].x + this->points[1].x);
+        const double my = 0.5 * (this->points[0].y + this->points[1].y);
+        return container->contains(mx, my);
+    }
+    return false;
 }
 
 void Stroke::addPoint(const Point& p) {
@@ -275,8 +287,13 @@ Point Stroke::getPoint(PathParameter parameter) const {
     xoj_assert(parameter.isValid() && parameter.index < this->points.size() - 1);
 
     const Point& p = this->points[parameter.index];
-    Point res = p.relativeLineTo(this->points[parameter.index + 1], parameter.t);
-    res.z = p.z;  // The point's width should be that of the segment's first point
+    const Point& q = this->points[parameter.index + 1];
+    Point res = p.relativeLineTo(q, parameter.t);
+    if (hasPressure() && p.z > 0.0 && q.z > 0.0) {
+        res.z = p.z + parameter.t * (q.z - p.z);
+    } else {
+        res.z = p.z;
+    }
     return res;
 }
 
@@ -468,7 +485,8 @@ auto Stroke::intersects(double x, double y, double halfEraserSize) const -> bool
             // If the distance p of the center of the eraser box to the (full) line is in the range,
             // we check whether the eraser box is not too far from the line segment through the two points.
 
-            if (p <= halfEraserSize) {
+            // Segment half-width compensation so thick flat highlighters erase at their visible edges
+            if (p <= halfEraserSize + 0.5 * this->width) {
                 double centerX = (lastX + px) / 2;
                 double centerY = (lastY + py) / 2;
                 double distance = hypot(x - centerX, y - centerY);

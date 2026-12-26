@@ -46,10 +46,32 @@ EraseHandler::~EraseHandler() {
  */
 void EraseHandler::erase(double x, double y) {
     this->halfEraserSize = this->handler->getThickness();
+    Range rerenderRange;
+
+    // Continuous capsule sweep interpolation between frames so fast strokes never leave dashed gaps
+    if (this->lastErasePos.has_value()) {
+        const Point prev = *this->lastErasePos;
+        const double dist = std::hypot(x - prev.x, y - prev.y);
+        const double step = std::max(0.6, 0.35 * this->halfEraserSize);
+        if (dist > step) {
+            const int n = std::min(64, static_cast<int>(std::ceil(dist / step)));
+            for (int i = 1; i < n; ++i) {
+                const double t = static_cast<double>(i) / static_cast<double>(n);
+                eraseSinglePoint(prev.x + (x - prev.x) * t, prev.y + (y - prev.y) * t, rerenderRange);
+            }
+        }
+    }
+    eraseSinglePoint(x, y, rerenderRange);
+    this->lastErasePos = Point(x, y);
+
+    if (!rerenderRange.empty()) {
+        this->view->rerenderRange(rerenderRange);
+    }
+}
+
+void EraseHandler::eraseSinglePoint(double x, double y, Range& rerenderRange) {
     xoj::util::Rectangle<double> eraserRect(x - halfEraserSize, y - halfEraserSize, 2 * halfEraserSize,
                                             2 * halfEraserSize);
-
-    Range rerenderRange;
 
     Layer* l = page->getSelectedLayer();
 
@@ -57,10 +79,6 @@ void EraseHandler::erase(double x, double y) {
         if (e->getType() == ELEMENT_STROKE && e->getBoundingBox().intersects(eraserRect)) {
             eraseStroke(l, dynamic_cast<Stroke*>(e), x, y, rerenderRange);
         }
-    }
-
-    if (!rerenderRange.empty()) {
-        this->view->rerenderRange(rerenderRange);
     }
 }
 
@@ -104,7 +122,10 @@ void EraseHandler::eraseStroke(Layer* l, Stroke* s, double x, double y, Range& r
             }
 
             const double paddingCoeff = PADDING_COEFFICIENT_CAP[s->getStrokeCapStyle()];
-            const PaddedBox paddedEraserBox{{x, y}, halfEraserSize, halfEraserSize + paddingCoeff * s->getWidth()};
+            // Include part of thick stroke half-width so thick highlighter edges respond to the eraser immediately
+            const double thickBoost = (s->getToolType() == StrokeTool::HIGHLIGHTER) ? (0.42 * s->getWidth()) : 0.0;
+            const double effHalf = halfEraserSize + thickBoost;
+            const PaddedBox paddedEraserBox{{x, y}, effHalf, effHalf + paddingCoeff * s->getWidth()};
             auto intersectionParameters = s->intersectWithPaddedBox(paddedEraserBox);
 
             if (intersectionParameters.empty()) {
@@ -136,12 +157,15 @@ void EraseHandler::eraseStroke(Layer* l, Stroke* s, double x, double y, Range& r
             return;
         }
         const double paddingCoeff = PADDING_COEFFICIENT_CAP[s->getStrokeCapStyle()];
-        const PaddedBox paddedEraserBox{{x, y}, halfEraserSize, halfEraserSize + paddingCoeff * s->getWidth()};
+        const double thickBoost = (s->getToolType() == StrokeTool::HIGHLIGHTER) ? (0.42 * s->getWidth()) : 0.0;
+        const double effHalf = halfEraserSize + thickBoost;
+        const PaddedBox paddedEraserBox{{x, y}, effHalf, effHalf + paddingCoeff * s->getWidth()};
         erasable->erase(paddedEraserBox, range);
     }
 }
 
 void EraseHandler::finalize() {
+    this->lastErasePos.reset();
     if (this->eraseUndoAction) {
         this->eraseUndoAction->finalize();
         this->eraseUndoAction = nullptr;

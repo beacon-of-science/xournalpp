@@ -24,6 +24,7 @@
 #include "model/Document.h"                        // for Document
 #include "model/Element.h"                         // for Element::Index
 #include "model/ElementInsertionPosition.h"
+#include "model/Image.h"                           // for Image
 #include "model/Layer.h"                          // for Layer
 #include "model/LineStyle.h"                      // for LineStyle
 #include "model/Point.h"                          // for Point
@@ -992,16 +993,10 @@ auto EditSelection::getSelectionTypeForPos(double x, double y, double zoom) -> C
         return CURSOR_SELECTION_BOTTOM_RIGHT;
     }
 
-    if (xmin - (DELETE_PADDING + this->btnWidth) - BORDER_PADDING <= x &&
-        x <= xmin - (DELETE_PADDING + this->btnWidth) + BORDER_PADDING && y1 - BORDER_PADDING <= y &&
-        y <= y1 + BORDER_PADDING) {
-        return CURSOR_SELECTION_DELETE;
-    }
-
-
+    // Rotate handle (right-side center)
     if (xmax - BORDER_PADDING + ROTATE_PADDING + this->btnWidth <= x &&
-        x <= xmax + BORDER_PADDING + ROTATE_PADDING + this->btnWidth && (y2 + y1) / 2 - 4 - BORDER_PADDING <= y &&
-        (y2 + y1) / 2 + 4 + BORDER_PADDING >= y) {
+        x <= xmax + BORDER_PADDING + ROTATE_PADDING + this->btnWidth && (y2 + y1) / 2 - 6 - BORDER_PADDING <= y &&
+        (y2 + y1) / 2 + 6 + BORDER_PADDING >= y) {
         return CURSOR_SELECTION_ROTATE;
     }
 
@@ -1078,21 +1073,19 @@ void EditSelection::paint(cairo_t* cr, double zoom) {
     GdkRGBA selectionColor = view->getSelectionColor();
 
     // set the line always the same size on display
-    cairo_set_line_width(cr, 1);
+    cairo_set_line_width(cr, 1.4);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 
-    const std::vector<double> dashes = {10.0, 10.0};
+    const std::vector<double> dashes = {6.0, 4.0};
     Util::cairo_set_dash_from_vector(cr, dashes, 0);
     gdk_cairo_set_source_rgba(cr, &selectionColor);
 
     cairo_rectangle(cr, std::min(x, x + width) * zoom, std::min(y, y + height) * zoom, std::abs(width) * zoom,
                     std::abs(height) * zoom);
 
-    // for debugging
-    // cairo_rectangle(cr, snappedBounds.x * zoom, snappedBounds.y * zoom, snappedBounds.width * zoom,
-    // snappedBounds.height * zoom);
-
     cairo_stroke_preserve(cr);
-    auto applied = GdkRGBA{selectionColor.red, selectionColor.green, selectionColor.blue, 0.3};
+    // Very subtle 4% veil so artwork colors remain undistorted during editing
+    auto applied = GdkRGBA{selectionColor.red, selectionColor.green, selectionColor.blue, 0.04};
     gdk_cairo_set_source_rgba(cr, &applied);
     cairo_fill(cr);
 
@@ -1116,35 +1109,101 @@ void EditSelection::paint(cairo_t* cr, double zoom) {
         // bottom right
         drawAnchorRect(cr, x + width, y + height, zoom);
 
-        drawDeleteRect(cr, std::min(x, x + width) - (DELETE_PADDING + this->btnWidth) / zoom, y, zoom);
-
-        // rotation handle
-        drawAnchorRotation(cr, std::min(x, x + width) + std::abs(width) + (ROTATE_PADDING + this->btnWidth) / zoom,
-                           y + height / 2, zoom);
+        // Stem + circular rotation handle (destructive delete moved to context pill & Delete key)
+        const double rightEdgeX = std::min(x, x + width) + std::abs(width);
+        const double rotX = rightEdgeX + (ROTATE_PADDING + this->btnWidth) / zoom;
+        const double rotY = y + height / 2;
+        cairo_save(cr);
+        gdk_cairo_set_source_rgba(cr, &selectionColor);
+        cairo_set_line_width(cr, 1.2);
+        cairo_move_to(cr, rightEdgeX * zoom, rotY * zoom);
+        cairo_line_to(cr, rotX * zoom, rotY * zoom);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+        drawAnchorRotation(cr, rotX, rotY, zoom);
     }
 }
 
 void EditSelection::drawAnchorRotation(cairo_t* cr, double x, double y, double zoom) {
     GdkRGBA selectionColor = view->getSelectionColor();
+    const double cx = x * zoom;
+    const double cy = y * zoom;
+    const double r = std::max(5.5, this->btnWidth * 0.62);
+    cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    cairo_fill_preserve(cr);
     gdk_cairo_set_source_rgba(cr, &selectionColor);
-    cairo_rectangle(cr, x * zoom - (this->btnWidth / 2), y * zoom - (this->btnWidth / 2), this->btnWidth,
-                    this->btnWidth);
-    cairo_stroke_preserve(cr);
-    cairo_set_source_rgb(cr, 1, 0, 0);
-    cairo_fill(cr);
+    cairo_set_line_width(cr, 1.6);
+    cairo_stroke(cr);
+    // Curved arrow glyph inside rotation knob
+    cairo_arc(cr, cx, cy, r * 0.50, -0.6 * M_PI, 0.75 * M_PI);
+    cairo_set_line_width(cr, 1.3);
+    cairo_stroke(cr);
 }
 
 /**
- * draws an idicator where you can scale the selection
+ * draws a circular indicator where you can scale the selection
  */
 void EditSelection::drawAnchorRect(cairo_t* cr, double x, double y, double zoom) {
     GdkRGBA selectionColor = view->getSelectionColor();
+    const double cx = x * zoom;
+    const double cy = y * zoom;
+    const double r = std::max(4.0, this->btnWidth * 0.48);
+    cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+    cairo_fill_preserve(cr);
     gdk_cairo_set_source_rgba(cr, &selectionColor);
-    cairo_rectangle(cr, x * zoom - (this->btnWidth / 2), y * zoom - (this->btnWidth / 2), this->btnWidth,
-                    this->btnWidth);
-    cairo_stroke_preserve(cr);
-    cairo_set_source_rgb(cr, 1, 1, 1);
-    cairo_fill(cr);
+    cairo_set_line_width(cr, 1.5);
+    cairo_stroke(cr);
+}
+
+void EditSelection::flip(bool horizontal) {
+    updateMatrix();
+    const double oldCx = this->snappedBounds.x + this->snappedBounds.width * 0.5;
+    const double oldCy = this->snappedBounds.y + this->snappedBounds.height * 0.5;
+    PageRef page = this->view->getPage();
+    Layer* layer = page->getSelectedLayer();
+
+    scaleShift(horizontal ? -1.0 : 1.0, horizontal ? 1.0 : -1.0, false, false);
+    this->contents->updateContent(this->getRect(), this->snappedBounds, this->rotation, layer, page, this->undo,
+                                  horizontal ? CURSOR_SELECTION_RIGHT : CURSOR_SELECTION_BOTTOM);
+
+    const double newCx = this->snappedBounds.x + this->snappedBounds.width * 0.5;
+    const double newCy = this->snappedBounds.y + this->snappedBounds.height * 0.5;
+    moveSelection(oldCx - newCx, oldCy - newCy);
+    this->contents->updateContent(this->getRect(), this->snappedBounds, this->rotation, layer, page, this->undo,
+                                  CURSOR_SELECTION_MOVE);
+
+    updateMatrix();
+    this->contents->deleteViewBuffer();
+    this->view->getXournal()->repaintSelection();
+}
+
+bool EditSelection::hasImage() const {
+    for (const Element* e: this->getElementsView()) {
+        if (e && e->getType() == ELEMENT_IMAGE) {
+            return true;
+        }
+    }
+    return false;
+}
+
+double EditSelection::getImageOpacity() const {
+    double sum = 0.0;
+    size_t count = 0;
+    for (const Element* e: this->getElementsView()) {
+        if (e && e->getType() == ELEMENT_IMAGE) {
+            sum += static_cast<const Image*>(e)->getOpacity();
+            ++count;
+        }
+    }
+    return count > 0 ? (sum / static_cast<double>(count)) : 1.0;
+}
+
+void EditSelection::setImageOpacity(double opacity) {
+    if (this->contents->setImageOpacity(opacity)) {
+        this->view->getXournal()->repaintSelection();
+    }
 }
 
 

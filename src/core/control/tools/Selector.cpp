@@ -32,7 +32,7 @@ auto Selector::finalize(PageRef page, bool disableMultilayer, Document* doc) -> 
         const auto layers = page->getLayersView();
         for (auto it = layers.rbegin(); it != layers.rend(); it++) {
             const Layer* l = *it;
-            if (!l->isVisible()) {
+            if (!l->isVisible() || l->isLocked()) {
                 continue;
             }
             bool selectionOnLayer = false;
@@ -52,6 +52,9 @@ auto Selector::finalize(PageRef page, bool disableMultilayer, Document* doc) -> 
     } else {
         std::shared_lock lock(*doc);
         const Layer* l = page->getSelectedLayer();
+        if (!l->isVisible() || l->isLocked()) {
+            return 0;
+        }
         Element::Index pos = 0;
         for (const auto& e: l->getElementsView()) {
             if (e->isInSelection(this)) {

@@ -27,19 +27,19 @@ auto EllipseHandler::createShape(bool isAltDown, bool isShiftDown, bool isContro
 
 
     this->modShift = isShiftDown;
-    this->modControl = isControlDown;
+    this->modControl = isControlDown || isAltDown;
 
     Settings* settings = control->getSettings();
     if (settings->getDrawDirModsEnabled()) {
         // change modifiers based on draw dir
-        this->modifyModifiersByDrawDir(width, height, true);
+        this->modifyModifiersByDrawDir(width, height, this->lastZoom);
     }
 
     if (this->modShift) {
-        // make circle
-        width = (this->modControl) ? std::hypot(width, height) :
-                                     std::copysign(std::max(std::abs(width), std::abs(height)), width);
-        height = std::copysign(width, height);
+        // make circle without sqrt(2) radius jump when drawing from center
+        const double maxDim = std::max(std::abs(width), std::abs(height));
+        width = std::copysign(maxDim, width);
+        height = std::copysign(maxDim, height);
     }
 
     double radiusX = 0;

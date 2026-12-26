@@ -70,12 +70,19 @@ auto BaseShapeHandler::onKeyEvent(const KeyEvent& event, bool pressed) -> bool {
     return true;
 }
 
-auto BaseShapeHandler::onKeyPressEvent(const KeyEvent& event) -> bool { return onKeyEvent(event, true); }
+auto BaseShapeHandler::onKeyPressEvent(const KeyEvent& event) -> bool {
+    if (event.keyval == GDK_KEY_Escape) {
+        this->cancelStroke();
+        return true;
+    }
+    return onKeyEvent(event, true);
+}
 
 auto BaseShapeHandler::onKeyReleaseEvent(const KeyEvent& event) -> bool { return onKeyEvent(event, false); }
 
 
 auto BaseShapeHandler::onMotionNotifyEvent(const PositionInputData& pos, double zoom) -> bool {
+    this->lastZoom = (zoom > 1e-4) ? zoom : 1.0;
     Point newPoint(pos.x / zoom, pos.y / zoom);
     if (!validMotion(newPoint, this->currPoint)) {
         return true;

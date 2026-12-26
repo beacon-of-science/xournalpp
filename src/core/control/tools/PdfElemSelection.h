@@ -66,6 +66,8 @@ public:
 
     size_t getSelectionPageNr() const;
     void setToolType(ToolType toolType);
+    ToolType getToolType() const { return this->toolType; }
+    const XojPdfRectangle& getBounds() const { return this->bounds; }
 
     const cairo_region_t* getSelectedRegion() const { return selectedTextRegion.get(); }
 

@@ -6,6 +6,7 @@
 #include "control/SetsquareController.h"   // for SetsquareController, HYPOTENUSE
 #include "control/ToolEnums.h"             // for TOOL_HAND, TOOL_HIGHLIGHTER
 #include "control/ToolHandler.h"           // for ToolHandler
+#include "control/actions/ActionDatabase.h"
 #include "gui/XournalView.h"               // for XournalView
 #include "gui/inputdevices/InputEvents.h"  // for InputEvent
 #include "model/Setsquare.h"               // for Setsquare::INITIAL_HEIGHT,...
@@ -27,27 +28,51 @@ auto SetsquareInputHandler::handlePointer(InputEvent const& event) -> bool {
         case TOOL_HIGHLIGHTER:
         case TOOL_PEN:
             if (event.type == BUTTON_PRESS_EVENT) {
-                if (controller->isInsideGeometryTool(coords.x, coords.y, 0) &&
-                    setsquareController->posRelToSide(HYPOTENUSE, coords.x, coords.y).y >= -0.5) {
-                    // initialize range
-                    const auto proj = setsquareController->posRelToSide(HYPOTENUSE, coords.x, coords.y).x;
-                    setsquareController->createEdgeStroke(proj);
+                if (event.button == 3 && controller->isInsideGeometryTool(coords.x, coords.y, 0)) {
+                    xournal->getControl()->getActionDatabase()->fireChangeActionState(Action::SETSQUARE, false);
                     return true;
-                } else if (controller->isInsideGeometryTool(coords.x, coords.y, 0) &&
-                           (setsquareController->posRelToSide(LEFT_LEG, coords.x, coords.y).y >= -0.5 ||
-                            setsquareController->posRelToSide(RIGHT_LEG, coords.x, coords.y).y >= -0.5)) {
-
-                    // initialize point
-                    setsquareController->createRadialStroke(coords.x, coords.y);
-                    return true;
-                } else {
-                    return false;
                 }
+                if (controller->isInsideGeometryTool(coords.x, coords.y, 0)) {
+                    const auto relHyp = setsquareController->posRelToSide(HYPOTENUSE, coords.x, coords.y);
+                    const auto relL = setsquareController->posRelToSide(LEFT_LEG, coords.x, coords.y);
+                    const auto relR = setsquareController->posRelToSide(RIGHT_LEG, coords.x, coords.y);
+                    const bool ctrlDown = (event.state & GDK_CONTROL_MASK) != 0;
+                    if (relHyp.y >= -0.5) {
+                        setsquareController->createEdgeStroke(relHyp.x, HYPOTENUSE);
+                        return true;
+                    } else if (relL.y >= -0.5) {
+                        if (ctrlDown) {
+                            setsquareController->createRadialStroke(coords.x, coords.y);
+                        } else {
+                            setsquareController->createEdgeStroke(relL.x, LEFT_LEG);
+                        }
+                        return true;
+                    } else if (relR.y >= -0.5) {
+                        if (ctrlDown) {
+                            setsquareController->createRadialStroke(coords.x, coords.y);
+                        } else {
+                            setsquareController->createEdgeStroke(relR.x, RIGHT_LEG);
+                        }
+                        return true;
+                    } else {
+                        // Direct drag-to-move from interior without switching to Hand tool
+                        sequenceStart(event);
+                        this->handScrolling = true;
+                        return true;
+                    }
+                }
+                return false;
 
             } else if (event.type == MOTION_EVENT) {
+                if (this->handScrolling) {
+                    scrollMotion(event);
+                    return true;
+                }
                 // update range and paint
                 if (setsquareController->existsEdgeStroke()) {
-                    const auto proj = setsquareController->posRelToSide(HYPOTENUSE, coords.x, coords.y).x;
+                    const auto proj = setsquareController->posRelToSide(setsquareController->getActiveEdgeLeg(),
+                                                                        coords.x, coords.y)
+                                              .x;
                     setsquareController->updateEdgeStroke(proj);
                     return true;
                 } else if (setsquareController->existsRadialStroke()) {
@@ -56,6 +81,10 @@ auto SetsquareInputHandler::handlePointer(InputEvent const& event) -> bool {
                 }
                 return false;
             } else if (event.type == BUTTON_RELEASE_EVENT) {
+                if (this->handScrolling) {
+                    this->handScrolling = false;
+                    return true;
+                }
                 // add stroke to layer and reset
                 if (setsquareController->existsEdgeStroke()) {
                     setsquareController->finalizeEdgeStroke();

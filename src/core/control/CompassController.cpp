@@ -64,7 +64,7 @@ void CompassController::createRadialStroke(double x) {
         radiusMax = x;
         radiusMin = x;
 
-        const xoj::util::Point<double> p = posRelToSide(x, 0.);
+        const xoj::util::Point<double> p = getPointForRadius(x);
         initializeStroke();
         stroke->addPoint(Point(p.x, p.y));
         stroke->addPoint(Point(p.x, p.y));  // doubled point
@@ -75,33 +75,33 @@ void CompassController::createRadialStroke(double x) {
 }
 
 void CompassController::updateOutlineStroke(double x) {
-    angleMax = std::max(this->angleMax, x);
-    angleMin = std::min(this->angleMin, x);
+    // Bidirectional arc following from initial angle (angleMin) to current x
+    const double a0 = std::min(this->angleMin, x);
+    const double a1 = std::max(this->angleMin, x);
+    const double span = std::min(a1 - a0, 2.0 * M_PI);
     stroke->deletePointsFrom(0);
     const auto h = view->getXournal()->getControl()->getToolHandler();
     const bool filled = (h->getFill() != -1);
     const xoj::util::Point<double>& c = this->getGeometryTool()->getOrigin();
 
-    if (filled && angleMax < angleMin + 2 * M_PI) {
+    if (filled && span < 2.0 * M_PI) {
         stroke->addPoint(Point(c.x, c.y));
     }
     for (auto i = 0; i <= 100; i++) {
-        const xoj::util::Point<double> p =
-                getPointForAngle(angleMin + static_cast<double>(i) / 100.0 * std::min(angleMax - angleMin, 2 * M_PI));
+        const xoj::util::Point<double> p = getPointForAngle(a0 + static_cast<double>(i) / 100.0 * span);
         stroke->addPoint(Point(p.x, p.y));
     }
-    if (filled && angleMax < angleMin + 2 * M_PI) {
+    if (filled && span < 2.0 * M_PI) {
         stroke->addPoint(Point(c.x, c.y));
     }
     geometryTool->notify();
 }
 
 void CompassController::updateRadialStroke(double x) {
-    radiusMax = std::max(this->radiusMax, x);
-    radiusMin = std::min(this->radiusMin, x);
+    const double startR = this->radiusMin;
     stroke->deletePointsFrom(0);
-    const xoj::util::Point<double> p1 = getPointForRadius(radiusMin);
-    const xoj::util::Point<double> p2 = getPointForRadius(radiusMax);
+    const xoj::util::Point<double> p1 = getPointForRadius(startR);
+    const xoj::util::Point<double> p2 = getPointForRadius(x);
 
     stroke->addPoint(Point(p1.x, p1.y));
     stroke->addPoint(Point(p2.x, p2.y));

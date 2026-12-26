@@ -112,6 +112,31 @@ void Text::calcSize() const {
     this->sizeCalculated = true;
 }
 
+void Text::scale(double x0, double y0, double fx, double fy, double rotation, bool restoreLineWidth) {
+    // Keep text glyphs upright and isotropic on flip/non-uniform scaling so Text never mirrors or squashes,
+    // while moving the center through the exact requested transform (strictly invertible under ScaleUndoAction).
+    const auto bb = this->getBoundingBox();
+    const double cx = bb.x + bb.width * 0.5;
+    const double cy = bb.y + bb.height * 0.5;
+
+    const double c = std::cos(rotation);
+    const double s = std::sin(rotation);
+    const double dx = cx - x0;
+    const double dy = cy - y0;
+    const double lx = c * dx + s * dy;
+    const double ly = -s * dx + c * dy;
+    const double slx = lx * fx;
+    const double sly = ly * fy;
+    const double ncx = x0 + (c * slx - s * sly);
+    const double ncy = y0 + (s * slx + c * sly);
+
+    const double u = std::sqrt(std::abs(fx * fy));
+    if (std::isfinite(u) && u > 1e-4) {
+        RectangularElement::scale(cx, cy, u, u, 0.0, restoreLineWidth);
+    }
+    this->move(ncx - cx, ncy - cy);
+}
+
 void Text::setInEditing(bool inEditing) { this->inEditing = inEditing; }
 
 auto Text::createPangoLayout() const -> xoj::util::GObjectSPtr<PangoLayout> {
@@ -122,6 +147,7 @@ auto Text::createPangoLayout() const -> xoj::util::GObjectSPtr<PangoLayout> {
 
     pango_layout_set_width(layout.get(),
                            this->wrapWidth == NO_WRAP ? -1 : round_cast<int>(this->wrapWidth * PANGO_SCALE));
+    pango_layout_set_wrap(layout.get(), PANGO_WRAP_WORD_CHAR);
 
     pango_layout_set_justify(layout.get(), this->justify);
     pango_layout_set_alignment(layout.get(), this->align.toPango());

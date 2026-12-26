@@ -138,6 +138,14 @@ void LayerController::fireRebuildLayerMenu() {
     updateActions();
 }
 
+void LayerController::notifyLayerContentChanged() {
+    if (auto* win = control->getWindow()) {
+        if (auto* xv = win->getXournal()) {
+            xv->layerChanged(selectedPage);
+        }
+    }
+}
+
 void LayerController::fireLayerVisibilityChanged() {
     for (LayerCtrlListener* l: this->listener) { l->layerVisibilityChanged(); }
 

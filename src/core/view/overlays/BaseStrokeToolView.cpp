@@ -60,7 +60,8 @@ auto BaseStrokeToolView::createMask(cairo_t* tgtcr) const -> Mask {
     cairo_t* cr = mask.get();
 
     cairo_set_source_rgba(cr, 1, 1, 1, 1);
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    // Match static StrokeView alpha mask operator so segment joins never double-darken into "bamboo nodes"
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_line_cap(cr, StrokeView::CAIRO_LINE_CAP[this->capStyle]);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     return mask;

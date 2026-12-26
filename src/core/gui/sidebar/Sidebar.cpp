@@ -99,9 +99,9 @@ void Sidebar::initTabs(GtkWidget* sidebarContents) {
         gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
         gtk_style_context_add_class(gtk_widget_get_style_context(btn), "sidebar-seg-btn");
 
-        if (i <= 2) {
-            const char* lblTxt = (i == 0) ? "目录" : ((i == 1) ? "页面" : "批注");
-            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+        if (i <= 3) {
+            const char* lblTxt = (i == 0) ? "目录" : ((i == 1) ? "页面" : ((i == 2) ? "批注" : "图层"));
+            GtkWidget* hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
             gtk_widget_set_halign(hb, GTK_ALIGN_CENTER);
             gtk_widget_set_valign(hb, GTK_ALIGN_CENTER);
 
@@ -149,7 +149,7 @@ void Sidebar::initTabs(GtkWidget* sidebarContents) {
                             cairo_move_to(cr, 9, 16);
                             cairo_line_to(cr, 12, 16);
                             cairo_stroke(cr);
-                        } else {
+                        } else if (ti == 2) {
                             // Matches Studio-Tools-SVG line/note.svg
                             cairo_move_to(cr, 5, 4);
                             cairo_line_to(cr, 19, 4);
@@ -167,6 +167,20 @@ void Sidebar::initTabs(GtkWidget* sidebarContents) {
                             cairo_line_to(cr, 17, 9);
                             cairo_move_to(cr, 7, 13);
                             cairo_line_to(cr, 13, 13);
+                            cairo_stroke(cr);
+                        } else {
+                            // Stacked layers diamond icon
+                            cairo_move_to(cr, 12, 4);
+                            cairo_line_to(cr, 21, 9);
+                            cairo_line_to(cr, 12, 14);
+                            cairo_line_to(cr, 3, 9);
+                            cairo_close_path(cr);
+                            cairo_move_to(cr, 3, 13.5);
+                            cairo_line_to(cr, 12, 18.5);
+                            cairo_line_to(cr, 21, 13.5);
+                            cairo_move_to(cr, 3, 17.5);
+                            cairo_line_to(cr, 12, 22.0);
+                            cairo_line_to(cr, 21, 17.5);
                             cairo_stroke(cr);
                         }
                         cairo_restore(cr);
@@ -308,7 +322,7 @@ void Sidebar::updateVisibleTabs() {
 
     for (auto&& p: this->tabs) {
         const bool has = p->hasData();
-        const bool showBtn = (i < 2 && has) || (i == 2) || (i == this->currentTabIdx && has);
+        const bool showBtn = (i < 2 && has) || (i == 2) || (i == 3) || (i == this->currentTabIdx && has);
         gtk_widget_set_visible(GTK_WIDGET(p->tabButton), showBtn);
 
         if (showBtn && selected == npos && i != 2) {

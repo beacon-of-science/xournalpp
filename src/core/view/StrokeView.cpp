@@ -48,12 +48,17 @@ void StrokeView::draw(const Context& ctx) const {
     const bool highlighter = s->getToolType() == StrokeTool::HIGHLIGHTER;
     const bool filledHighlighter = highlighter && s->getFill() != -1;
     const bool drawTranslucent = ctx.fadeOutNonAudio && s->getAudioFilename().empty();
+    const bool isSvgTarget = (cairo_surface_get_type(cairo_get_target(ctx.cr)) == CAIRO_SURFACE_TYPE_SVG);
     cairo_matrix_t curMat;
     cairo_get_matrix(ctx.cr, &curMat);
-    const bool axisAligned = (std::abs(curMat.xy) < 1e-6 && std::abs(curMat.yx) < 1e-6);
-    const bool useMask =
-            (!ctx.noColor && axisAligned && ((highlighter && s->getErasable() == nullptr) || filledHighlighter)) ||
-            drawTranslucent;
+    const bool positiveUniformAxisAligned =
+            (std::abs(curMat.xy) < 1e-6 && std::abs(curMat.yx) < 1e-6 && curMat.xx > 1e-6 && curMat.yy > 1e-6 &&
+             std::abs(curMat.xx - curMat.yy) <= 1e-4 * std::max(curMat.xx, curMat.yy));
+    const bool needAlphaGroup =
+            !ctx.noColor && (((highlighter && s->getErasable() == nullptr) || filledHighlighter) || drawTranslucent);
+    const bool useMask = needAlphaGroup && !isSvgTarget && positiveUniformAxisAligned;
+    const bool useCairoGroup = needAlphaGroup && !useMask && !isSvgTarget;
+    const bool useSvgVectorGroup = needAlphaGroup && isSvgTarget;
 
     if (ctx.showCurrentEdition && filledHighlighter && s->getErasable() != nullptr) {
         // Currently being erased filled highlighter strokes need a special treatment
@@ -62,12 +67,14 @@ void StrokeView::draw(const Context& ctx) const {
         return;
     }
 
-    // The mask will be colorblind
-    const bool noColor = ctx.noColor || useMask;
+    // The mask/group will be colorblind
+    const bool noColor = ctx.noColor || useMask || useCairoGroup || useSvgVectorGroup;
 
     xoj::util::CairoSaveGuard saveGuard(ctx.cr);
 
     Mask mask;
+    bool pushedCairoGroup = false;
+    bool pushedSvgGroup = false;
 
     // If not using a mask, draw directly onto the given cairo context
     cairo_t* cr = ctx.cr;
@@ -77,22 +84,30 @@ void StrokeView::draw(const Context& ctx) const {
          * To avoid visual glitches when different translucent cairo_stroke are painted,
          * they are painted without colors to a mask which will in turn be blitted (see below)
          */
-
-        /**
-         * Infer the zoom level from context.
-         */
-        cairo_matrix_t matrix;
-        cairo_get_matrix(ctx.cr, &matrix);
-        // We assume the matrix is diagonal (i.e. only scaling, no rotation)
-        xoj_assert(matrix.xy == 0 && matrix.yx == 0);
-
-        const double zoom = std::max(matrix.xx, matrix.yy);
+        const double zoom = curMat.xx;
+        xoj_assert(zoom > 0.0);
 
         /**
          * Create a mask tailored to the stroke's bounding box
          */
         mask = Mask(cairo_get_target(ctx.cr), Range(s->getBoundingBox()), zoom);
         cr = mask.get();
+    } else if (useCairoGroup) {
+        // Selection flips/non-uniform scales/rotations cannot use positive isotropic Mask.
+        // Push an alpha group clipped to the stroke bbox so CTM is preserved with zero self-overlap darkening.
+        cairo_save(ctx.cr);
+        const auto bb = s->getBoundingBox();
+        const double pad = std::max(2.0, 0.5 * s->getWidth() + 2.0);
+        cairo_rectangle(ctx.cr, bb.x - pad, bb.y - pad, bb.width + 2.0 * pad, bb.height + 2.0 * pad);
+        cairo_clip(ctx.cr);
+        cairo_push_group_with_content(ctx.cr, CAIRO_CONTENT_ALPHA);
+        pushedCairoGroup = true;
+        cr = ctx.cr;
+    } else if (useSvgVectorGroup) {
+        // Keep SVG exports 100% vector: avoid alpha Mask rasterization and MULTIPLY fallback.
+        cairo_push_group(ctx.cr);
+        pushedSvgGroup = true;
+        cr = ctx.cr;
     }
 
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
@@ -103,16 +118,24 @@ void StrokeView::draw(const Context& ctx) const {
          * Paint the filling
          */
         if (noColor) {
-            // Painting on an Alpha-only mask. No need for colors.
-            if (filledHighlighter) {
-                cairo_set_source_rgba(cr, 1, 1, 1, 1);
+            if (useSvgVectorGroup) {
+                if (filledHighlighter) {
+                    Util::cairo_set_source_rgbi(cr, s->getColor(), 1.0);
+                } else {
+                    Util::cairo_set_source_rgbi(cr, s->getColor(), static_cast<double>(fill) / 255.0);
+                }
             } else {
-                cairo_set_source_rgba(cr, 1, 1, 1, static_cast<double>(fill) / 255.0);
+                // Painting on an Alpha-only mask. No need for colors.
+                if (filledHighlighter) {
+                    cairo_set_source_rgba(cr, 1, 1, 1, 1);
+                } else {
+                    cairo_set_source_rgba(cr, 1, 1, 1, static_cast<double>(fill) / 255.0);
+                }
             }
         } else {
             Util::cairo_set_source_rgbi(cr, s->getColor(), static_cast<double>(fill) / 255.0);
         }
-        cairo_set_operator(cr, useMask ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
+        cairo_set_operator(cr, (useMask || useCairoGroup) ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
 
         if (ErasableStroke* erasable = s->getErasable(); erasable != nullptr && ctx.showCurrentEdition) {
             // don't render erasable for previews
@@ -128,11 +151,16 @@ void StrokeView::draw(const Context& ctx) const {
      * Picking the colors and alpha values, and the operator
      */
     if (noColor) {
-        /**
-         * No color: painting onto an alpha mask. Colors will be applied upon blitting.
-         */
-        cairo_set_source_rgba(cr, 1, 1, 1, 1);
-        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        if (useSvgVectorGroup) {
+            Util::cairo_set_source_rgbi(cr, s->getColor(), 1.0);
+            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        } else {
+            /**
+             * No color: painting onto an alpha mask. Colors will be applied upon blitting.
+             */
+            cairo_set_source_rgba(cr, 1, 1, 1, 1);
+            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        }
     } else if (highlighter) {
         /**
          * Highlighter without filling.
@@ -151,19 +179,19 @@ void StrokeView::draw(const Context& ctx) const {
         // don't render erasable for previews
         ErasableStrokeView erasableStrokeView(*erasable);
         erasableStrokeView.draw(cr);
+    } else if (highlighter && s->getStrokeCapStyle() == StrokeCapStyle::BUTT && !s->getLineStyle().hasDashes()) {
+        // True fixed upright chisel-nib Minkowski ribbon sweep (wide horizontal, narrow vertical)
+        StrokeViewHelper::addFlatNibRibbonToCairo(cr, s->getPointVector(), s->getWidth());
+        cairo_fill(cr);
     } else if (s->hasPressure() && !highlighter) {
         StrokeViewHelper::drawWithPressure(cr, s->getPointVector(), s->getLineStyle());
     } else {
         StrokeViewHelper::drawNoPressure(cr, s->getPointVector(), s->getWidth(), s->getLineStyle());
     }
 
-    if (useMask) {
+    if (useMask || pushedCairoGroup || pushedSvgGroup) {
         /**
-         * Blit the mask onto the target cairo context.
-         */
-
-        /**
-         * Opacity for the mask's content: the base value depends on the tool:
+         * Opacity for the mask/group's content: the base value depends on the tool:
          * Pen                     : 1
          * Highlighter (no filling): OPACITY_HIGHLIGHTER
          * Highlighter (filled)    : s->getFill() / 255
@@ -176,11 +204,21 @@ void StrokeView::draw(const Context& ctx) const {
             groupAlpha = std::max(MINIMAL_ALPHA, groupAlpha);
         }
 
-        // Blit the mask onto the given cairo context
-        cairo_set_operator(ctx.cr, highlighter ? ctx.highlighterOperator : CAIRO_OPERATOR_OVER);
-
-        Util::cairo_set_source_rgbi(ctx.cr, s->getColor(), groupAlpha);
-
-        mask.blitTo(ctx.cr);
+        if (useMask) {
+            cairo_set_operator(ctx.cr, highlighter ? ctx.highlighterOperator : CAIRO_OPERATOR_OVER);
+            Util::cairo_set_source_rgbi(ctx.cr, s->getColor(), groupAlpha);
+            mask.blitTo(ctx.cr);
+        } else if (pushedCairoGroup) {
+            cairo_pattern_t* pat = cairo_pop_group(ctx.cr);
+            cairo_restore(ctx.cr);
+            cairo_set_operator(ctx.cr, highlighter ? ctx.highlighterOperator : CAIRO_OPERATOR_OVER);
+            Util::cairo_set_source_rgbi(ctx.cr, s->getColor(), groupAlpha);
+            cairo_mask(ctx.cr, pat);
+            cairo_pattern_destroy(pat);
+        } else if (pushedSvgGroup) {
+            cairo_pop_group_to_source(ctx.cr);
+            cairo_set_operator(ctx.cr, CAIRO_OPERATOR_OVER);
+            cairo_paint_with_alpha(ctx.cr, groupAlpha);
+        }
     }
 }

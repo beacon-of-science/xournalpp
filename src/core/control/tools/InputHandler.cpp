@@ -53,7 +53,26 @@ auto InputHandler::createStroke(Control* control) -> std::unique_ptr<Stroke> {
         }
     } else if (h->getToolType() == TOOL_ERASER) {
         s->setToolType(StrokeTool::ERASER);
-        s->setColor(Colors::white);
+        // Whiteout thickness matches circular eraser cursor DIAMETER (2 * halfEraserSize)
+        s->setWidth(h->getThickness() * 2.0);
+        // Match active reading paper tint or page background color instead of harsh #FFFFFF scar
+        Color coverCol = Colors::white;
+        if (control->getSettings()) {
+            switch (control->getSettings()->getReadingPaperTheme()) {
+                case 1:
+                    coverCol = Color(0xFFFFFEFAU);
+                    break;
+                case 2:
+                    coverCol = Color(0xFFF8F3E8U);
+                    break;
+                case 3:
+                    coverCol = Color(0xFFF1F3F5U);
+                    break;
+                default:
+                    break;
+            }
+        }
+        s->setColor(coverCol);
     } else if (h->getToolType() == TOOL_LASER_POINTER_PEN) {
         s->setToolType(StrokeTool::PEN);
     } else if (h->getToolType() == TOOL_LASER_POINTER_HIGHLIGHTER) {

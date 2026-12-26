@@ -36,6 +36,7 @@ public:
     void notifyActivity();
     void notifyPenDown();
     void notifyPenUp();
+    void notifyPointerAt(double overlayX, double overlayY, bool isPenDown);
     void collapseTemporarilyForTarget();
     int getBottomClearancePx() const;
     void setSuppressed(bool suppressed);
@@ -85,6 +86,8 @@ private:
     GtkWidget* compactExpandBtn = nullptr;
     GtkWidget* compactJumpBackRevealer = nullptr;
     GtkWidget* compactJumpBackBtn = nullptr;
+    GtkWidget* compactPrevBtn = nullptr;
+    GtkWidget* compactNextBtn = nullptr;
     GtkWidget* compactPageBtn = nullptr;
     GtkWidget* compactPageStack = nullptr;
     GtkWidget* compactPageLabel = nullptr;
@@ -166,4 +169,9 @@ private:
     bool searchBarVisible = false;
     bool searchNavigating = false;
     int searchBarHeight = 0;
+    bool penDodgeActive = false;
+    bool penDownActive = false;
+    guint penRestoreTimerId = 0;
+    DisplayState stateBeforeTempCollapse = DisplayState::Compact;
+    bool tempCollapsed = false;
 };

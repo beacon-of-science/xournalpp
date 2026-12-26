@@ -279,6 +279,9 @@ void XournalppCursor::updateCursor() {
 
     if (this->busy) {
         setCursor(CRSR_BUSY);
+    } else if (win->isAiRegionCaptureMode()) {
+        setCursor(CRSR_TCROSS);
+        return;
     } else {
         ToolHandler* handler = control->getToolHandler();
         ToolType type = handler->getToolType();
@@ -467,7 +470,7 @@ auto XournalppCursor::getEraserCursor() -> GdkCursor* {
     const Tool& erTool = control->getToolHandler()->getTool(TOOL_ERASER);
     const double erThick = erTool.getThickness(erTool.getSize());
     const double realDiameterPx = erThick * 2.0 * control->getZoomControl()->getZoom();
-    const double bmpDiameter = std::clamp(realDiameterPx / hwScale, 8.0, 120.0);
+    const double bmpDiameter = std::clamp(realDiameterPx / hwScale, 8.0, 320.0);
     const int surfSize = ceil_cast<int>(bmpDiameter) + 4;
     const gulong flavour = (static_cast<gulong>(64 * bmpDiameter) << 1U) | (dark ? 1UL : 0UL);
 
@@ -622,7 +625,8 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     if (cursorType != STYLUS_CURSOR_NONE) {
         if (isHl && flatHlCap) {
             const double rh = cursorSize;
-            const double rw = std::clamp(cursorSize * 0.34, 4.0, 14.0);
+            // Match StrokeViewHelper::addFlatNibRibbonToCairo chisel aspect ratio 1:1 (clamp(0.28 * H, 2.0, 12.0))
+            const double rw = std::clamp(cursorSize * 0.28, 2.0, 12.0);
             const double rx = cx - rw * 0.5;
             const double ry = cy - rh * 0.5;
             auto drgbCopy = drgb;

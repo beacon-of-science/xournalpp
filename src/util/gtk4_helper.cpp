@@ -7,6 +7,9 @@
 
 namespace {
 void set_child(GtkContainer* c, GtkWidget* child) {
+    if (!c || !GTK_IS_CONTAINER(c)) {
+        return;
+    }
     gtk_container_foreach(
             c, +[](GtkWidget* child, gpointer c) { gtk_container_remove(GTK_CONTAINER(c), child); }, c);
     if (child) {
@@ -181,7 +184,11 @@ gboolean gtk_file_chooser_set_current_folder(GtkFileChooser* chooser, GFile* fil
 }
 
 /**** GtkFixed ****/
-void gtk_fixed_remove(GtkFixed* fixed, GtkWidget* child) { gtk_container_remove(GTK_CONTAINER(fixed), child); }
+void gtk_fixed_remove(GtkFixed* fixed, GtkWidget* child) {
+    if (fixed && GTK_IS_CONTAINER(fixed) && child) {
+        gtk_container_remove(GTK_CONTAINER(fixed), child);
+    }
+}
 
 /**** GtkListBox ****/
 void gtk_list_box_append(GtkListBox* box, GtkWidget* widget) { gtk_container_add(GTK_CONTAINER(box), widget); }
@@ -208,5 +215,7 @@ GtkWidget* gtk_image_new_from_icon_name(const char* name) {
 
 /**** GtkOverlay ***/
 void gtk_overlay_remove_overlay(GtkOverlay* overlay, GtkWidget* widget) {
-    gtk_container_remove(GTK_CONTAINER(overlay), widget);
+    if (overlay && GTK_IS_CONTAINER(overlay) && widget) {
+        gtk_container_remove(GTK_CONTAINER(overlay), widget);
+    }
 }

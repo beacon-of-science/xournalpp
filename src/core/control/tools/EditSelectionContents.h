@@ -82,6 +82,12 @@ public:
      */
     UndoActionPtr setFill(int alphaPen, int alphaHighligther);
 
+    /**
+     * Sets opacity for all image elements in the selection.
+     * Returns true if at least one image was updated.
+     */
+    bool setImageOpacity(double opacity);
+
 public:
     /**
      * Add an element to the this selection
@@ -125,12 +131,14 @@ public:
     void updateContent(xoj::util::Rectangle<double> bounds, xoj::util::Rectangle<double> snappedBounds, double rotation,
                        Layer* layer, const PageRef& targetPage, UndoRedoHandler* undo, CursorSelectionType type);
 
-private:
+public:
     /**
      * Delete our internal View buffer,
      * it will be recreated when the selection is painted next time
      */
     void deleteViewBuffer();
+
+private:
 
     /**
      * Callback to redrawing the buffer asynchrony
@@ -170,6 +178,7 @@ private:
      * selection
      */
     xoj::util::Rectangle<double> originalBounds;
+    xoj::util::Rectangle<double> originalSnappedBounds;
     xoj::util::Rectangle<double> lastBounds;
     xoj::util::Rectangle<double> lastSnappedBounds;
 

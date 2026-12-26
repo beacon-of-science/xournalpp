@@ -131,7 +131,11 @@ auto ComboToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                              if (!pop || !GTK_IS_POPOVER(pop)) {
                                  return FALSE;
                              }
-                             if (ev->button == 3 ||
+                             GtkAllocation alloc{};
+                             gtk_widget_get_allocation(w, &alloc);
+                             const bool hitCorner = (ev->button == 1 && ev->x >= alloc.width - 14.0 &&
+                                                     ev->y >= alloc.height - 14.0);
+                             if (ev->button == 3 || hitCorner ||
                                  (ev->button == 1 && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w)))) {
                                  if (gtk_widget_get_visible(pop)) {
                                      gtk_popover_popdown(GTK_POPOVER(pop));
@@ -143,7 +147,46 @@ auto ComboToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                              return FALSE;
                          }),
                          nullptr);
-        gtk_container_add(GTK_CONTAINER(it), GTK_WIDGET(data->btn));
+        GtkWidget* overlay = gtk_overlay_new();
+        gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(data->btn));
+        GtkWidget* tri = gtk_drawing_area_new();
+        gtk_widget_set_size_request(tri, 10, 10);
+        gtk_widget_set_halign(tri, GTK_ALIGN_END);
+        gtk_widget_set_valign(tri, GTK_ALIGN_END);
+        gtk_widget_set_margin_end(tri, 2);
+        gtk_widget_set_margin_bottom(tri, 2);
+        g_object_set_data(G_OBJECT(tri), "owner-btn", data->btn);
+        g_signal_connect(tri, "draw",
+                         G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                             GtkWidget* owner = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(w), "owner-btn"));
+                             GtkWidget* top = gtk_widget_get_toplevel(w);
+                             const bool dark =
+                                     top && gtk_style_context_has_class(gtk_widget_get_style_context(top), "darkMode");
+                             const bool active = owner && GTK_IS_TOGGLE_BUTTON(owner) &&
+                                                 gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(owner));
+                             const double ww = gtk_widget_get_allocated_width(w);
+                             const double hh = gtk_widget_get_allocated_height(w);
+                             if (dark) {
+                                 cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xCC / 255.0,
+                                                      active ? 0xBC / 255.0 : 0xD5 / 255.0,
+                                                      active ? 1.0 : 0xE3 / 255.0, active ? 0.90 : 0.48);
+                             } else {
+                                 cairo_set_source_rgba(cr, active ? 0x29 / 255.0 : 0x3F / 255.0,
+                                                      active ? 0x5F / 255.0 : 0x51 / 255.0,
+                                                      active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.90 : 0.45);
+                             }
+                             const double s = 5.0;
+                             cairo_move_to(cr, ww - 1.0, hh - 1.0 - s);
+                             cairo_line_to(cr, ww - 1.0, hh - 1.0);
+                             cairo_line_to(cr, ww - 1.0 - s, hh - 1.0);
+                             cairo_close_path(cr);
+                             cairo_fill(cr);
+                             return FALSE;
+                         }),
+                         nullptr);
+        gtk_overlay_add_overlay(GTK_OVERLAY(overlay), tri);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), tri, TRUE);
+        gtk_container_add(GTK_CONTAINER(it), overlay);
     } else {
         GtkMenuButton* menubutton = GTK_MENU_BUTTON(gtk_menu_button_new());
         gtk_widget_set_can_focus(GTK_WIDGET(menubutton), false);  // todo(gtk4) not necessary anymore

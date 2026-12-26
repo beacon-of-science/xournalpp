@@ -336,8 +336,14 @@ void XmlParser::parseBgPdf(const XmlParserHelper::AttributeMap& attributeMap) {
 
 void XmlParser::parseLayerTag(const XmlParserHelper::AttributeMap& attributeMap) {
     const auto name = XmlParserHelper::getAttrib<std::string_view>(xoj::xml_attrs::NAME_STR, attributeMap);
-
     this->builder.addLayer(name);
+    if (const auto op = XmlParserHelper::getAttrib<double>(u8"opacity", attributeMap); op) {
+        this->builder.setLayerOpacity(*op);
+    }
+    if (const auto lk = XmlParserHelper::getAttrib<std::string_view>(u8"locked", attributeMap);
+        lk && (*lk == "true" || *lk == "1")) {
+        this->builder.setLayerLocked(true);
+    }
 }
 
 void XmlParser::parseTimestampTag(const XmlParserHelper::AttributeMap& attributeMap) {
@@ -487,9 +493,13 @@ void XmlParser::parseTextTag(const XmlParserHelper::AttributeMap& attributeMap) 
 void XmlParser::parseTextText(std::string_view text) { this->builder.setTextContents(std::string{text}); }
 
 void XmlParser::parseImageTag(const XmlParserHelper::AttributeMap& attributeMap) {
+    const auto op = XmlParserHelper::getAttrib<double>(u8"opacity", attributeMap);
     if (const auto matrix = getMatrix(attributeMap); matrix) {
         // File format version >= 5. Single attribute with the transformation matrix
         this->builder.addImage(matrix.value());
+        if (op) {
+            this->builder.setImageOpacity(*op);
+        }
         return;
     }
 
@@ -502,6 +512,9 @@ void XmlParser::parseImageTag(const XmlParserHelper::AttributeMap& attributeMap)
     auto size = getNaturalSize(attributeMap);
 
     this->builder.addImageLegacy(left, top, right, bottom, size);
+    if (op) {
+        this->builder.setImageOpacity(*op);
+    }
 }
 
 void XmlParser::parseImageText(std::string_view text) {

@@ -481,7 +481,8 @@ bool tryFitSingleStrokeArrow(const std::vector<Point>& pts, Point& outStart, Poi
             }
         }
         const double maxAllowedWing = std::max(30.0, stemLen * 0.42);
-        if (maxWingDist < 5.2 || maxWingDist > maxAllowedWing) continue;
+        // Stricter minimum wing length so checkmarks and digits 1/7 are not turned into arrows
+        if (maxWingDist < std::max(9.5, stemLen * 0.14) || maxWingDist > maxAllowedWing) continue;
         if (maxFwdOvershoot > std::max(7.0, stemLen * 0.09)) continue;
 
         const double tdx = pts[farIdx].x - pts[i].x;
@@ -516,7 +517,7 @@ bool trimClosedLoop(const std::vector<Point>& pts, double totalLen, std::vector<
     const size_t n = pts.size();
     const size_t headMax = std::max<size_t>(2, n / 10);
     const size_t tailMin = n - 1 - std::max<size_t>(2, n / 10);
-    const double closeTol = std::max(24.0, totalLen * 0.16);
+    const double closeTol = std::max(10.0, totalLen * 0.085);
 
     double bestDist = std::numeric_limits<double>::max();
     size_t bestI = 0, bestJ = n - 1;
@@ -787,7 +788,7 @@ std::vector<Point> regularizeClosedPolygon(const std::vector<Point>& rawVerts, S
                 sumSin += lens[i] * std::sin(ang4);
             }
             double theta = std::atan2(sumSin, sumCos) * 0.25;
-            if (std::abs(radToDeg(theta)) <= 8.0) {
+            if (std::abs(radToDeg(theta)) <= 3.5) {
                 theta = 0.0;
             }
             const double ux = std::cos(theta), uy = std::sin(theta);
@@ -806,7 +807,7 @@ std::vector<Point> regularizeClosedPolygon(const std::vector<Point>& rawVerts, S
             const double cu = (minU + maxU) * 0.5;
             const double cv = (minV + maxV) * 0.5;
             const double ratio = std::min(wRect, hRect) > 1e-4 ? std::max(wRect, hRect) / std::min(wRect, hRect) : 9.0;
-            if (ratio <= 1.13) {
+            if (ratio <= 1.06) {
                 const double side = (wRect + hRect) * 0.5;
                 wRect = hRect = side;
             }
@@ -1044,7 +1045,7 @@ bool tryFitEllipseOrCircle(const std::vector<Point>& closedPts, double& outRmsNo
     }
 
     outRmsNorm = rms;
-    const bool isCircle = (a / b) <= 1.14;
+    const bool isCircle = (a / b) <= 1.06;
     if (isCircle) {
         const double r = (a + b) * 0.5;
         a = b = r;
@@ -1052,9 +1053,9 @@ bool tryFitEllipseOrCircle(const std::vector<Point>& closedPts, double& outRmsNo
         outKind = ShapeRecognizer::Kind::Circle;
     } else {
         const double deg = std::abs(radToDeg(normalizeAngleHalfPi(theta)));
-        if (deg <= 8.0) {
+        if (deg <= 3.5) {
             theta = 0.0;
-        } else if (std::abs(deg - 90.0) <= 8.0) {
+        } else if (std::abs(deg - 90.0) <= 3.5) {
             theta = kPi * 0.5;
         }
         outKind = ShapeRecognizer::Kind::Ellipse;

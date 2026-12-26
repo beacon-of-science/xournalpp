@@ -82,8 +82,27 @@ auto BackgroundView::createForPage(ConstPageRef page, BackgroundFlags bgFlags, P
                 return nullptr;
         }
     } else {
+        Color bgCol = page->getBackgroundColor();
+        if (bgFlags.screenPaperTheme != 0 && bgCol == Colors::white) {
+            switch (bgFlags.screenPaperTheme) {
+                case 1:
+                    bgCol = Color(0xFFFFFEFAU);
+                    break;
+                case 2:
+                    bgCol = Color(0xFFF8F3E8U);
+                    break;
+                case 3:
+                    bgCol = Color(0xFFF1F3F5U);
+                    break;
+                default:
+                    break;
+            }
+        }
         if (bgFlags.showRuling) {
-            return createRuled(width, height, page->getBackgroundColor(), pt);
+            return createRuled(width, height, bgCol, pt);
+        }
+        if (bgFlags.forceBackgroundColor) {
+            return std::make_unique<PlainBackgroundView>(width, height, bgCol);
         }
     }
 

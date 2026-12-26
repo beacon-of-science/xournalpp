@@ -98,6 +98,10 @@ gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     }
 
     // Center active indicator smoothly morphs between circle (pen) and rounded rect (highlighter)
+    GtkWidget* toplevel = gtk_widget_get_toplevel(w);
+    const bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+    const double lum = d->currentColor.getRelativeLuminance();
+
     const double cw = 10.4 + (11.6 - 10.4) * m;
     const double ch = 10.4 + (8.6 - 10.4) * m;
     const double crd = 5.2 + (2.6 - 5.2) * m;
@@ -105,9 +109,37 @@ gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     cairo_set_source_rgb(cr, d->currentColor.red / 255.0, d->currentColor.green / 255.0,
                          d->currentColor.blue / 255.0);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.22);
-    cairo_set_line_width(cr, 0.8);
+    if (dark && lum < 0.08) {
+        cairo_set_source_rgba(cr, 0.89, 0.92, 0.97, 0.65);
+        cairo_set_line_width(cr, 1.15);
+    } else if (!dark && lum > 0.75) {
+        cairo_set_source_rgba(cr, 0.25, 0.32, 0.42, 0.42);
+        cairo_set_line_width(cr, 1.0);
+    } else {
+        cairo_set_source_rgba(cr, 0.067, 0.094, 0.153, 0.22);
+        cairo_set_line_width(cr, 0.8);
+    }
     cairo_stroke(cr);
+
+    // Outer selection highlight ring when using a custom/non-primary color
+    bool isPresetSix = false;
+    for (int i = 0; i < 6; ++i) {
+        const auto& pc = (m > 0.5) ? colors[i] : inkColors[i];
+        const double dr = std::abs(d->currentColor.red / 255.0 - pc[0]);
+        const double dg = std::abs(d->currentColor.green / 255.0 - pc[1]);
+        const double db = std::abs(d->currentColor.blue / 255.0 - pc[2]);
+        if (dr < 0.08 && dg < 0.08 && db < 0.08) {
+            isPresetSix = true;
+            break;
+        }
+    }
+    if (!isPresetSix && !(d->currentColor == Color(0xFF222F40U) && m <= 0.5)) {
+        cairo_arc(cr, cx, cy, outerR + ringW * 0.72 + 1.2, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, dark ? 0x99 / 255.0 : 0x29 / 255.0, dark ? 0xBC / 255.0 : 0x5F / 255.0,
+                             dark ? 1.0 : 0xCF / 255.0, 0.88);
+        cairo_set_line_width(cr, 1.6);
+        cairo_stroke(cr);
+    }
     return FALSE;
 }
 

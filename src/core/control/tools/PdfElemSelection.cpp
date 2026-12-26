@@ -56,13 +56,39 @@ auto PdfElemSelection::finalizeSelectionAndRepaint(XojPdfPageSelectionStyle styl
 bool PdfElemSelection::finalizeSelection(XojPdfPageSelectionStyle style) {
     this->finalized = true;
 
-    XojPdfPage::TextSelection selection = this->pdf->selectTextLines(this->bounds, style);
-    this->selectedTextRegion = std::move(selection.region);
-    this->selectedTextRects = std::move(selection.rects);
-    this->selectedText = this->pdf->selectText(this->bounds, style);
+    if (this->pdf) {
+        XojPdfPage::TextSelection selection = this->pdf->selectTextLines(this->bounds, style);
+        if (!selection.rects.empty()) {
+            this->selectedTextRegion = std::move(selection.region);
+            this->selectedTextRects = std::move(selection.rects);
+        }
+        this->selectedText = this->pdf->selectText(this->bounds, style);
+    } else {
+        this->selectedText.clear();
+    }
+
+    // Preserve rectangular area box for image/formula/handwriting regions with no underlying PDF text layer
+    if (style == XojPdfPageSelectionStyle::Area && this->selectedTextRects.empty()) {
+        const double rx1 = std::min(this->bounds.x1, this->bounds.x2);
+        const double ry1 = std::min(this->bounds.y1, this->bounds.y2);
+        const double rx2 = std::max(this->bounds.x1, this->bounds.x2);
+        const double ry2 = std::max(this->bounds.y1, this->bounds.y2);
+        if ((rx2 - rx1) >= 8.0 && (ry2 - ry1) >= 8.0) {
+            cairo_rectangle_int_t rect{};
+            rect.x = floor_cast<int>(rx1);
+            rect.y = floor_cast<int>(ry1);
+            rect.width = ceil_cast<int>(rx2) - rect.x;
+            rect.height = ceil_cast<int>(ry2) - rect.y;
+            this->selectedTextRegion.reset(cairo_region_create_rectangle(&rect), xoj::util::adopt);
+            this->selectedTextRects.push_back({rx1, ry1, rx2, ry2});
+        }
+    }
+
     // Informs the windowing system of the selection -- i.e. for accessibility purposes
-    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_PRIMARY), this->selectedText.c_str(),
-                           strict_cast<gint>(this->selectedText.length()));
+    if (!this->selectedText.empty()) {
+        gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_PRIMARY), this->selectedText.c_str(),
+                               strict_cast<gint>(this->selectedText.length()));
+    }
     return !this->selectedTextRects.empty();
 }
 
@@ -85,7 +111,7 @@ Range PdfElemSelection::getRegionBbox() const {
 }
 
 void PdfElemSelection::currentPos(double x, double y, XojPdfPageSelectionStyle style) {
-    if (!this->pdf) {
+    if (!this->pdf && style != XojPdfPageSelectionStyle::Area) {
         return;
     }
 

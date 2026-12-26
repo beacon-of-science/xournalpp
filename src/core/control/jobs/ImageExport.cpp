@@ -189,6 +189,10 @@ void ImageExport::exportImagePage(size_t pageId, size_t id, double zoomRatio, Ex
                                                                    xoj::view::SHOW_IMAGE_BACKGROUND;
     flags.showRuling = exportBackground <= EXPORT_BACKGROUND_UNRULED ? xoj::view::HIDE_RULING_BACKGROUND :
                                                                        xoj::view::SHOW_RULING_BACKGROUND;
+    // Preserve solid paper background color on unruled exports instead of exporting a transparent backdrop
+    flags.forceBackgroundColor = exportBackground >= EXPORT_BACKGROUND_UNRULED
+                                         ? xoj::view::FORCE_AT_LEAST_BACKGROUND_COLOR
+                                         : xoj::view::DONT_FORCE_BACKGROUND_COLOR;
 
     if (layerRange) {
         view.drawLayersOfPage(*layerRange, page, this->cr, true /* dont render eraseable */, flags);

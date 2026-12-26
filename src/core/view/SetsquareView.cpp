@@ -90,16 +90,24 @@ void SetsquareView::drawGeometryTool(cairo_t* cr) const {
     cairo_close_path(cr);
     cairo_clip(cr);
 
-    cairo_set_source_rgb(cr, 1., .0, .0);  // red
+    // Modern translucent frosted acrylic palette (replaces Win95 pure red/blue/green/violet)
+    cairo_set_source_rgba(cr, 0.933, 0.957, 0.988, 0.72);  // frosted acrylic tint
+    cairo_move_to(cr, this->height, .0);
+    cairo_line_to(cr, -this->height, .0);
+    cairo_line_to(cr, .0, this->height);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+
+    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.80);  // studio blue edge
     drawOutline(cr);
 
-    cairo_set_source_rgb(cr, .0, .0, 1.);  // blue
+    cairo_set_source_rgba(cr, 0.118, 0.161, 0.231, 0.85);  // slate primary ruler ticks
     drawHorizontalMarks(cr);
 
-    cairo_set_source_rgb(cr, .0, .5, .0);  // green
+    cairo_set_source_rgba(cr, 0.392, 0.455, 0.545, 0.72);  // muted slate parallel ticks
     drawVerticalMarks(cr);
 
-    cairo_set_source_rgb(cr, .5, .0, .5);  // violet
+    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.78);  // studio blue protractor ticks
     drawAngularMarks(cr);
 }
 
@@ -110,7 +118,7 @@ void SetsquareView::drawDisplays(cairo_t* cr) const {
     cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, FONT_SIZE);
 
-    cairo_set_source_rgb(cr, .0, .5, .5);  // turquoise
+    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.90);
     drawRotation(cr);
 }
 

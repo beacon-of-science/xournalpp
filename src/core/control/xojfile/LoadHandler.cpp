@@ -326,6 +326,18 @@ void LoadHandler::addLayer(const std::optional<std::string_view>& name) {
     }
 }
 
+void LoadHandler::setLayerOpacity(double opacity) {
+    if (this->layer) {
+        this->layer->setOpacity(opacity);
+    }
+}
+
+void LoadHandler::setLayerLocked(bool locked) {
+    if (this->layer) {
+        this->layer->setLocked(locked);
+    }
+}
+
 void LoadHandler::finalizeLayer() {
     xoj_assert(this->layer);
     this->page->addLayer(this->layer.release());
@@ -432,6 +444,12 @@ void LoadHandler::setImageData(std::string data) {
     }
 
     this->image->setImage(std::move(data));
+}
+
+void LoadHandler::setImageOpacity(double opacity) {
+    if (this->image) {
+        this->image->setOpacity(opacity);
+    }
 }
 
 void LoadHandler::setImageAttachment(const fs::path& filename) {

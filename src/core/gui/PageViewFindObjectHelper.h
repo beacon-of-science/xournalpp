@@ -49,8 +49,10 @@ public:
         std::shared_lock lock(*ctrl->getDocument());
         if (multiLayer) {
             const auto& layers = this->view->getPage()->getLayers();
-            size_t layerNo = layers.size();
-            for (auto l = layers.rbegin(); l != layers.rend(); l++, layerNo--) {
+            for (auto l = layers.rbegin(); l != layers.rend(); l++) {
+                if (!(*l)->isVisible() || (*l)->isLocked()) {
+                    continue;
+                }
                 if (checkLayer(*l)) {
                     ctrl->getLayerController()->switchToLay(as_unsigned(std::distance(l, layers.rend())));
                     return true;
@@ -59,6 +61,9 @@ public:
             return false;
         } else {
             Layer* layer = this->view->getPage()->getSelectedLayer();
+            if (!layer || !layer->isVisible() || layer->isLocked()) {
+                return false;
+            }
             return checkLayer(layer);
         }
     }

@@ -77,6 +77,36 @@ public:
         gtk_style_context_add_class(gtk_widget_get_style_context(title), "hl-opacity-title");
         gtk_box_pack_start(GTK_BOX(root), title, FALSE, FALSE, 0);
 
+        // Eraser size selector (all 5 sizes accessible from popover)
+        GtkWidget* szHdr = gtk_label_new("橡皮大小");
+        gtk_label_set_xalign(GTK_LABEL(szHdr), 0.0f);
+        gtk_style_context_add_class(gtk_widget_get_style_context(szHdr), "hl-opacity-sub");
+        gtk_box_pack_start(GTK_BOX(root), szHdr, FALSE, FALSE, 0);
+
+        GtkWidget* szRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+        gtk_box_set_homogeneous(GTK_BOX(szRow), TRUE);
+        struct SizeChip {
+            ToolSize sz;
+            const char* label;
+        };
+        static constexpr std::array<SizeChip, 5> kSizes{{
+                {TOOL_SIZE_VERY_FINE, "极细"},
+                {TOOL_SIZE_FINE, "细"},
+                {TOOL_SIZE_MEDIUM, "中"},
+                {TOOL_SIZE_THICK, "粗"},
+                {TOOL_SIZE_VERY_THICK, "特粗"},
+        }};
+        struct EraserModeCtx {
+            Control* ctrl;
+            EraserType type;
+            GtkWidget* popover;
+            std::array<GtkWidget*, 3> btns{};
+            std::array<GtkWidget*, 5> sizeBtns{};
+            GtkWidget* chkHlOnly = nullptr;
+            GtkWidget* chkAutoBack = nullptr;
+            bool syncing = false;
+        };
+
         GtkWidget* modeBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
         struct ModeEntry {
             EraserType type;
@@ -86,19 +116,9 @@ public:
         static constexpr std::array<ModeEntry, 3> kModes{{
                 {ERASER_TYPE_DEFAULT, "局部标准擦", "按橡皮圆范围切分擦除笔迹"},
                 {ERASER_TYPE_DELETE_STROKE, "整笔快速擦", "轻触一下删除整条笔迹"},
-                {ERASER_TYPE_WHITEOUT, "涂白遮盖", "用白色墨水覆盖局部内容"},
+                {ERASER_TYPE_WHITEOUT, "涂白遮盖", "用纸面底色覆盖局部内容"},
         }};
-
-        struct EraserModeCtx {
-            Control* ctrl;
-            EraserType type;
-            GtkWidget* popover;
-            std::array<GtkWidget*, 3> btns{};
-            GtkWidget* chkHlOnly = nullptr;
-            GtkWidget* chkAutoBack = nullptr;
-            bool syncing = false;
-        };
-        auto* ctx = new EraserModeCtx{this->control, ERASER_TYPE_DEFAULT, popover, {}, nullptr, nullptr, false};
+        auto* ctx = new EraserModeCtx{this->control, ERASER_TYPE_DEFAULT, popover, {}, {}, nullptr, nullptr, false};
 
         auto syncActive = [](EraserModeCtx* c) {
             const EraserType cur = c->ctrl->getToolHandler()->getEraserType();
@@ -110,7 +130,44 @@ public:
                     gtk_style_context_remove_class(sc, "active");
                 }
             }
+            const ToolSize curSz = c->ctrl->getToolHandler()->getTool(TOOL_ERASER).getSize();
+            for (size_t i = 0; i < kSizes.size(); ++i) {
+                if (!c->sizeBtns[i]) continue;
+                GtkStyleContext* sc = gtk_widget_get_style_context(c->sizeBtns[i]);
+                if (kSizes[i].sz == curSz) {
+                    gtk_style_context_add_class(sc, "hl-chip-active");
+                } else {
+                    gtk_style_context_remove_class(sc, "hl-chip-active");
+                }
+            }
         };
+
+        for (size_t i = 0; i < kSizes.size(); ++i) {
+            GtkWidget* sb = gtk_button_new_with_label(kSizes[i].label);
+            gtk_button_set_relief(GTK_BUTTON(sb), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(sb, FALSE);
+            gtk_style_context_add_class(gtk_widget_get_style_context(sb), "hl-opacity-chip");
+            g_object_set_data(G_OBJECT(sb), "eraser-sz-val", GINT_TO_POINTER(static_cast<int>(kSizes[i].sz)));
+            ctx->sizeBtns[i] = sb;
+            g_signal_connect(sb, "clicked",
+                             G_CALLBACK(+[](GtkButton* btn, gpointer p) {
+                                 auto* c = static_cast<EraserModeCtx*>(p);
+                                 const auto sz = static_cast<ToolSize>(
+                                         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "eraser-sz-val")));
+                                 c->ctrl->getToolHandler()->selectTool(TOOL_ERASER);
+                                 c->ctrl->getToolHandler()->setSize(sz);
+                                 c->ctrl->getActionDatabase()->fireChangeActionState(Action::TOOL_SIZE, sz);
+                                 for (size_t j = 0; j < kSizes.size(); ++j) {
+                                     if (!c->sizeBtns[j]) continue;
+                                     GtkStyleContext* sc = gtk_widget_get_style_context(c->sizeBtns[j]);
+                                     if (kSizes[j].sz == sz) gtk_style_context_add_class(sc, "hl-chip-active");
+                                     else gtk_style_context_remove_class(sc, "hl-chip-active");
+                                 }
+                             }),
+                             ctx);
+            gtk_box_pack_start(GTK_BOX(szRow), sb, TRUE, TRUE, 0);
+        }
+        gtk_box_pack_start(GTK_BOX(root), szRow, FALSE, FALSE, 0);
 
         for (size_t i = 0; i < kModes.size(); ++i) {
             GtkWidget* b = gtk_button_new_with_label(kModes[i].label);
@@ -203,6 +260,13 @@ public:
                                      gtk_style_context_remove_class(sc, "active");
                                  }
                              }
+                             const ToolSize curSz = c->ctrl->getToolHandler()->getTool(TOOL_ERASER).getSize();
+                             for (size_t i = 0; i < kSizes.size(); ++i) {
+                                 if (!c->sizeBtns[i]) continue;
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(c->sizeBtns[i]);
+                                 if (kSizes[i].sz == curSz) gtk_style_context_add_class(sc, "hl-chip-active");
+                                 else gtk_style_context_remove_class(sc, "hl-chip-active");
+                             }
                              if (c->ctrl->getSettings()) {
                                  if (c->chkHlOnly) {
                                      gtk_toggle_button_set_active(
@@ -236,12 +300,12 @@ public:
         GtkWidget* popover = gtk_popover_new();
         gtk_style_context_add_class(gtk_widget_get_style_context(popover), "shape-picker-popover");
 
-        GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-        gtk_widget_set_size_request(root, 258, -1);
-        gtk_widget_set_margin_start(root, 10);
-        gtk_widget_set_margin_end(root, 10);
-        gtk_widget_set_margin_top(root, 10);
-        gtk_widget_set_margin_bottom(root, 10);
+        GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_size_request(root, 248, -1);
+        gtk_widget_set_margin_start(root, 8);
+        gtk_widget_set_margin_end(root, 8);
+        gtk_widget_set_margin_top(root, 8);
+        gtk_widget_set_margin_bottom(root, 8);
 
         GtkWidget* header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         GtkWidget* title = gtk_label_new("绘制常见图形");
@@ -302,6 +366,7 @@ public:
         auto drawCheckGlyph = +[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
             auto* ps = static_cast<PopState*>(p);
             const int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "shape-check-key"));
+            const bool isBoolCheckbox = (key == 99 || key == static_cast<int>(DRAWING_TYPE_SHAPE_RECOGNIZER));
             bool checked = false;
             if (ps->control && ps->control->getToolHandler()) {
                 ToolHandler* th = ps->control->getToolHandler();
@@ -315,6 +380,30 @@ public:
             const bool dark = top && gtk_style_context_has_class(gtk_widget_get_style_context(top), "darkMode");
             const double ww = gtk_widget_get_allocated_width(w);
             const double hh = gtk_widget_get_allocated_height(w);
+            const double cx = ww * 0.5;
+            const double cy = hh * 0.5;
+
+            if (!isBoolCheckbox) {
+                // Proper radio-dot indicator for mutually exclusive DrawingType options
+                const double r = 6.8;
+                cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+                if (checked) {
+                    cairo_set_source_rgb(cr, dark ? 0x4E / 255.0 : 0x29 / 255.0, dark ? 0x84 / 255.0 : 0x5F / 255.0,
+                                         dark ? 0xF0 / 255.0 : 0xCF / 255.0);
+                    cairo_set_line_width(cr, 1.8);
+                    cairo_stroke(cr);
+                    cairo_arc(cr, cx, cy, 3.6, 0.0, 2.0 * M_PI);
+                    cairo_fill(cr);
+                } else {
+                    if (dark) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.30);
+                    else cairo_set_source_rgba(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0, 0.38);
+                    cairo_set_line_width(cr, 1.4);
+                    cairo_stroke(cr);
+                }
+                return FALSE;
+            }
+
+            // Rounded square checkbox for independent boolean toggles (shape recognizer / fill)
             const double sz = 15.0;
             const double x = (ww - sz) * 0.5;
             const double y = (hh - sz) * 0.5;
@@ -564,6 +653,78 @@ public:
         st->fillCheckArea = fchk;
         st->fillRowBtn = fillBtn;
         gtk_box_pack_start(GTK_BOX(root), fillBtn, FALSE, FALSE, 0);
+
+        // Fill opacity slider (10% - 100%)
+        GtkWidget* fillOpHdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_margin_start(fillOpHdr, 8);
+        gtk_widget_set_margin_end(fillOpHdr, 6);
+        GtkWidget* fillOpLbl = gtk_label_new("填充不透明度");
+        gtk_label_set_xalign(GTK_LABEL(fillOpLbl), 0.0f);
+        gtk_style_context_add_class(gtk_widget_get_style_context(fillOpLbl), "hl-opacity-sub");
+        GtkWidget* fillOpVal = gtk_label_new("50%");
+        gtk_style_context_add_class(gtk_widget_get_style_context(fillOpVal), "hl-opacity-sub");
+        gtk_box_pack_start(GTK_BOX(fillOpHdr), fillOpLbl, TRUE, TRUE, 0);
+        gtk_box_pack_end(GTK_BOX(fillOpHdr), fillOpVal, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(root), fillOpHdr, FALSE, FALSE, 0);
+
+        GtkWidget* fillScale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 10.0, 100.0, 5.0);
+        gtk_scale_set_draw_value(GTK_SCALE(fillScale), FALSE);
+        gtk_widget_set_margin_start(fillScale, 6);
+        gtk_widget_set_margin_end(fillScale, 6);
+        gtk_range_set_value(GTK_RANGE(fillScale), 50.0);
+        g_object_set_data(G_OBJECT(fillScale), "val-lbl", fillOpVal);
+        g_signal_connect(fillScale, "value-changed",
+                         G_CALLBACK(+[](GtkRange* r, gpointer p) {
+                             auto* ps = static_cast<PopState*>(p);
+                             if (!ps->control || !ps->control->getToolHandler()) return;
+                             const int pct = std::clamp(static_cast<int>(std::lround(gtk_range_get_value(r))), 10, 100);
+                             const int alpha = std::clamp(static_cast<int>(std::lround(pct * 2.55)), 25, 255);
+                             if (auto* lbl = GTK_LABEL(g_object_get_data(G_OBJECT(r), "val-lbl"))) {
+                                 gtk_label_set_text(lbl, (std::to_string(pct) + "%").c_str());
+                             }
+                             ToolHandler* th = ps->control->getToolHandler();
+                             th->setPenFill(alpha);
+                             th->setHighlighterFill(alpha);
+                             th->fireToolChanged();
+                         }),
+                         st);
+        gtk_box_pack_start(GTK_BOX(root), fillScale, FALSE, FALSE, 0);
+
+        // Quick toggles for virtual drafting instruments (Setsquare & Compass)
+        GtkWidget* geoSep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+        gtk_widget_set_margin_top(geoSep, 4);
+        gtk_widget_set_margin_bottom(geoSep, 2);
+        gtk_box_pack_start(GTK_BOX(root), geoSep, FALSE, FALSE, 0);
+
+        GtkWidget* geoRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_set_homogeneous(GTK_BOX(geoRow), TRUE);
+        auto addGeoToggle = [&](const char* label, Action act) {
+            GtkWidget* gb = gtk_button_new_with_label(label);
+            gtk_button_set_relief(GTK_BUTTON(gb), GTK_RELIEF_NONE);
+            gtk_widget_set_can_focus(gb, FALSE);
+            gtk_style_context_add_class(gtk_widget_get_style_context(gb), "hl-opacity-chip");
+            g_object_set_data(G_OBJECT(gb), "geo-act", GINT_TO_POINTER(static_cast<int>(act)));
+            g_signal_connect(gb, "clicked",
+                             G_CALLBACK(+[](GtkButton* b, gpointer p) {
+                                 auto* ps = static_cast<PopState*>(p);
+                                 const auto a = static_cast<Action>(
+                                         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "geo-act")));
+                                 bool cur = false;
+                                 if (auto actRef = ps->control->getActionDatabase()->getAction(a)) {
+                                     if (GVariant* stVar = g_action_get_state(G_ACTION(actRef.get()))) {
+                                         cur = g_variant_get_boolean(stVar) != FALSE;
+                                         g_variant_unref(stVar);
+                                     }
+                                 }
+                                 ps->control->getActionDatabase()->fireChangeActionState(a, !cur);
+                                 gtk_popover_popdown(GTK_POPOVER(ps->popover));
+                             }),
+                             st);
+            gtk_box_pack_start(GTK_BOX(geoRow), gb, TRUE, TRUE, 0);
+        };
+        addGeoToggle("三角板", Action::SETSQUARE);
+        addGeoToggle("圆规", Action::COMPASS);
+        gtk_box_pack_start(GTK_BOX(root), geoRow, FALSE, FALSE, 0);
 
         g_signal_connect(popover, "show",
                          G_CALLBACK(+[](GtkWidget*, gpointer p) {
@@ -1289,7 +1450,8 @@ void ToolMenuHandler::initToolItems() {
             std::vector<StylePopoverFactory::Entry>{{_("standard"), iconName("line-style-plain"), "plain"},
                                                     {_("dashed"), iconName("line-style-dash"), "dash"},
                                                     {_("dash-/ dotted"), iconName("line-style-dash-dot"), "dashdot"},
-                                                    {_("dotted"), iconName("line-style-dot"), "dot"}});
+                                                    {_("dotted"), iconName("line-style-dot"), "dot"}},
+            this->control);
     emplaceCustomItemWithTargetAndMenu("PEN", Cat::TOOLS, Action::SELECT_TOOL, TOOL_PEN, "tool-pencil", _("Pen"),
                                        this->penLineStylePopover.get());
 

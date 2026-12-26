@@ -39,21 +39,38 @@ auto SetsquareController::isInsideGeometryTool(double x, double y, double border
            posRelToSide(RIGHT_LEG, x, y).y < border;
 }
 
-auto SetsquareController::getPointForPos(double xCoord) const -> xoj::util::Point<double> {
+auto SetsquareController::getPointForPos(double xCoord, Leg leg) const -> xoj::util::Point<double> {
     double x = xCoord;
     double y = 0.0;
+    const double H = geometryTool->getHeight();
+    const double invSqrt2 = 1.0 / std::sqrt(2.0);
+    switch (leg) {
+        case HYPOTENUSE:
+            x = xCoord;
+            y = 0.0;
+            break;
+        case LEFT_LEG:
+            x = xCoord * invSqrt2 - 0.5 * H;
+            y = xCoord * invSqrt2 + 0.5 * H;
+            break;
+        case RIGHT_LEG:
+            x = 0.5 * H - xCoord * invSqrt2;
+            y = 0.5 * H + xCoord * invSqrt2;
+            break;
+    }
     cairo_matrix_t matrix = geometryTool->getMatrix();
     cairo_matrix_transform_point(&matrix, &x, &y);
 
     return xoj::util::Point<double>(x, y);
 }
 
-void SetsquareController::createEdgeStroke(double x) {
+void SetsquareController::createEdgeStroke(double x, Leg leg) {
     if (!std::isnan(x)) {
+        activeEdgeLeg = leg;
         hypotenuseMax = x;
         hypotenuseMin = x;
 
-        const auto p = this->getPointForPos(x);
+        const auto p = this->getPointForPos(x, activeEdgeLeg);
         initializeStroke();
         stroke->addPoint(Point(p.x, p.y));
         stroke->addPoint(Point(p.x, p.y));  // doubled point
@@ -71,11 +88,11 @@ void SetsquareController::createRadialStroke(double x, double y) {
 }
 
 void SetsquareController::updateEdgeStroke(double x) {
-    hypotenuseMax = std::max(this->hypotenuseMax, x);
-    hypotenuseMin = std::min(this->hypotenuseMin, x);
+    // Allow bidirectional pullback: anchor at initial press projection (hypotenuseMin) and follow current x
+    const double startX = this->hypotenuseMin;
     stroke->deletePointsFrom(0);
-    const auto p1 = getPointForPos(hypotenuseMin);
-    const auto p2 = getPointForPos(hypotenuseMax);
+    const auto p1 = getPointForPos(startX, activeEdgeLeg);
+    const auto p2 = getPointForPos(x, activeEdgeLeg);
 
     stroke->addPoint(Point(p1.x, p1.y));
     stroke->addPoint(Point(p2.x, p2.y));

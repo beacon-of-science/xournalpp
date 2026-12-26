@@ -115,8 +115,16 @@ auto PenInputHandler::actionStart(InputEvent const& event) -> bool {
 
     GtkXournal* xournal = this->inputContext->getXournal();
 
+    const bool aiCaptureActive = (xournal->view->getControl()->getWindow() &&
+                                  xournal->view->getControl()->getWindow()->isAiRegionCaptureMode());
     // hand tool don't change the selection, so you can scroll e.g. with your touchscreen without remove the selection
     bool changeSelection = xournal->selection && toolType != TOOL_HAND;
+    if (aiCaptureActive) {
+        if (xournal->selection) {
+            xournal->view->clearSelection();
+        }
+        changeSelection = false;
+    }
     if ((event.state & GDK_SHIFT_MASK)) {
         // When tap single selection is enabled
         if (toolHandler->supportsTapFilter() && inputContext->getSettings()->getStrokeFilterEnabled()) {
@@ -155,7 +163,7 @@ auto PenInputHandler::actionStart(InputEvent const& event) -> bool {
         }
     }
 
-    if (!currentPage && toolHandler->pointActiveToolToToolType(TOOL_HAND)) {
+    if (!aiCaptureActive && !currentPage && toolHandler->pointActiveToolToToolType(TOOL_HAND)) {
         // If the input starts outside a page, we make it act as hand tool instead.
         this->inputStartedOutsidePageArea = true;
         toolHandler->fireToolChanged();
@@ -246,6 +254,13 @@ double PenInputHandler::filterPressure(PositionInputData const& pos, XojPageView
 
     Settings* settings = this->inputContext->getSettings();
     xoj_assert(settings->getMinimumPressure() >= 0.01);
+    if (pressureMode == PressureMode::DEVICE_PRESSURE &&
+        this->inputContext->getToolHandler()->getToolType() == TOOL_PEN) {
+        // Responsive calligraphy S-curve: sharp entry/exit on light touch, expressive swell on firm downstrokes.
+        const double p = std::clamp(filteredPressure * settings->getPressureMultiplier(), 0.0, 1.0);
+        const double curved = 0.14 + 1.14 * std::pow(p, 0.82);
+        return std::max(std::min(settings->getMinimumPressure(), 0.12), curved);
+    }
     return std::max(settings->getMinimumPressure(), filteredPressure * settings->getPressureMultiplier());
 }
 
@@ -310,6 +325,19 @@ auto PenInputHandler::actionMotion(InputEvent const& event) -> bool {
     // In this case we don't want changeTool to change it back to the toolbar / button tool.
     if (!this->inputStartedOutsidePageArea) {
         this->changeTool(event);
+    }
+
+    // Keep AI region capture locked to sequenceStartPage (never scroll via TOOL_HAND or break across pages)
+    const bool winAiCapture = (xournal->view->getControl()->getWindow() &&
+                               xournal->view->getControl()->getWindow()->isAiRegionCaptureMode());
+    if (this->sequenceStartPage &&
+        (this->sequenceStartPage->isAltVisionSelecting() || (winAiCapture && this->deviceClassPressed))) {
+        PositionInputData pos = getInputDataRelativeToCurrentPage(this->sequenceStartPage, event);
+        pos.x = std::clamp(pos.x, 0.0, static_cast<double>(this->sequenceStartPage->getDisplayWidth()));
+        pos.y = std::clamp(pos.y, 0.0, static_cast<double>(this->sequenceStartPage->getDisplayHeight()));
+        this->sequenceStartPage->onMotionNotifyEvent(pos);
+        this->updateLastEvent(event);
+        return true;
     }
 
     if (toolHandler->getToolType() == TOOL_HAND) {
@@ -388,7 +416,8 @@ auto PenInputHandler::actionMotion(InputEvent const& event) -> bool {
     xournal->view->getCursor()->setInsidePage(currentPage != nullptr);
 
     // Selections and single-page elements will always work on one page so we need to handle them differently
-    if (this->sequenceStartPage && toolHandler->isSinglePageTool()) {
+    if (this->sequenceStartPage &&
+        (toolHandler->isSinglePageTool() || this->sequenceStartPage->isAltVisionSelecting())) {
         // Relay the event to the page
         PositionInputData pos = getInputDataRelativeToCurrentPage(sequenceStartPage, event);
 
@@ -432,6 +461,9 @@ auto PenInputHandler::actionEnd(InputEvent const& event) -> bool {
     this->inputStartedOutsidePageArea = false;
 
     bool cancelAction = isCurrentTapSelection(event);
+    if (this->sequenceStartPage && this->sequenceStartPage->isAltVisionSelecting()) {
+        cancelAction = false;
+    }
 
     // Holding shift (with selections) also does not imply drawing
     if (toolHandler->supportsTapFilter()) {
@@ -466,7 +498,8 @@ auto PenInputHandler::actionEnd(InputEvent const& event) -> bool {
     }
 
     // Selections and single-page elements will always work on one page so we need to handle them differently
-    if (this->sequenceStartPage && toolHandler->isSinglePageTool()) {
+    if (this->sequenceStartPage &&
+        (toolHandler->isSinglePageTool() || this->sequenceStartPage->isAltVisionSelecting())) {
         PositionInputData pos = getInputDataRelativeToCurrentPage(this->sequenceStartPage, event);
         pos.pressure = this->filterPressure(pos, this->sequenceStartPage);
 

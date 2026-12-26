@@ -67,13 +67,14 @@ void CompassView::drawGeometryTool(cairo_t* cr) const {
     cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, FONT_SIZE);
 
-    cairo_set_source_rgb(cr, 1, 0, 0);  // red
+    // Modern translucent frosted acrylic compass styling
+    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.78);
     drawOutline(cr);
 
-    cairo_set_source_rgb(cr, .0, .0, 1.);  // blue
+    cairo_set_source_rgba(cr, 0.118, 0.161, 0.231, 0.84);
     drawHorizontalMarks(cr);
 
-    cairo_set_source_rgb(cr, .5, 0, .5);  // violet
+    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.75);
     drawAngularMarks(cr);
 }
 
@@ -84,7 +85,7 @@ void CompassView::drawDisplays(cairo_t* cr) const {
     cairo_select_font_face(cr, FONT_FAMILY, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, FONT_SIZE);
 
-    cairo_set_source_rgb(cr, 0, .5, .5);  // turquoise
+    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.90);
     drawRotation(cr);
 }
 
@@ -94,7 +95,7 @@ void CompassView::drawOutline(cairo_t* cr) const {
     cairo_arc(cr, .0, .0, this->height, .0, 2. * M_PI);
     cairo_stroke_preserve(cr);
 
-    cairo_set_source_rgba(cr, .2, .2, .2, .1);  // transparent gray
+    cairo_set_source_rgba(cr, 0.933, 0.957, 0.988, 0.42);  // soft acrylic fill
     cairo_fill(cr);
 }
 

@@ -11,7 +11,10 @@
 
 #pragma once
 
+#include <optional>
+
 #include "model/PageRef.h"  // for PageRef
+#include "model/Point.h"    // for Point
 
 class DeleteUndoAction;
 class Document;
@@ -35,6 +38,7 @@ public:
 
 private:
     void eraseStroke(Layer* l, Stroke* s, double x, double y, Range& range);
+    void eraseSinglePoint(double x, double y, Range& rerenderRange);
 
 private:
     PageRef page;
@@ -47,6 +51,7 @@ private:
     EraseUndoAction* eraseUndoAction;
 
     double halfEraserSize;
+    std::optional<Point> lastErasePos;
 
 private:
     /**

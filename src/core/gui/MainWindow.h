@@ -136,6 +136,8 @@ public:
     void syncLassoAiActionBar();
     std::string captureLassoSelectionWithContextPng(EditSelection* sel, size_t& outPageIdx, size_t& outPdfPageNr,
                                                     XojPdfRectangle& outRect, std::string& outFallbackText);
+    bool triggerVisionAskForPdfRect(size_t pageIdx, size_t pdfPageNr, const XojPdfRectangle& rect,
+                                    const std::string& fallbackText, int wx, int wy);
     GtkWidget* getLassoAiPillForTest() const { return lassoAiPillBox; }
 
     void toggleStudioMode();
@@ -672,6 +674,7 @@ private:
     bool maximized = false;
     bool darkMode = false;
     bool modifiedGtkSettingsTheme = false;
+    GtkCssProvider* darkPopupCssProvider = nullptr;
 
     ToolbarWidgetArray toolbarWidgets;
 

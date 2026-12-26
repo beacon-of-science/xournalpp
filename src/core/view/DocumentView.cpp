@@ -41,7 +41,8 @@ void drawTextMarkups(ConstPageRef page, cairo_t* cr) {
         const double b = m.color.blue / 255.0;
         cairo_save(cr);
         if (m.kind == PdfMarkupKind::Highlight) {
-            cairo_set_operator(cr, page->getHighlighterOperator());
+            const bool isSvgTarget = cairo_surface_get_type(cairo_get_target(cr)) == CAIRO_SURFACE_TYPE_SVG;
+            cairo_set_operator(cr, isSvgTarget ? CAIRO_OPERATOR_OVER : page->getHighlighterOperator());
             cairo_set_source_rgba(cr, r, g, b, std::clamp(m.opacity, 0.15, 0.85));
             for (const auto& q: m.quads) {
                 const double x = std::min(q.x1, q.x2);

@@ -64,6 +64,8 @@ void StrokeToolFilledHighlighterView::draw(cairo_t* cr) const {
         }
 
         if (wipe.isValid()) {
+            // Include half stroke width + AA margin so old outer stroke fringes never ghost behind shrinking fills
+            wipe.addPadding(0.5 * this->strokeWidth + 2.0);
             this->mask.wipeRange(wipe);
         }
 

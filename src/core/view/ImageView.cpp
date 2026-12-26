@@ -27,9 +27,10 @@ void ImageView::draw(const Context& ctx) const {
     image->getTransformation().transformCairo(cr);
 
     cairo_set_source_surface(cr, img, 0, 0);
-    // make images translucent when highlighting elements with audio, as they can not have audio
-    if (ctx.fadeOutNonAudio) {
-        cairo_paint_with_alpha(cr, OPACITY_NO_AUDIO);
+    // Multiply element opacity with non-audio fade so reference images can be dimmed for tracing
+    const double alpha = (ctx.fadeOutNonAudio ? OPACITY_NO_AUDIO : 1.0) * image->getOpacity();
+    if (alpha < 0.999) {
+        cairo_paint_with_alpha(cr, alpha);
     } else {
         cairo_paint(cr);
     }

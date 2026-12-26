@@ -201,6 +201,12 @@ void SaveHandler::visitLayer(XmlNode* page, const Layer* l) {
     if (l->hasName()) {
         layer->setAttrib(xoj::xml_attrs::NAME_STR, l->getName().c_str());
     }
+    if (l->getOpacity() < 0.999) {
+        layer->setAttrib(u8"opacity", l->getOpacity());
+    }
+    if (l->isLocked()) {
+        layer->setAttrib(u8"locked", "true");
+    }
 
     for (const auto& e: l->getElementsView()) {
         if (e->getType() == ELEMENT_STROKE) {
@@ -260,6 +266,9 @@ void SaveHandler::visitLayer(XmlNode* page, const Layer* l) {
                 image->setAttrib(xoj::xml_attrs::NATURAL_SIZE_STR, std::vector<double>{s.width, s.height});
             } else {
                 image->setAttrib(xoj::xml_attrs::MATRIX_STR, makeMatrixVector(*i));
+            }
+            if (i->getOpacity() < 0.999) {
+                image->setAttrib(u8"opacity", i->getOpacity());
             }
         } else if (e->getType() == ELEMENT_TEXIMAGE) {
             auto* i = dynamic_cast<const TexImage*>(e);

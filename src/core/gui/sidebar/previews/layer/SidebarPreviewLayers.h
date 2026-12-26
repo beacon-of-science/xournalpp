@@ -66,6 +66,11 @@ public:
      */
     void layerVisibilityChanged(Layer::Index layerIndex, bool enabled);
 
+    /**
+     * A layer's opacity or lock state changed from the sidebar controls
+     */
+    void layerOpacityChanged();
+
 public:
     // DocumentListener interface (only the part which is not handled by SidebarPreviewBase)
     void pageSizeChanged(size_t page) override;

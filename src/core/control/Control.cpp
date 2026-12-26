@@ -71,6 +71,7 @@
 #include "gui/menus/menubar/Menubar.h"                           // for Menubar
 #include "gui/sidebar/Sidebar.h"                                 // for Sidebar
 #include "gui/toolbarMenubar/ToolMenuHandler.h"                  // for Tool...
+#include "gui/toolbarMenubar/model/ColorPalette.h"               // for Palette
 #include "gui/toolbarMenubar/model/ToolbarData.h"                // for Tool...
 #include "gui/toolbarMenubar/model/ToolbarModel.h"               // for Tool...
 #include "model/BackgroundImage.h"                               // for Back...
@@ -2247,24 +2248,384 @@ void Control::showFontDialog() {
 }
 
 void Control::showColorChooserDialog() {
-    this->actionDB->enableAction(Action::SELECT_COLOR, false);  // Only one dialog
-    auto* dlg = gtk_color_chooser_dialog_new(_("Select color"), GTK_WINDOW(this->win->getWindow()));
-    GdkRGBA c = Util::argb_to_GdkRGBA(toolHandler->getColor());
-    gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(dlg), &c);
-    gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(dlg), false);
+    static std::vector<Color> recentCustomColors;
+    auto pushRecentColor = [](Color c) {
+        recentCustomColors.erase(std::remove_if(recentCustomColors.begin(), recentCustomColors.end(),
+                                                [&](Color existing) {
+                                                    return existing.red == c.red && existing.green == c.green &&
+                                                           existing.blue == c.blue;
+                                                }),
+                                 recentCustomColors.end());
+        recentCustomColors.insert(recentCustomColors.begin(), c);
+        if (recentCustomColors.size() > 8) {
+            recentCustomColors.resize(8);
+        }
+    };
 
-    auto popup = xoj::popup::PopupWindowWrapper<XojMsgBox>(
-            GTK_DIALOG(dlg),
-            [this, dlg](int response) {
-                if (response == GTK_RESPONSE_OK) {
-                    GdkRGBA c;
-                    gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(dlg), &c);
-                    this->actionDB->fireChangeActionState(Action::TOOL_COLOR, Util::GdkRGBA_to_rgb(c));
+    auto openSystemColorDialog = [this, pushRecentColor]() {
+        this->actionDB->enableAction(Action::SELECT_COLOR, false);  // Only one dialog
+        auto* dlg = gtk_color_chooser_dialog_new(_("Select color"), GTK_WINDOW(this->win->getWindow()));
+        GdkRGBA c = Util::argb_to_GdkRGBA(toolHandler->getColor());
+        gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(dlg), &c);
+        gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(dlg), false);
+
+        auto popup = xoj::popup::PopupWindowWrapper<XojMsgBox>(
+                GTK_DIALOG(dlg),
+                [this, dlg, pushRecentColor](int response) {
+                    if (response == GTK_RESPONSE_OK) {
+                        GdkRGBA picked;
+                        gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(dlg), &picked);
+                        Color col = Util::GdkRGBA_to_rgb(picked);
+                        pushRecentColor(col);
+                        this->actionDB->fireChangeActionState(Action::TOOL_COLOR, col);
+                    }
+                    this->actionDB->enableAction(Action::SELECT_COLOR, true);
+                },
+                XojMsgBox::IMMEDIATE);
+        popup.show(GTK_WINDOW(this->win->getWindow()));
+    };
+
+    if (!this->win || !this->win->getXournal()) {
+        openSystemColorDialog();
+        return;
+    }
+
+    GtkWidget* topWin = GTK_WIDGET(this->win->getWindow());
+    // GTK3 requires gtk_popover_new's relative_to widget to be a strict descendant of the GtkWindow (never the window itself).
+    GtkWidget* anchor = gtk_bin_get_child(GTK_BIN(topWin));
+    if (!anchor || !gtk_widget_is_ancestor(anchor, topWin)) {
+        anchor = this->win->getXournal()->getWidget();
+    }
+    GdkRectangle pointRect{240, 64, 1, 1};
+    if (GdkDisplay* display = gdk_display_get_default()) {
+        if (GdkSeat* seat = gdk_display_get_default_seat(display)) {
+            if (GdkDevice* pointer = gdk_seat_get_pointer(seat)) {
+                gint rootX = 0;
+                gint rootY = 0;
+                gdk_device_get_position(pointer, nullptr, &rootX, &rootY);
+                if (GdkWindow* tw = gtk_widget_get_window(topWin)) {
+                    gint winX = 0;
+                    gint winY = 0;
+                    gdk_window_get_origin(tw, &winX, &winY);
+                    gint ax = rootX - winX;
+                    gint ay = rootY - winY;
+                    gint tx = ax;
+                    gint ty = ay;
+                    if (gtk_widget_translate_coordinates(topWin, anchor, ax, ay, &tx, &ty)) {
+                        pointRect = {tx, ty, 1, 1};
+                    } else {
+                        pointRect = {ax, ay, 1, 1};
+                    }
                 }
-                this->actionDB->enableAction(Action::SELECT_COLOR, true);
-            },
-            XojMsgBox::IMMEDIATE);  // We need IMMEDIATE so accessing GTK_COLOR_CHOOSER(dlg) is not UB
-    popup.show(GTK_WINDOW(this->win->getWindow()));
+            }
+        }
+    }
+
+    GtkWidget* popover = gtk_popover_new(anchor);
+    gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_BOTTOM);
+    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &pointRect);
+    gtk_style_context_add_class(gtk_widget_get_style_context(popover), "highlighter-opacity-popover");
+    if (this->win->isDarkTheme()) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(popover), "darkMode");
+    }
+
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(root, 12);
+    gtk_widget_set_margin_end(root, 12);
+    gtk_widget_set_margin_top(root, 10);
+    gtk_widget_set_margin_bottom(root, 10);
+
+    GtkWidget* popTitle = gtk_label_new("调色板与吸管");
+    gtk_label_set_xalign(GTK_LABEL(popTitle), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(popTitle), "hl-opacity-title");
+    gtk_box_pack_start(GTK_BOX(root), popTitle, FALSE, FALSE, 0);
+
+    auto makeSwatchButton = [this, popover, pushRecentColor](Color col, const std::string& tip, bool recordRecent) {
+        GtkWidget* btn = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(btn, FALSE);
+        gtk_widget_set_size_request(btn, 24, 24);
+        if (!tip.empty()) {
+            gtk_widget_set_tooltip_text(btn, tip.c_str());
+        }
+        GtkWidget* dot = gtk_drawing_area_new();
+        gtk_widget_set_size_request(dot, 18, 18);
+        const uint32_t packed = static_cast<uint32_t>(col);
+        const bool isCurrent = (this->toolHandler->getColor().red == col.red &&
+                                this->toolHandler->getColor().green == col.green &&
+                                this->toolHandler->getColor().blue == col.blue);
+        g_object_set_data(G_OBJECT(dot), "swatch-col", GUINT_TO_POINTER(packed));
+        g_object_set_data(G_OBJECT(dot), "swatch-active", GINT_TO_POINTER(isCurrent ? 1 : 0));
+        g_signal_connect(dot, "draw", G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
+                             const Color sc(GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "swatch-col")));
+                             const bool active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "swatch-active")) != 0;
+                             const int width = gtk_widget_get_allocated_width(w);
+                             const int height = gtk_widget_get_allocated_height(w);
+                             const double cx = width * 0.5;
+                             const double cy = height * 0.5;
+                             const double r = std::min(width, height) * 0.42;
+                             if (active) {
+                                 cairo_set_source_rgba(cr, 0.22, 0.52, 0.96, 0.95);
+                                 cairo_set_line_width(cr, 1.8);
+                                 cairo_arc(cr, cx, cy, r + 2.0, 0.0, 2.0 * M_PI);
+                                 cairo_stroke(cr);
+                             }
+                             cairo_set_source_rgb(cr, sc.red / 255.0, sc.green / 255.0, sc.blue / 255.0);
+                             cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+                             cairo_fill_preserve(cr);
+                             cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 0.40);
+                             cairo_set_line_width(cr, 0.9);
+                             cairo_stroke(cr);
+                             return TRUE;
+                         }),
+                         nullptr);
+        gtk_container_add(GTK_CONTAINER(btn), dot);
+
+        struct SwatchCtx {
+            Control* ctrl;
+            GtkWidget* pop;
+            Color color;
+            bool recordRecent;
+            std::function<void(Color)> pushFn;
+        };
+        auto* ctx = new SwatchCtx{this, popover, col, recordRecent, pushRecentColor};
+        g_signal_connect_data(
+                btn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
+                    auto* c = static_cast<SwatchCtx*>(data);
+                    if (c->recordRecent) {
+                        c->pushFn(c->color);
+                    }
+                    c->ctrl->actionDB->fireChangeActionState(Action::TOOL_COLOR, c->color);
+                    gtk_popover_popdown(GTK_POPOVER(c->pop));
+                }),
+                ctx, +[](gpointer data, GClosure*) { delete static_cast<SwatchCtx*>(data); },
+                static_cast<GConnectFlags>(0));
+        return btn;
+    };
+
+    auto addSwatchSection = [&](const char* title, const std::vector<std::pair<Color, std::string>>& colors,
+                                bool recordRecent) {
+        if (colors.empty()) {
+            return;
+        }
+        GtkWidget* lbl = gtk_label_new(title);
+        gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+        gtk_style_context_add_class(gtk_widget_get_style_context(lbl), "hl-opacity-sub");
+        gtk_box_pack_start(GTK_BOX(root), lbl, FALSE, FALSE, 0);
+
+        GtkWidget* grid = gtk_grid_new();
+        gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+        gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
+        constexpr int cols = 6;
+        for (size_t idx = 0; idx < colors.size(); ++idx) {
+            GtkWidget* b = makeSwatchButton(colors[idx].first, colors[idx].second, recordRecent);
+            gtk_grid_attach(GTK_GRID(grid), b, static_cast<gint>(idx % cols), static_cast<gint>(idx / cols), 1, 1);
+        }
+        gtk_box_pack_start(GTK_BOX(root), grid, FALSE, FALSE, 0);
+    };
+
+    std::vector<std::pair<Color, std::string>> penColors;
+    if (this->palette) {
+        const size_t n = this->palette->size();
+        penColors.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            const auto& nc = this->palette->getColorAt(i);
+            penColors.emplace_back(nc.getColor(), nc.getName());
+        }
+    }
+    addSwatchSection("钢笔预设色盘", penColors, false);
+
+    std::vector<std::pair<Color, std::string>> hlColors;
+    for (const auto& sw: ToolHandler::HIGHLIGHTER_SWATCHES) {
+        hlColors.emplace_back(sw.color, sw.name);
+    }
+    addSwatchSection("荧光笔预设色盘", hlColors, false);
+
+    if (!recentCustomColors.empty()) {
+        std::vector<std::pair<Color, std::string>> rec;
+        rec.reserve(recentCustomColors.size());
+        for (const auto& rc: recentCustomColors) {
+            rec.emplace_back(rc, "最近自定义色");
+        }
+        addSwatchSection("最近自定义", rec, true);
+    }
+
+    GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_pack_start(GTK_BOX(root), sep, FALSE, FALSE, 2);
+
+    GtkWidget* btnRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* eyedropperBtn = gtk_button_new_with_label("吸取画布颜色");
+    gtk_button_set_relief(GTK_BUTTON(eyedropperBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(eyedropperBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(eyedropperBtn), "hl-opacity-chip");
+    GtkWidget* moreBtn = gtk_button_new_with_label("更多颜色...");
+    gtk_button_set_relief(GTK_BUTTON(moreBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(moreBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(moreBtn), "hl-opacity-chip");
+
+    struct ActionCtx {
+        Control* ctrl;
+        GtkWidget* pop;
+        std::function<void()> openMore;
+        std::function<void(Color)> pushFn;
+    };
+    auto* actCtx = new ActionCtx{this, popover, openSystemColorDialog, pushRecentColor};
+
+    auto onEyedropperClicked = +[](GtkButton*, gpointer data) {
+        auto* ac = static_cast<ActionCtx*>(data);
+        gtk_popover_popdown(GTK_POPOVER(ac->pop));
+        Control* ctrl = ac->ctrl;
+        if (!ctrl->win || !ctrl->win->getXournal()) {
+            return;
+        }
+        GtkWidget* canvasW = ctrl->win->getXournal()->getWidget();
+        GtkWidget* topW = GTK_WIDGET(ctrl->win->getWindow());
+        if (GdkWindow* cw = gtk_widget_get_window(canvasW)) {
+            if (GdkCursor* cross = gdk_cursor_new_from_name(gdk_window_get_display(cw), "crosshair")) {
+                gdk_window_set_cursor(cw, cross);
+                g_object_unref(cross);
+            }
+        }
+
+        struct PickerState {
+            Control* ctrl;
+            GtkWidget* canvasW;
+            GtkWidget* topW;
+            gulong pressId = 0;
+            gulong keyId = 0;
+            std::function<void(Color)> pushFn;
+            bool finished = false;
+        };
+        auto* st = new PickerState{ctrl, canvasW, topW, 0, 0, ac->pushFn, false};
+        auto cleanup = [](PickerState* p) {
+            if (p->finished) {
+                return;
+            }
+            p->finished = true;
+            if (p->pressId) {
+                g_signal_handler_disconnect(p->canvasW, p->pressId);
+                p->pressId = 0;
+            }
+            if (p->keyId) {
+                g_signal_handler_disconnect(p->topW, p->keyId);
+                p->keyId = 0;
+            }
+            if (p->ctrl && p->ctrl->cursor) {
+                p->ctrl->cursor->updateCursor();
+            }
+            delete p;
+        };
+        auto* cleanupPtr = new std::function<void(PickerState*)>(cleanup);
+        auto onCleanupDestroy = +[](gpointer d) { delete static_cast<std::function<void(PickerState*)>*>(d); };
+        g_object_set_data_full(G_OBJECT(canvasW), "xopp-eyedropper-cleanup", cleanupPtr, onCleanupDestroy);
+
+        auto onCanvasPress = +[](GtkWidget* w, GdkEventButton* ev, gpointer data) -> gboolean {
+            auto* p = static_cast<PickerState*>(data);
+            if (ev->button == 1) {
+                bool gotColor = false;
+                Color pickedColor(0xFF000000U);
+
+                // Prefer direct 1x1 Cairo page sampling (with scroll offset) for HiDPI/multi-monitor accuracy
+                if (XournalView* xv = p->ctrl->win->getXournal()) {
+                    const double zoom = xv->getZoom();
+                    ScrollHandling* sh = xv->getScrollHandling();
+                    const auto scroll = sh ? sh->getPosition() : xoj::util::Point<double>(0.0, 0.0);
+                    const double docX = ev->x + scroll.x;
+                    const double docY = ev->y + scroll.y;
+                    const auto& pages = xv->getViewPages();
+                    for (const auto& pv: pages) {
+                        const auto pos = pv->getPixelPosition();
+                        const double pw = static_cast<double>(pv->getDisplayWidth());
+                        const double ph = static_cast<double>(pv->getDisplayHeight());
+                        if (docX >= pos.x && docX < pos.x + pw && docY >= pos.y && docY < pos.y + ph) {
+                            cairo_surface_t* sample = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+                            cairo_t* scr = cairo_create(sample);
+                            cairo_set_source_rgb(scr, 1.0, 1.0, 1.0);
+                            cairo_paint(scr);
+                            cairo_translate(scr, -(docX - pos.x), -(docY - pos.y));
+                            pv->paintPage(scr, nullptr);
+                            cairo_surface_flush(sample);
+                            const unsigned char* pxData = cairo_image_surface_get_data(sample);
+                            if (pxData && zoom > 0.0) {
+                                // Cairo ARGB32 little-endian memory order: B, G, R, A
+                                pickedColor = Color(pxData[2], pxData[1], pxData[0], 0xFFU);
+                                gotColor = true;
+                            }
+                            cairo_destroy(scr);
+                            cairo_surface_destroy(sample);
+                            break;
+                        }
+                    }
+                }
+
+                // Fallback: sample from GDK window / root window
+                if (!gotColor && ev->window) {
+                    int rx = 0;
+                    int ry = 0;
+                    gdk_window_get_origin(ev->window, &rx, &ry);
+                    GdkPixbuf* pb = gdk_pixbuf_get_from_window(gdk_get_default_root_window(),
+                                                               static_cast<gint>(std::lround(rx + ev->x)),
+                                                               static_cast<gint>(std::lround(ry + ev->y)), 1, 1);
+                    if (!pb) {
+                        pb = gdk_pixbuf_get_from_window(ev->window, static_cast<gint>(std::lround(ev->x)),
+                                                        static_cast<gint>(std::lround(ev->y)), 1, 1);
+                    }
+                    if (pb) {
+                        const guchar* px = gdk_pixbuf_get_pixels(pb);
+                        pickedColor = Color(px[0], px[1], px[2], 0xFFU);
+                        gotColor = true;
+                        g_object_unref(pb);
+                    }
+                }
+
+                if (gotColor) {
+                    p->pushFn(pickedColor);
+                    p->ctrl->actionDB->fireChangeActionState(Action::TOOL_COLOR, pickedColor);
+                }
+            }
+            if (auto* fn = static_cast<std::function<void(PickerState*)>*>(
+                        g_object_get_data(G_OBJECT(w), "xopp-eyedropper-cleanup"))) {
+                (*fn)(p);
+            }
+            return TRUE;
+        };
+
+        auto onKeyPress = +[](GtkWidget*, GdkEventKey* kev, gpointer data) -> gboolean {
+            if (kev->keyval == GDK_KEY_Escape) {
+                auto* p = static_cast<PickerState*>(data);
+                if (auto* fn = static_cast<std::function<void(PickerState*)>*>(
+                            g_object_get_data(G_OBJECT(p->canvasW), "xopp-eyedropper-cleanup"))) {
+                    (*fn)(p);
+                }
+                return TRUE;
+            }
+            return FALSE;
+        };
+
+        st->pressId = g_signal_connect(canvasW, "button-press-event", G_CALLBACK(onCanvasPress), st);
+        st->keyId = g_signal_connect(topW, "key-press-event", G_CALLBACK(onKeyPress), st);
+    };
+    g_signal_connect(eyedropperBtn, "clicked", G_CALLBACK(onEyedropperClicked), actCtx);
+
+    g_signal_connect(moreBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
+                         auto* ac = static_cast<ActionCtx*>(data);
+                         gtk_popover_popdown(GTK_POPOVER(ac->pop));
+                         ac->openMore();
+                     }),
+                     actCtx);
+
+    g_signal_connect_data(
+            popover, "closed", G_CALLBACK(+[](GtkPopover* p, gpointer) { gtk_widget_destroy(GTK_WIDGET(p)); }),
+            actCtx, +[](gpointer data, GClosure*) { delete static_cast<ActionCtx*>(data); },
+            static_cast<GConnectFlags>(0));
+
+    gtk_box_pack_start(GTK_BOX(btnRow), eyedropperBtn, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(btnRow), moreBtn, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(root), btnRow, FALSE, FALSE, 0);
+
+    gtk_container_add(GTK_CONTAINER(popover), root);
+    gtk_widget_show_all(root);
+    gtk_popover_popup(GTK_POPOVER(popover));
 }
 
 void Control::updateWindowTitle() {

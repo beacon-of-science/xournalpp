@@ -59,8 +59,18 @@ auto SplineHandler::onKeyPressEvent(const KeyEvent& event) -> bool {
     Range rg = this->computeLastSegmentRepaintRange();
 
     switch (event.keyval) {
+        case GDK_KEY_Return:
+        case GDK_KEY_KP_Enter: {
+            this->finalizeSpline();
+            return true;
+        }
+        case GDK_KEY_Escape: {
+            this->clearTinySpline();
+            return true;
+        }
         case GDK_KEY_BackSpace: {
             if (this->knots.size() == 1) {
+                this->clearTinySpline();
                 return true;
             }
             this->deleteLastKnotWithTangent();
@@ -130,7 +140,6 @@ auto SplineHandler::onKeyPressEvent(const KeyEvent& event) -> bool {
 
 bool SplineHandler::onKeyReleaseEvent(const KeyEvent& event) {
     if (event.keyval == GDK_KEY_Escape) {
-        this->finalizeSpline();
         return true;
     }
     return false;

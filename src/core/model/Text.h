@@ -63,6 +63,8 @@ public:
     inline void setJustify(bool j) { this->justify = j; }
     inline bool getJustify() const { return justify; }
 
+    void scale(double x0, double y0, double fx, double fy, double rotation, bool restoreLineWidth) override;
+
     auto cloneText() const -> std::unique_ptr<Text>;
     auto clone() const -> ElementPtr override;
 

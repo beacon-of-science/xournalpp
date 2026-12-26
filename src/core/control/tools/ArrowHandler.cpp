@@ -19,7 +19,19 @@ ArrowHandler::~ArrowHandler() = default;
 auto ArrowHandler::createShape(bool isAltDown, bool isShiftDown, bool isControlDown)
         -> std::pair<std::vector<Point>, Range> {
     Point c = snappingHandler.snap(this->currPoint, this->startPoint, isAltDown);
-    const double lineLength = std::hypot(c.x - this->startPoint.x, c.y - this->startPoint.y);
+    if (isShiftDown) {
+        const double dx = c.x - this->startPoint.x;
+        const double dy = c.y - this->startPoint.y;
+        const double len = std::hypot(dx, dy);
+        if (len > 1e-4) {
+            constexpr double kStep = M_PI / 12.0;
+            const double ang = std::round(std::atan2(dy, dx) / kStep) * kStep;
+            c = Point(this->startPoint.x + len * std::cos(ang), this->startPoint.y + len * std::sin(ang));
+        }
+    }
+    Point tail = isControlDown ? Point(2.0 * this->startPoint.x - c.x, 2.0 * this->startPoint.y - c.y)
+                               : this->startPoint;
+    const double lineLength = std::hypot(c.x - tail.x, c.y - tail.y);
     const double thickness = control->getToolHandler()->getThickness();
     const double slimness = lineLength / thickness;
 
@@ -55,22 +67,20 @@ auto ArrowHandler::createShape(bool isAltDown, bool isShiftDown, bool isControlD
         arrowDist *= sin(M_PI / 6.0) / sin(M_PI / 3.0);
     }
 
-    const double angle = atan2(c.y - this->startPoint.y, c.x - this->startPoint.x);
+    const double angle = atan2(c.y - tail.y, c.x - tail.x);
 
     std::pair<std::vector<Point>, Range> res; // members initialised below
     std::vector<Point>& shape = res.first;
 
     shape.reserve(doubleEnded ? 10 : 6);
 
-    shape.emplace_back(this->startPoint);
+    shape.emplace_back(tail);
 
     if (doubleEnded) {
-        shape.emplace_back(startPoint.x + arrowDist * cos(angle + delta),
-                           startPoint.y + arrowDist * sin(angle + delta));
-        shape.emplace_back(startPoint);
-        shape.emplace_back(startPoint.x + arrowDist * cos(angle - delta),
-                           startPoint.y + arrowDist * sin(angle - delta));
-        shape.emplace_back(startPoint);
+        shape.emplace_back(tail.x + arrowDist * cos(angle + delta), tail.y + arrowDist * sin(angle + delta));
+        shape.emplace_back(tail);
+        shape.emplace_back(tail.x + arrowDist * cos(angle - delta), tail.y + arrowDist * sin(angle - delta));
+        shape.emplace_back(tail);
     }
 
     shape.emplace_back(c);

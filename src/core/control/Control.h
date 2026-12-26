@@ -368,7 +368,12 @@ protected:
     void setGridSnapping(bool enable);
 
     void showFontDialog();
+public:
     void showColorChooserDialog();
+    void resetGeometryTool();
+    GeometryTool* getGeometryTool() const { return this->geometryTool.get(); }
+
+protected:
 
     void fileLoaded(int scrollToPage = -1);
 
@@ -396,7 +401,6 @@ private:
     template <class ToolClass, class ViewClass, class ControllerClass, class InputHandlerClass,
               GeometryToolType toolType>
     bool toggleGeometryTool();
-    void resetGeometryTool();
 
     /**
      * @brief Creates a compass if it's not on the current page yet. Deletes it if it already exists.

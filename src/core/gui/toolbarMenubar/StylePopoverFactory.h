@@ -20,6 +20,8 @@
 #include "gui/PopoverFactory.h"
 #include "util/raii/GVariantSPtr.h"
 
+class Control;
+
 class StylePopoverFactory final: public PopoverFactory {
 public:
     struct Entry {
@@ -34,7 +36,7 @@ public:
     };
 
     /// @param styleAction The action activated when an entry in the popover is clicked
-    StylePopoverFactory(Action styleAction, std::vector<Entry> entries);
+    StylePopoverFactory(Action styleAction, std::vector<Entry> entries, Control* control = nullptr);
     ~StylePopoverFactory() override = default;
 
     GtkWidget* createPopover() const override;
@@ -43,4 +45,5 @@ private:
     std::vector<Entry> entries;
     /// The action activated when an entry in the popover is clicked
     Action styleAction;
+    Control* control = nullptr;
 };

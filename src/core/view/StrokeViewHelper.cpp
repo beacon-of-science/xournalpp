@@ -254,6 +254,65 @@ std::vector<Point> xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
     return out;
 }
 
+void xoj::view::StrokeViewHelper::addFlatNibRibbonToCairo(cairo_t* cr, const std::vector<Point>& pts,
+                                                          double strokeWidth) {
+    if (pts.empty()) {
+        return;
+    }
+    const double h = std::max(0.5, strokeWidth * 0.5);
+    const double w = std::clamp(strokeWidth * 0.14, 0.8, 4.0);  // full chisel width = clamp(0.28 * H, 1.6, 8.0)
+
+    auto addRect = [&](const Point& p) {
+        // Strictly clockwise winding so CAIRO_FILL_RULE_WINDING merges all segments with zero gaps
+        cairo_move_to(cr, p.x - w, p.y - h);
+        cairo_line_to(cr, p.x + w, p.y - h);
+        cairo_line_to(cr, p.x + w, p.y + h);
+        cairo_line_to(cr, p.x - w, p.y + h);
+        cairo_close_path(cr);
+    };
+
+    addRect(pts.front());
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        const Point& A = pts[i];
+        const Point& B = pts[i + 1];
+        const double dx = B.x - A.x;
+        const double dy = B.y - A.y;
+        if (std::hypot(dx, dy) < 1e-4) {
+            continue;
+        }
+        if (dx >= 0.0 && dy >= 0.0) {
+            cairo_move_to(cr, A.x - w, A.y - h);
+            cairo_line_to(cr, A.x + w, A.y - h);
+            cairo_line_to(cr, B.x + w, B.y - h);
+            cairo_line_to(cr, B.x + w, B.y + h);
+            cairo_line_to(cr, B.x - w, B.y + h);
+            cairo_line_to(cr, A.x - w, A.y + h);
+        } else if (dx >= 0.0 && dy < 0.0) {
+            cairo_move_to(cr, A.x - w, A.y - h);
+            cairo_line_to(cr, B.x - w, B.y - h);
+            cairo_line_to(cr, B.x + w, B.y - h);
+            cairo_line_to(cr, B.x + w, B.y + h);
+            cairo_line_to(cr, A.x + w, A.y + h);
+            cairo_line_to(cr, A.x - w, A.y + h);
+        } else if (dx < 0.0 && dy >= 0.0) {
+            cairo_move_to(cr, B.x - w, B.y - h);
+            cairo_line_to(cr, A.x - w, A.y - h);
+            cairo_line_to(cr, A.x + w, A.y - h);
+            cairo_line_to(cr, A.x + w, A.y + h);
+            cairo_line_to(cr, B.x + w, B.y + h);
+            cairo_line_to(cr, B.x - w, B.y + h);
+        } else {
+            cairo_move_to(cr, B.x - w, B.y - h);
+            cairo_line_to(cr, B.x + w, B.y - h);
+            cairo_line_to(cr, A.x + w, A.y - h);
+            cairo_line_to(cr, A.x + w, A.y + h);
+            cairo_line_to(cr, A.x - w, A.y + h);
+            cairo_line_to(cr, B.x - w, B.y + h);
+        }
+        cairo_close_path(cr);
+    }
+}
+
 /**
  * No pressure sensitivity, one line is drawn
  */
@@ -274,40 +333,14 @@ void xoj::view::StrokeViewHelper::drawNoPressure(cairo_t* cr, const std::vector<
 double xoj::view::StrokeViewHelper::drawWithPressure(cairo_t* cr, const std::vector<Point>& pts,
                                                      const LineStyle& lineStyle, double dashOffset) {
     const auto& dashes = lineStyle.getDashes();
-    if (cairo_surface_get_type(cairo_get_target(cr)) == CAIRO_SURFACE_TYPE_PDF) {
-        // PDF documents have an equivalent of cairo_stroke(). We use it to get smaller PDF files
-        auto drawSegment = [cr](const Point& p, const Point& q) {
-            xoj_assert(p.z > 0.0);
-            cairo_set_line_width(cr, p.z);
-            cairo_move_to(cr, p.x, p.y);
-            cairo_line_to(cr, q.x, q.y);
-            cairo_stroke(cr);
-        };
-        if (!dashes.empty()) {
-            /*
-             * Because the width varies, we need to call cairo_stroke() once per segment
-             */
-            for (const auto& [p, q]: PairView(pts)) {
-                Util::cairo_set_dash_from_vector(cr, dashes, dashOffset);
-                dashOffset += p.lineLengthTo(q);
-                drawSegment(p, q);
-            }
-        } else {
-            cairo_set_dash(cr, nullptr, 0, 0.0);
-            for (const auto& [p, q]: PairView(pts)) {
-                drawSegment(p, q);
-            };
-        }
+    if (pts.size() == 2 && pts.front().equalsPos(pts.back())) {
+        // Single dot
+        cairo_arc(cr, pts.front().x, pts.front().y, .5 * pts.front().z, 0, 2. * M_PI);
+    } else if (!dashes.empty()) {
+        dashOffset = StrokeContourDashes(pts, dashes).addToCairo(cr, dashOffset);
     } else {
-        if (pts.size() == 2 && pts.front().equalsPos(pts.back())) {
-            // Single dot
-            cairo_arc(cr, pts.front().x, pts.front().y, .5 * pts.front().z, 0, 2. * M_PI);
-        } else if (!dashes.empty()) {
-            dashOffset = StrokeContourDashes(pts, dashes).addToCairo(cr, dashOffset);
-        } else {
-            StrokeContour(pts).addToCairo(cr);
-        }
-        cairo_fill(cr);
+        StrokeContour(pts).addToCairo(cr);
     }
+    cairo_fill(cr);
     return dashOffset;
 }

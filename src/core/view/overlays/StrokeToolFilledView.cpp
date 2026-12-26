@@ -40,8 +40,9 @@ void StrokeToolFilledView::on(StrokeToolView::AddPointRequest, const Point& p) {
     Point lastPoint = this->pointBuffer.back();
     this->pointBuffer.emplace_back(p);
     auto rg = this->getRepaintRange(lastPoint, p);
-    // Add the first point, so that the range covers all the filling changes
+    // Add the first point and half stroke width padding so shrinking filling redraws cleanly
     rg.addPoint(this->filling.firstPoint.x, this->filling.firstPoint.y);
+    rg.addPadding(0.5 * this->strokeWidth + 2.0);
     this->parent->flagDirtyRegion(rg);
 }
 

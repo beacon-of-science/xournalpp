@@ -31,7 +31,9 @@ public:
     struct ThicknessPreviewState {
         Color color{0xFF222F40U};
         bool isHighlighter = false;
+        bool isEraser = false;
         bool flatHighlighterCap = true;
+        bool darkMode = false;
         double highlighterAlpha = 0.40;
         bool reduceMotion = false;
         std::vector<double> dashes;
@@ -40,6 +42,9 @@ public:
     struct StationeryColorState {
         Color penColor{0xFF295FCFU};
         Color highlighterColor{0xFFF3CE45U};
+        bool flatHighlighterCap = true;
+        bool penFilled = false;
+        bool hlFilled = false;
         bool reduceMotion = false;
         bool darkMode = false;
         int activeDrawingType = 0;   // DrawingType enum value (0 = default freehand)

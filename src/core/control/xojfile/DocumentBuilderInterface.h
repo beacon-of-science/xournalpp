@@ -52,6 +52,8 @@ public:
     virtual void setBgPdf(size_t pageno) = 0;
     virtual void loadBgPdf(bool attach, const fs::path& filename) = 0;
     virtual void addLayer(const std::optional<std::string_view>& name) = 0;
+    virtual void setLayerOpacity(double) {}
+    virtual void setLayerLocked(bool) {}
     virtual void finalizeLayer() = 0;
     virtual void addStroke(StrokeTool tool, Color color, double width, int fill, StrokeCapStyle capStyle,
                            const LineStyle& lineStyle, fs::path filename, size_t timestamp) = 0;
@@ -66,6 +68,7 @@ public:
                                 std::optional<xoj::util::Size<double>> size) = 0;
     virtual void addImage(xoj::util::Matrix matrix) = 0;
     virtual void setImageData(std::string data) = 0;
+    virtual void setImageOpacity(double) {}
     virtual void setImageAttachment(const fs::path& filename) = 0;
     virtual void finalizeImage() = 0;
     virtual void addTexImageLegacy(double left, double top, double right, double bottom, std::string text,

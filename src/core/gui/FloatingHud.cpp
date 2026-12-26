@@ -42,7 +42,7 @@ void traceRoundedRect(cairo_t* cr, double rx, double ry, double rw, double rh, d
     cairo_close_path(cr);
 }
 
-enum class HudGlyph { Prev, Next, DoubleNext, ZoomOut, ZoomIn, FitWidth };
+enum class HudGlyph { Prev, Next, ExpandOut, ShrinkToCompact, MinimizeDash, DoubleNext, ZoomOut, ZoomIn, FitWidth };
 
 struct HudGlyphData {
     MainWindow* win;
@@ -114,6 +114,30 @@ GtkWidget* makeHudGlyphWidget(MainWindow* win, Control* control, HudGlyph glyph,
                         cairo_move_to(cr, cx - 2.2 * s, cy - 4.2 * s);
                         cairo_line_to(cr, cx + 2.2 * s, cy);
                         cairo_line_to(cr, cx - 2.2 * s, cy + 4.2 * s);
+                        cairo_stroke(cr);
+                        break;
+                    case HudGlyph::ExpandOut:
+                        // Vertical stop bar + left chevron indicating "expand navigation bar"
+                        cairo_move_to(cr, cx - 3.6 * s, cy - 4.2 * s);
+                        cairo_line_to(cr, cx - 3.6 * s, cy + 4.2 * s);
+                        cairo_move_to(cr, cx + 3.2 * s, cy - 3.8 * s);
+                        cairo_line_to(cr, cx - 0.8 * s, cy);
+                        cairo_line_to(cr, cx + 3.2 * s, cy + 3.8 * s);
+                        cairo_stroke(cr);
+                        break;
+                    case HudGlyph::ShrinkToCompact:
+                        // Inward-chevron + vertical stop bar indicating "narrow to compact bar"
+                        cairo_move_to(cr, cx - 3.6 * s, cy - 3.8 * s);
+                        cairo_line_to(cr, cx + 0.6 * s, cy);
+                        cairo_line_to(cr, cx - 3.6 * s, cy + 3.8 * s);
+                        cairo_move_to(cr, cx + 3.4 * s, cy - 4.2 * s);
+                        cairo_line_to(cr, cx + 3.4 * s, cy + 4.2 * s);
+                        cairo_stroke(cr);
+                        break;
+                    case HudGlyph::MinimizeDash:
+                        // Clean minimize bar indicating "collapse to corner tab"
+                        cairo_move_to(cr, cx - 4.2 * s, cy + 1.8 * s);
+                        cairo_line_to(cr, cx + 4.2 * s, cy + 1.8 * s);
                         cairo_stroke(cr);
                         break;
                     case HudGlyph::DoubleNext:
@@ -335,7 +359,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_style_context_add_class(gtk_widget_get_style_context(this->compactBox), "studio-hud-capsule");
     gtk_widget_set_valign(this->compactBox, GTK_ALIGN_CENTER);
 
-    this->compactExpandBtn = makeHudBtn(mainWindow, control, HudGlyph::Prev, "展开完整底部导航栏",
+    this->compactExpandBtn = makeHudBtn(mainWindow, control, HudGlyph::ExpandOut, "展开完整底部导航栏",
                                         "hud-capsule-left-gray-btn", 15, false);
     g_signal_connect(this->compactExpandBtn, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
@@ -343,8 +367,22 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
+    this->compactPrevBtn = makeHudBtn(mainWindow, control, HudGlyph::Prev, "上一页", "hud-capsule-icon-btn", 14);
+    g_signal_connect(this->compactPrevBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         static_cast<FloatingHud*>(selfPtr)->control->getScrollHandler()->goToPreviousPage();
+                     }),
+                     this);
+
     this->compactPageStack =
             makePageJumpStack(this->compactPageBtn, this->compactPageLabel, this->compactPageEntry);
+
+    this->compactNextBtn = makeHudBtn(mainWindow, control, HudGlyph::Next, "下一页", "hud-capsule-icon-btn", 14);
+    g_signal_connect(this->compactNextBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         static_cast<FloatingHud*>(selfPtr)->control->getScrollHandler()->goToNextPage();
+                     }),
+                     this);
 
     this->compactPaperBtn = gtk_button_new();
     gtk_button_set_relief(GTK_BUTTON(this->compactPaperBtn), GTK_RELIEF_NONE);
@@ -392,7 +430,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                      }),
                      this);
 
-    this->compactCollapseBtn = makeHudBtn(mainWindow, control, HudGlyph::Next, "收起为右侧小箭头",
+    this->compactCollapseBtn = makeHudBtn(mainWindow, control, HudGlyph::MinimizeDash, "收起至右下角小标签",
                                           "hud-capsule-right-blue-btn", 15, true);
     g_signal_connect(this->compactCollapseBtn, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
@@ -427,7 +465,9 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
 
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactExpandBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactJumpBackRevealer, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactPrevBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactPageStack, FALSE, FALSE, 1);
+    gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactNextBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactPaperBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->compactBox), makeHudSep(refWin), FALSE, FALSE, 2);
     gtk_box_pack_start(GTK_BOX(this->compactBox), this->compactZoomOutBtn, FALSE, FALSE, 0);
@@ -443,7 +483,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_style_context_add_class(gtk_widget_get_style_context(this->expandedBox), "studio-hud-capsule");
     gtk_widget_set_valign(this->expandedBox, GTK_ALIGN_CENTER);
 
-    this->expShrinkBtn = makeHudBtn(mainWindow, control, HudGlyph::Next, "收起为常规紧凑导航栏",
+    this->expShrinkBtn = makeHudBtn(mainWindow, control, HudGlyph::ShrinkToCompact, "收窄为紧凑导航栏",
                                     "hud-capsule-left-gray-btn", 15, false);
     g_signal_connect(this->expShrinkBtn, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
@@ -613,7 +653,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
     gtk_box_pack_start(GTK_BOX(epHb), this->expPaperLabel, FALSE, FALSE, 0);
     gtk_container_add(GTK_CONTAINER(this->expPaperBtn), epHb);
 
-    this->expHideBtn = makeHudBtn(mainWindow, control, HudGlyph::DoubleNext, "完全收起至右侧小箭头",
+    this->expHideBtn = makeHudBtn(mainWindow, control, HudGlyph::MinimizeDash, "收起至右下角小标签",
                                   "hud-capsule-right-blue-btn", 15, true);
     g_signal_connect(this->expHideBtn, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
@@ -1078,6 +1118,10 @@ void FloatingHud::refreshZoomPopoverState() {
 }
 
 void FloatingHud::releasePopoversAndTicks() {
+    if (this->penRestoreTimerId != 0) {
+        g_source_remove(this->penRestoreTimerId);
+        this->penRestoreTimerId = 0;
+    }
     if (this->saveCheckTickId != 0) {
         if (this->saveIconArea && GTK_IS_WIDGET(this->saveIconArea) &&
             !gtk_widget_in_destruction(this->saveIconArea)) {
@@ -1283,12 +1327,33 @@ int FloatingHud::getBottomClearancePx() const {
     return StudioDpi::dp(54.0, refWin);
 }
 
-void FloatingHud::collapseTemporarilyForTarget() {}
+void FloatingHud::collapseTemporarilyForTarget() {
+    if (this->suppressed || this->tempCollapsed) {
+        return;
+    }
+    this->stateBeforeTempCollapse = this->displayState;
+    this->tempCollapsed = true;
+    if (this->displayState != DisplayState::Collapsed) {
+        setDisplayStateInternal(DisplayState::Collapsed);
+    }
+}
+
 void FloatingHud::setSearchBarVisible(bool visible, int barHeight) {
     this->searchBarVisible = visible;
     if (barHeight > 0) this->searchBarHeight = barHeight;
+    if (this->container) {
+        GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+        const int baseBottom = StudioDpi::dp(14.0, refWin);
+        gtk_widget_set_margin_bottom(this->container, visible ? (baseBottom + std::min(this->searchBarHeight, 56)) : baseBottom);
+        gtk_widget_queue_resize(this->container);
+    }
 }
-void FloatingHud::setSearchNavigating(bool navigating) { this->searchNavigating = navigating; }
+
+void FloatingHud::setSearchNavigating(bool navigating) {
+    this->searchNavigating = navigating;
+    if (!this->container) return;
+    gtk_widget_set_opacity(this->container, navigating ? 0.55 : (this->penDodgeActive ? 0.12 : 1.0));
+}
 
 void FloatingHud::connectScrollAdjustments(GtkAdjustment* h, GtkAdjustment* v) {
     if (this->hadj) {
@@ -1418,7 +1483,81 @@ void FloatingHud::transitionForWorkspaceMode(bool toReading) {
     syncPaperThemeVisuals();
 }
 
-void FloatingHud::notifyActivity() {}
-void FloatingHud::notifyPenDown() {}
-void FloatingHud::notifyPenUp() {}
-void FloatingHud::onAdjustmentChanged(GtkAdjustment*, gpointer) {}
+void FloatingHud::notifyActivity() {
+    if (this->tempCollapsed) {
+        this->tempCollapsed = false;
+        if (!this->suppressed && this->displayState != this->stateBeforeTempCollapse) {
+            setDisplayStateInternal(this->stateBeforeTempCollapse);
+        }
+    }
+    if (this->penDodgeActive && !this->penDownActive && this->container) {
+        this->penDodgeActive = false;
+        gtk_widget_set_opacity(this->container, this->searchNavigating ? 0.55 : 1.0);
+        gtk_widget_input_shape_combine_region(this->container, nullptr);
+    }
+}
+
+void FloatingHud::notifyPointerAt(double overlayX, double overlayY, bool isPenDown) {
+    if (!this->container || this->suppressed || !gtk_widget_get_mapped(this->container)) {
+        return;
+    }
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    GtkAllocation alloc{};
+    gtk_widget_get_allocation(this->container, &alloc);
+    const double pad = StudioDpi::dp(72.0, refWin);
+    const bool nearHud = (overlayX >= alloc.x - pad && overlayX <= alloc.x + alloc.width + pad &&
+                          overlayY >= alloc.y - pad && overlayY <= alloc.y + alloc.height + pad);
+    if (isPenDown && nearHud) {
+        if (this->penRestoreTimerId != 0) {
+            g_source_remove(this->penRestoreTimerId);
+            this->penRestoreTimerId = 0;
+        }
+        if (!this->penDodgeActive) {
+            this->penDodgeActive = true;
+            gtk_widget_set_opacity(this->container, 0.12);
+            cairo_region_t* empty = cairo_region_create();
+            gtk_widget_input_shape_combine_region(this->container, empty);
+            cairo_region_destroy(empty);
+        }
+    } else if (!isPenDown && this->penDodgeActive) {
+        notifyPenUp();
+    }
+}
+
+void FloatingHud::notifyPenDown() {
+    this->penDownActive = true;
+    if (this->penRestoreTimerId != 0) {
+        g_source_remove(this->penRestoreTimerId);
+        this->penRestoreTimerId = 0;
+    }
+}
+
+void FloatingHud::notifyPenUp() {
+    this->penDownActive = false;
+    if (!this->penDodgeActive) {
+        return;
+    }
+    if (this->penRestoreTimerId != 0) {
+        g_source_remove(this->penRestoreTimerId);
+    }
+    this->penRestoreTimerId = g_timeout_add(
+            280,
+            +[](gpointer selfPtr) -> gboolean {
+                auto* self = static_cast<FloatingHud*>(selfPtr);
+                self->penRestoreTimerId = 0;
+                if (!self->penDownActive && self->container) {
+                    self->penDodgeActive = false;
+                    gtk_widget_set_opacity(self->container, self->searchNavigating ? 0.55 : 1.0);
+                    gtk_widget_input_shape_combine_region(self->container, nullptr);
+                }
+                return G_SOURCE_REMOVE;
+            },
+            this);
+}
+
+void FloatingHud::onAdjustmentChanged(GtkAdjustment*, gpointer selfPtr) {
+    auto* self = static_cast<FloatingHud*>(selfPtr);
+    if (self && !self->penDownActive) {
+        self->notifyActivity();
+    }
+}

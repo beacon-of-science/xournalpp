@@ -65,6 +65,8 @@ enum class CustomToolIconKind {
     Lasso,
     Shape,
     Text,
+    Image,
+    MathTex,
     Hand,
 };
 
@@ -75,6 +77,8 @@ CustomToolIconKind classifyCustomToolIcon(const std::string& id) {
     if (id == "SELECT_REGION") return CustomToolIconKind::Lasso;
     if (id == "RULER" || id == "SHAPE_RECOGNIZER") return CustomToolIconKind::Shape;
     if (id == "TEXT") return CustomToolIconKind::Text;
+    if (id == "IMAGE") return CustomToolIconKind::Image;
+    if (id == "MATH_TEX") return CustomToolIconKind::MathTex;
     if (id == "HAND") return CustomToolIconKind::Hand;
     return CustomToolIconKind::None;
 }
@@ -109,157 +113,159 @@ void drawRoundedBoxPath(cairo_t* cr, double x, double y, double w, double h, dou
     cairo_close_path(cr);
 }
 
-void drawFountainPenCairo(cairo_t* cr, Color inkCol) {
-    // Exact geometry & gradients from Studio-Tools-SVG/fountain-pen.svg (40x46 viewBox)
-    cairo_pattern_t* nibGrad = cairo_pattern_create_linear(12, 4, 28, 28);
-    cairo_pattern_add_color_stop_rgb(nibGrad, 0.0, 0x70 / 255.0, 0x82 / 255.0, 0x96 / 255.0);
-    cairo_pattern_add_color_stop_rgb(nibGrad, 0.4, 0xFD / 255.0, 0xFE / 255.0, 0xFE / 255.0);
-    cairo_pattern_add_color_stop_rgb(nibGrad, 0.6, 0xC7 / 255.0, 0xD5 / 255.0, 0xDE / 255.0);
-    cairo_pattern_add_color_stop_rgb(nibGrad, 1.0, 0x85 / 255.0, 0x92 / 255.0, 0xA3 / 255.0);
-
-    cairo_move_to(cr, 20, 4);
-    cairo_line_to(cr, 28, 19);
-    cairo_line_to(cr, 24, 28);
-    cairo_line_to(cr, 16, 28);
-    cairo_line_to(cr, 12, 19);
-    cairo_close_path(cr);
-    cairo_set_source(cr, nibGrad);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgb(cr, 0x42 / 255.0, 0x57 / 255.0, 0x79 / 255.0);
-    cairo_set_line_width(cr, 0.9);
-    cairo_stroke(cr);
-    cairo_pattern_destroy(nibGrad);
-
-    cairo_move_to(cr, 20, 4);
-    cairo_line_to(cr, 20, 17);
-    cairo_set_source_rgb(cr, 0x19 / 255.0, 0x2E / 255.0, 0x50 / 255.0);
-    cairo_set_line_width(cr, 1.2);
-    cairo_stroke(cr);
-
-    cairo_arc(cr, 20, 17, 1.8, 0.0, 2.0 * M_PI);
-    cairo_set_source_rgb(cr, 0x25 / 255.0, 0x3B / 255.0, 0x56 / 255.0);
+void drawColorBadgeOrOutline(cairo_t* cr, Color col, bool dark, double x, double y, double w, double h, double r) {
+    drawRoundedBoxPath(cr, x, y, w, h, r);
+    cairo_set_source_rgb(cr, col.red / 255.0, col.green / 255.0, col.blue / 255.0);
     cairo_fill(cr);
-
-    cairo_pattern_t* barrelGrad = cairo_pattern_create_linear(12, 25, 28, 25);
-    cairo_pattern_add_color_stop_rgb(barrelGrad, 0.0, 0x20 / 255.0, 0x2F / 255.0, 0x4A / 255.0);
-    cairo_pattern_add_color_stop_rgb(barrelGrad, 0.34, 0x47 / 255.0, 0x62 / 255.0, 0x85 / 255.0);
-    cairo_pattern_add_color_stop_rgb(barrelGrad, 0.6, 0x22 / 255.0, 0x38 / 255.0, 0x51 / 255.0);
-    cairo_pattern_add_color_stop_rgb(barrelGrad, 1.0, 0x14 / 255.0, 0x21 / 255.0, 0x39 / 255.0);
-
-    cairo_move_to(cr, 12, 44);
-    cairo_line_to(cr, 14, 25);
-    cairo_line_to(cr, 26, 25);
-    cairo_line_to(cr, 28, 44);
-    cairo_close_path(cr);
-    cairo_set_source(cr, barrelGrad);
-    cairo_fill(cr);
-    cairo_pattern_destroy(barrelGrad);
-
-    // Dynamic ink collar band
-    drawRoundedBoxPath(cr, 13, 24, 14, 3, 1);
-    cairo_set_source_rgb(cr, inkCol.red / 255.0, inkCol.green / 255.0, inkCol.blue / 255.0);
-    cairo_fill(cr);
-
-    // Gold trim ring
-    cairo_move_to(cr, 14, 29);
-    cairo_line_to(cr, 26, 29);
-    cairo_set_source_rgb(cr, 0xD0 / 255.0, 0xAE / 255.0, 0x69 / 255.0);
-    cairo_set_line_width(cr, 1.4);
-    cairo_stroke(cr);
+    if (dark && col.getRelativeLuminance() < 0.16) {
+        drawRoundedBoxPath(cr, x, y, w, h, r);
+        cairo_set_source_rgba(cr, 0.89, 0.92, 0.97, 0.55);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+    } else if (!dark && col.getRelativeLuminance() > 0.78) {
+        drawRoundedBoxPath(cr, x, y, w, h, r);
+        cairo_set_source_rgba(cr, 0.25, 0.32, 0.42, 0.38);
+        cairo_set_line_width(cr, 0.9);
+        cairo_stroke(cr);
+    }
 }
 
-void drawHighlighterCairo(cairo_t* cr, Color hlCol) {
-    // Exact geometry from Studio-Tools-SVG/highlighter.svg (40x46 viewBox)
-    const double r = hlCol.red / 255.0;
-    const double g = hlCol.green / 255.0;
-    const double b = hlCol.blue / 255.0;
+void drawStrokeFg(cairo_t* cr, bool active, bool dark) {
+    if (active) {
+        if (dark) {
+            cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 0xFF / 255.0);
+        } else {
+            cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+        }
+    } else if (dark) {
+        cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+    } else {
+        cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+    }
+}
 
-    // Chisel tip
-    cairo_move_to(cr, 13, 17);
-    cairo_line_to(cr, 13, 10);
-    cairo_line_to(cr, 26, 5);
-    cairo_line_to(cr, 26, 17);
-    cairo_close_path(cr);
-    cairo_set_source_rgb(cr, r, g, b);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0x76 / 255.0, 0x58 / 255.0, 0x19 / 255.0, 0.38);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
-
-    // Chisel ridge (darkened 22%)
-    cairo_move_to(cr, 14, 11);
-    cairo_line_to(cr, 25, 7);
-    cairo_set_source_rgb(cr, r * 0.78, g * 0.70, b * 0.55);
-    cairo_set_line_width(cr, 2.0);
+void drawMinimalPenCairo(cairo_t* cr, Color inkCol, bool active, bool dark, bool filled) {
+    // Enlarged unified 24x24 minimalist 1.85px vector fountain-pen nib with live ink collar badge
+    cairo_set_line_width(cr, 1.85);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_stroke(cr);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
-    // Dark grip collar
-    cairo_move_to(cr, 12, 15);
-    cairo_line_to(cr, 28, 15);
-    cairo_line_to(cr, 30, 27);
-    cairo_line_to(cr, 10, 27);
+    drawStrokeFg(cr, active, dark);
+    cairo_move_to(cr, 12.0, 2.2);
+    cairo_line_to(cr, 19.0, 11.2);
+    cairo_line_to(cr, 16.2, 16.2);
+    cairo_line_to(cr, 7.8, 16.2);
+    cairo_line_to(cr, 5.0, 11.2);
     cairo_close_path(cr);
-    cairo_set_source_rgb(cr, 0x3E / 255.0, 0x4D / 255.0, 0x61 / 255.0);
+    cairo_stroke(cr);
+
+    // Nib slit & breather hole
+    cairo_move_to(cr, 12.0, 2.5);
+    cairo_line_to(cr, 12.0, 9.5);
+    cairo_stroke(cr);
+    cairo_arc(cr, 12.0, 10.9, 1.55, 0.0, 2.0 * M_PI);
     cairo_fill(cr);
 
-    // Marker body
-    drawRoundedBoxPath(cr, 9, 24, 22, 24, 3);
-    cairo_set_source_rgb(cr, r, g, b);
-    cairo_fill(cr);
+    // Dynamic ink color bar
+    drawColorBadgeOrOutline(cr, inkCol, dark, 6.4, 17.8, 11.2, 3.5, 1.6);
 
-    // Seam + sheen + side shadow
-    cairo_move_to(cr, 12, 27);
-    cairo_line_to(cr, 28, 27);
-    cairo_set_source_rgba(cr, 0x90 / 255.0, 0x61 / 255.0, 0x19 / 255.0, 0.52);
-    cairo_set_line_width(cr, 0.8);
-    cairo_stroke(cr);
-
-    cairo_move_to(cr, 13, 29);
-    cairo_line_to(cr, 13, 45);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.45);
-    cairo_set_line_width(cr, 2.4);
-    cairo_stroke(cr);
-
-    cairo_move_to(cr, 28, 27);
-    cairo_line_to(cr, 28, 45);
-    cairo_set_source_rgba(cr, 0x28 / 255.0, 0x17 / 255.0, 0x04 / 255.0, 0.08);
-    cairo_set_line_width(cr, 4.0);
-    cairo_stroke(cr);
+    if (filled) {
+        cairo_arc(cr, 19.8, 5.0, 2.7, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgb(cr, inkCol.red / 255.0, inkCol.green / 255.0, inkCol.blue / 255.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, dark ? 0.9 : 1.0, dark ? 0.94 : 1.0, 1.0, 0.85);
+        cairo_set_line_width(cr, 0.9);
+        cairo_stroke(cr);
+    }
 }
 
-void drawEraserCairo(cairo_t* cr) {
-    // Exact geometry from Studio-Tools-SVG/eraser.svg (40x46 viewBox, rotated 32 deg around (20,24))
-    cairo_save(cr);
-    cairo_translate(cr, 20, 24);
-    cairo_rotate(cr, 32.0 * M_PI / 180.0);
-    cairo_translate(cr, -20, -24);
+void drawMinimalHighlighterCairo(cairo_t* cr, Color hlCol, bool flatTip, bool active, bool dark, bool filled) {
+    // Enlarged unified 24x24 minimalist 1.85px vector highlighter that morphs tip between chisel & bullet
+    cairo_set_line_width(cr, 1.85);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
-    drawRoundedBoxPath(cr, 10, 9, 20, 31, 4);
-    cairo_set_source_rgb(cr, 0xE4 / 255.0, 0xA1 / 255.0, 0x98 / 255.0);
+    const double lum = hlCol.getRelativeLuminance();
+    if (flatTip) {
+        // Upright wide slanted chisel tip filled with active highlighter color
+        cairo_move_to(cr, 7.8, 8.8);
+        cairo_line_to(cr, 7.8, 4.8);
+        cairo_line_to(cr, 16.2, 2.2);
+        cairo_line_to(cr, 16.2, 8.8);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, 0.94);
+        cairo_fill_preserve(cr);
+        drawStrokeFg(cr, active, dark);
+        cairo_stroke(cr);
+    } else {
+        // Smooth full round bullet tip filled with active highlighter color
+        cairo_move_to(cr, 7.8, 8.8);
+        cairo_line_to(cr, 7.8, 6.4);
+        cairo_arc(cr, 12.0, 6.4, 4.2, M_PI, 2.0 * M_PI);
+        cairo_line_to(cr, 16.2, 8.8);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, 0.94);
+        cairo_fill_preserve(cr);
+        drawStrokeFg(cr, active, dark);
+        cairo_stroke(cr);
+    }
+
+    // Wide marker barrel with soft tinted fill for clear silhouette
+    drawRoundedBoxPath(cr, 5.6, 8.8, 12.8, 8.6, 2.2);
+    cairo_set_source_rgba(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0, 0.15);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0xA2 / 255.0, 0x5F / 255.0, 0x5B / 255.0, 0.32);
-    cairo_set_line_width(cr, 1.0);
+    drawStrokeFg(cr, active, dark);
     cairo_stroke(cr);
 
-    drawRoundedBoxPath(cr, 10, 9, 17, 30, 4);
-    cairo_set_source_rgb(cr, 0xF3 / 255.0, 0xB5 / 255.0, 0xAB / 255.0);
-    cairo_fill(cr);
+    // Live color indicator band
+    drawColorBadgeOrOutline(cr, hlCol, dark, 5.6, 19.0, 12.8, 3.2, 1.5);
+    (void)lum;
 
-    cairo_rectangle(cr, 10, 23, 20, 13);
-    cairo_set_source_rgb(cr, 0x66 / 255.0, 0x82 / 255.0, 0x9D / 255.0);
-    cairo_fill(cr);
+    if (filled) {
+        cairo_arc(cr, 19.8, 5.0, 2.7, 0.0, 2.0 * M_PI);
+        cairo_set_source_rgb(cr, hlCol.red / 255.0, hlCol.green / 255.0, hlCol.blue / 255.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, dark ? 0.9 : 1.0, dark ? 0.94 : 1.0, 1.0, 0.85);
+        cairo_set_line_width(cr, 0.9);
+        cairo_stroke(cr);
+    }
+}
 
-    cairo_rectangle(cr, 10, 23, 17, 13);
-    cairo_set_source_rgb(cr, 0x91 / 255.0, 0xAB / 255.0, 0xC3 / 255.0);
-    cairo_fill(cr);
+void drawMinimalEraserCairo(cairo_t* cr, bool active, bool dark) {
+    // Enlarged upright unified 24x24 minimalist 1.85px vector sleeved eraser
+    cairo_set_line_width(cr, 1.85);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
-    cairo_move_to(cr, 12, 26);
-    cairo_line_to(cr, 24, 26);
-    cairo_set_source_rgba(cr, 0xEF / 255.0, 0xF6 / 255.0, 0xFD / 255.0, 0.80);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
+    // Lower sleeve region shaded softly inside clipped rounded body for instant tip/sleeve separation
+    cairo_save(cr);
+    drawRoundedBoxPath(cr, 5.4, 3.0, 13.2, 15.6, 2.8);
+    cairo_clip(cr);
+    if (dark) {
+        cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xCC / 255.0, active ? 0xBC / 255.0 : 0xD5 / 255.0,
+                             active ? 1.0 : 0xE3 / 255.0, 0.20);
+    } else {
+        cairo_set_source_rgba(cr, active ? 0x29 / 255.0 : 0x3F / 255.0, active ? 0x5F / 255.0 : 0x51 / 255.0,
+                             active ? 0xCF / 255.0 : 0x6A / 255.0, 0.13);
+    }
+    cairo_rectangle(cr, 5.4, 10.8, 13.2, 7.8);
+    cairo_fill(cr);
     cairo_restore(cr);
+
+    drawStrokeFg(cr, active, dark);
+    drawRoundedBoxPath(cr, 5.4, 3.0, 13.2, 15.6, 2.8);
+    cairo_stroke(cr);
+
+    // Sleeve divider line
+    cairo_move_to(cr, 5.4, 10.8);
+    cairo_line_to(cr, 18.6, 10.8);
+    cairo_stroke(cr);
+
+    // Clean baseline wipe cue
+    cairo_move_to(cr, 3.8, 21.0);
+    cairo_line_to(cr, 20.2, 21.0);
+    cairo_set_line_width(cr, 1.65);
+    cairo_stroke(cr);
 }
 
 void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active, bool dark, int activeDrawingType) {
@@ -364,10 +370,10 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
                     cairo_fill(cr);
                     break;
                 default:
-                    // Balanced full-bleed combined Shapes glyph (rounded square + overlapping circle)
-                    drawRoundedBoxPath(cr, 2.4, 3.2, 13.0, 12.4, 2.0);
+                    // Balanced combined Shapes glyph matching pen/eraser visual weight with comfortable inset
+                    drawRoundedBoxPath(cr, 3.2, 3.8, 12.0, 11.4, 2.0);
                     cairo_new_sub_path(cr);
-                    cairo_arc(cr, 15.8, 15.2, 6.6, 0.0, 2.0 * M_PI);
+                    cairo_arc(cr, 15.2, 14.8, 5.8, 0.0, 2.0 * M_PI);
                     cairo_stroke(cr);
                     break;
             }
@@ -382,6 +388,29 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
             cairo_line_to(cr, 12, 20);
             cairo_move_to(cr, 8, 20);
             cairo_line_to(cr, 16, 20);
+            cairo_stroke(cr);
+            break;
+        }
+        case CustomToolIconKind::Image: {
+            drawRoundedBoxPath(cr, 3.0, 4.5, 18.0, 15.0, 2.4);
+            cairo_stroke(cr);
+            cairo_arc(cr, 8.2, 9.2, 1.8, 0.0, 2.0 * M_PI);
+            cairo_fill(cr);
+            cairo_move_to(cr, 4.4, 17.6);
+            cairo_line_to(cr, 9.8, 12.2);
+            cairo_line_to(cr, 13.4, 15.6);
+            cairo_line_to(cr, 16.0, 12.8);
+            cairo_line_to(cr, 19.6, 17.6);
+            cairo_stroke(cr);
+            break;
+        }
+        case CustomToolIconKind::MathTex: {
+            // Crisp geometric Sigma symbol matching 1.78px stroke weight
+            cairo_move_to(cr, 18.2, 5.2);
+            cairo_line_to(cr, 5.8, 5.2);
+            cairo_line_to(cr, 12.6, 12.0);
+            cairo_line_to(cr, 5.8, 18.8);
+            cairo_line_to(cr, 18.2, 18.8);
             cairo_stroke(cr);
             break;
         }
@@ -440,12 +469,18 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
     Color penCol{0xFF295FCFU};
     Color hlCol{0xFFF3CE45U};
+    bool flatHlTip = true;
+    bool penFilled = false;
+    bool hlFilled = false;
     int activeDrawingType = 0;
     int displayDrawingType = g_lastSelectedShapeType;
     if (g_stationeryColorProvider) {
         const auto st = g_stationeryColorProvider();
         penCol = st.penColor;
         hlCol = st.highlighterColor;
+        flatHlTip = st.flatHighlighterCap;
+        penFilled = st.penFilled;
+        hlFilled = st.hlFilled;
         dark = st.darkMode;
         activeDrawingType = st.activeDrawingType;
         if (isSpecificShapeType(activeDrawingType)) {
@@ -460,57 +495,45 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
             d->isShapePicker ? isSpecificShapeType(activeDrawingType) : (d->btn && gtk_toggle_button_get_active(d->btn));
 
     cairo_save(cr);
-    if (isStationeryKind(d->kind)) {
-        // Clip at bottom edge so recessed pens sit cleanly behind the toolbar rim
-        cairo_rectangle(cr, 0, 0, ww, hh);
-        cairo_clip(cr);
-
-        const double scale = std::min(ww / 36.0, hh / 40.0) * 0.80;
-        const double ox = (ww - 40.0 * scale) * 0.5;
-        // Selected lifts up gently; inactive sits slightly recessed keeping tip identifiable
-        const double liftPx = 3.0 + (-2.5 - 3.0) * std::clamp(d->lift, 0.0, 1.0);
-        const double oy = (hh - 46.0 * scale) * 0.5 + 2.5 + liftPx;
-        cairo_translate(cr, ox, oy);
-        cairo_scale(cr, scale, scale);
-        switch (d->kind) {
-            case CustomToolIconKind::FountainPen:
-                drawFountainPenCairo(cr, penCol);
-                break;
-            case CustomToolIconKind::Highlighter:
-                drawHighlighterCairo(cr, hlCol);
-                break;
-            case CustomToolIconKind::Eraser:
-                drawEraserCairo(cr);
-                break;
-            default:
-                break;
-        }
-    } else {
-        const double iconSz = (d->kind == CustomToolIconKind::Shape)
-                                      ? (std::min(ww, hh) * 0.88)
-                                      : std::min(std::min(ww, hh) * 0.86, 27.0);
-        const double sc = iconSz / 24.0;
-        cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
-        cairo_scale(cr, sc, sc);
-        drawCommandLineIconCairo(cr, d->kind, active, dark, d->isShapePicker ? displayDrawingType : activeDrawingType);
+    const double iconSz = (d->kind == CustomToolIconKind::Shape)
+                                  ? std::min(std::min(ww, hh) * 0.88, 32.0)
+                                  : (isStationeryKind(d->kind) ? std::min(std::min(ww, hh) * 0.94, 37.0)
+                                                               : std::min(std::min(ww, hh) * 0.86, 29.5));
+    const double sc = iconSz / 24.0;
+    const double liftY = isStationeryKind(d->kind) ? (-0.6 - 1.4 * std::clamp(d->lift, 0.0, 1.0)) : 0.0;
+    cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5 + liftY);
+    cairo_scale(cr, sc, sc);
+    switch (d->kind) {
+        case CustomToolIconKind::FountainPen:
+            drawMinimalPenCairo(cr, penCol, active, dark, penFilled);
+            break;
+        case CustomToolIconKind::Highlighter:
+            drawMinimalHighlighterCairo(cr, hlCol, flatHlTip, active, dark, hlFilled);
+            break;
+        case CustomToolIconKind::Eraser:
+            drawMinimalEraserCairo(cr, active, dark);
+            break;
+        default:
+            drawCommandLineIconCairo(cr, d->kind, active, dark, d->isShapePicker ? displayDrawingType : activeDrawingType);
+            break;
     }
     cairo_restore(cr);
 
-    // Subtle integrated corner triangle indicator when popover is attached to the tool button itself.
-    // The multi-shape picker displays it permanently so discoverability is immediate.
-    const bool hovered = d->btn && (gtk_widget_get_state_flags(GTK_WIDGET(d->btn)) & GTK_STATE_FLAG_PRELIGHT) != 0;
-    if (d->hasPopover && (d->isShapePicker || active || hovered)) {
+    // Always display a subtle corner triangle for any button with an integrated popover so discoverability is universal.
+    if (d->hasPopover) {
         cairo_save(cr);
+        const bool hovered = d->btn && (gtk_widget_get_state_flags(GTK_WIDGET(d->btn)) & GTK_STATE_FLAG_PRELIGHT) != 0;
+        const double alpha = active ? 0.90 : (hovered ? 0.78 : 0.46);
         if (dark) {
             cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xCC / 255.0,
                                  active ? 0xBC / 255.0 : 0xD5 / 255.0,
-                                 active ? 1.0 : 0xE3 / 255.0, active ? 0.90 : 0.68);
+                                 active ? 1.0 : 0xE3 / 255.0, alpha);
         } else {
             cairo_set_source_rgba(cr, active ? 0x29 / 255.0 : 0x3F / 255.0,
                                  active ? 0x5F / 255.0 : 0x51 / 255.0,
-                                 active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.88 : 0.62);
+                                 active ? 0xCF / 255.0 : 0x6A / 255.0, alpha);
         }
-        const double triSz = d->isShapePicker ? 6.6 : 4.5;
+        const double triSz = d->isShapePicker ? 6.2 : 5.0;
         cairo_move_to(cr, ww - 1.0, hh - 1.0 - triSz);
         cairo_line_to(cr, ww - 1.0, hh - 1.0);
         cairo_line_to(cr, ww - 1.0 - triSz, hh - 1.0);
@@ -523,9 +546,9 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
 GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind, bool hasPopover, bool isShapePicker) {
     GtkWidget* area = gtk_drawing_area_new();
-    const bool isStat = isStationeryKind(kind);
     const bool isShape = isShapePicker || (kind == CustomToolIconKind::Shape);
-    gtk_widget_set_size_request(area, isStat ? 36 : (isShape ? 36 : 31), isStat ? 40 : (isShape ? 36 : 31));
+    const int reqSz = isStationeryKind(kind) ? 38 : (isShape ? 36 : 33);
+    gtk_widget_set_size_request(area, reqSz, reqSz);
 
     auto* d = new StationeryIconData{};
     d->area = area;
@@ -634,11 +657,21 @@ double hlBandHeightForId(const std::string& id) {
     return 10.0;
 }
 
+double eraserRingDiameterForId(const std::string& id) {
+    if (id == "VERY_FINE") return 5.0;
+    if (id == "FINE") return 8.0;
+    if (id == "MEDIUM") return 12.0;
+    if (id == "THICK") return 16.0;
+    if (id == "VERY_THICK") return 20.0;
+    return 12.0;
+}
+
 struct ThicknessGlyphData {
     GtkWidget* area = nullptr;
     GtkToggleButton* btn = nullptr;
     double penHeight = 4.0;
     double hlHeight = 10.0;
+    double eraserDiameter = 12.0;
 
     Color displayColor{0xFF222F40U};
     Color fromColor{0xFF222F40U};
@@ -650,6 +683,8 @@ struct ThicknessGlyphData {
 
     double hlAlpha = 0.40;
     bool flatHlCap = true;
+    bool isEraser = false;
+    bool darkMode = false;
     std::vector<double> dashes;
 
     gint64 animStartUs = 0;
@@ -685,7 +720,32 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
 
     const bool active = d->btn && gtk_toggle_button_get_active(d->btn);
     GtkWidget* toplevel = gtk_widget_get_toplevel(w);
-    const bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
+    const bool dark =
+            d->darkMode || (toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode"));
+
+    // Eraser mode: draw crisp hollow circular size ring matching actual eraser diameter ladder
+    if (d->isEraser) {
+        cairo_save(cr);
+        const double rad = d->eraserDiameter * 0.5;
+        cairo_arc(cr, cx, cy, rad, 0.0, 2.0 * M_PI);
+        if (dark) {
+            cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xCC / 255.0, active ? 0xBC / 255.0 : 0xD5 / 255.0,
+                                 active ? 1.0 : 0xE3 / 255.0, active ? 0.20 : 0.08);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, active ? 0x99 / 255.0 : 0xD2 / 255.0, active ? 0xBC / 255.0 : 0xDA / 255.0,
+                                 active ? 1.0 : 0xE8 / 255.0, active ? 0.96 : 0.78);
+        } else {
+            cairo_set_source_rgba(cr, active ? 0x29 / 255.0 : 0x3F / 255.0, active ? 0x5F / 255.0 : 0x51 / 255.0,
+                                 active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.14 : 0.06);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, active ? 0x29 / 255.0 : 0x3F / 255.0, active ? 0x5F / 255.0 : 0x51 / 255.0,
+                                 active ? 0xCF / 255.0 : 0x6A / 255.0, active ? 0.95 : 0.76);
+        }
+        cairo_set_line_width(cr, active ? 1.8 : 1.45);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+        return FALSE;
+    }
 
     const Color col = d->displayColor;
     const double r = col.red / 255.0;
@@ -716,6 +776,21 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                 }
             }
             cairo_set_dash(cr, scaled.data(), static_cast<int>(scaled.size()), 0.0);
+        }
+
+        // Subtle pale halo behind very dark ink on dark toolbar surfaces so #222F40 stays crisp without a white patch
+        if (dark && lum < 0.16) {
+            cairo_set_source_rgba(cr, 0.89, 0.92, 0.97, 0.52 * penVis);
+            cairo_set_line_width(cr, d->penHeight + 2.0);
+            cairo_move_to(cr, cx - segHalfW, cy - 1.5);
+            cairo_line_to(cr, cx + segHalfW, cy - 1.5);
+            cairo_stroke(cr);
+        } else if (!dark && lum > 0.82) {
+            cairo_set_source_rgba(cr, 0.25, 0.32, 0.42, 0.45 * penVis);
+            cairo_set_line_width(cr, d->penHeight + 1.6);
+            cairo_move_to(cr, cx - segHalfW, cy - 1.5);
+            cairo_line_to(cr, cx + segHalfW, cy - 1.5);
+            cairo_stroke(cr);
         }
 
         cairo_set_source_rgba(cr, r, g, b, effAlpha);
@@ -794,6 +869,7 @@ GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string&
     data->btn = btn;
     data->penHeight = penStrokeHeightForId(id);
     data->hlHeight = hlBandHeightForId(id);
+    data->eraserDiameter = eraserRingDiameterForId(id);
 
     if (g_thicknessPreviewProvider) {
         const auto st = g_thicknessPreviewProvider();
@@ -804,6 +880,9 @@ GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string&
         data->fromHlMorph = data->hlMorph;
         data->targetHlMorph = data->hlMorph;
         data->hlAlpha = st.highlighterAlpha;
+        data->flatHlCap = st.flatHighlighterCap;
+        data->isEraser = st.isEraser;
+        data->darkMode = st.darkMode;
         data->dashes = st.dashes;
     }
 
@@ -938,17 +1017,18 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                              const bool hitCorner = (ev->x >= alloc.width - 14.0 && ev->y >= alloc.height - 14.0);
                              const int curActive =
                                      g_stationeryColorProvider ? g_stationeryColorProvider().activeDrawingType : 0;
-                             if (hitCorner || isSpecificShapeType(curActive) ||
-                                 !isSpecificShapeType(g_lastSelectedShapeType)) {
+                             if (hitCorner || !isSpecificShapeType(g_lastSelectedShapeType)) {
                                  return togglePop();
                              }
-                             // Inactive with a remembered shape: single left-click immediately re-activates it
+                             // Main body click toggles the remembered shape ON/OFF cleanly (corner/right-click opens menu)
                              GtkWidget* toplevel = gtk_widget_get_toplevel(w);
                              if (GTK_IS_WINDOW(toplevel) && G_IS_ACTION_GROUP(toplevel)) {
+                                 const int targetDt =
+                                         isSpecificShapeType(curActive) ? curActive : g_lastSelectedShapeType;
                                  g_action_group_change_action_state(
                                          G_ACTION_GROUP(toplevel),
-                                         bareDrawingActionNameForType(g_lastSelectedShapeType),
-                                         g_variant_new_boolean(TRUE));
+                                         bareDrawingActionNameForType(targetDt),
+                                         g_variant_new_boolean(!isSpecificShapeType(curActive)));
                                  return TRUE;
                              }
                              return togglePop();
@@ -960,16 +1040,28 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                 return FALSE;
             }
             GtkWidget* pop = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(w), "integrated-tool-popover"));
-            if (ev->button == 3 && pop && GTK_IS_POPOVER(pop)) {
-                if (gtk_widget_get_visible(pop)) {
-                    gtk_popover_popdown(GTK_POPOVER(pop));
-                } else {
-                    gtk_popover_popup(GTK_POPOVER(pop));
+            auto togglePop = [&]() -> gboolean {
+                if (pop && GTK_IS_POPOVER(pop)) {
+                    if (gtk_widget_get_visible(pop)) {
+                        gtk_popover_popdown(GTK_POPOVER(pop));
+                    } else {
+                        gtk_popover_popup(GTK_POPOVER(pop));
+                    }
+                    return TRUE;
                 }
-                return TRUE;
+                return FALSE;
+            };
+            if (ev->button == 3) {
+                return togglePop();
             }
             if (ev->button != 1) {
                 return FALSE;
+            }
+            // Clicking the corner indicator opens the popover immediately (even when inactive or drawing a shape)
+            GtkAllocation alloc{};
+            gtk_widget_get_allocation(w, &alloc);
+            if (pop && ev->x >= alloc.width - 14.0 && ev->y >= alloc.height - 14.0) {
+                return togglePop();
             }
             if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w))) {
                 return FALSE;
@@ -994,13 +1086,8 @@ auto ToolButton::createItem(bool horizontal) -> xoj::util::WidgetSPtr {
                     }
                 }
             }
-            if (!exitedShape && pop && GTK_IS_POPOVER(pop)) {
-                if (gtk_widget_get_visible(pop)) {
-                    gtk_popover_popdown(GTK_POPOVER(pop));
-                } else {
-                    gtk_popover_popup(GTK_POPOVER(pop));
-                }
-                return TRUE;
+            if (!exitedShape && pop) {
+                return togglePop();
             }
             return FALSE;
         };
@@ -1103,6 +1190,8 @@ void ToolButton::queueRepaintThicknessButtons() {
         }
         d->hlAlpha = st.highlighterAlpha;
         d->flatHlCap = st.flatHighlighterCap;
+        d->isEraser = st.isEraser;
+        d->darkMode = st.darkMode;
         d->dashes = st.dashes;
         const bool needMorph = (d->targetColor != st.color) || (std::abs(d->targetHlMorph - targetHl) > 0.01);
         if (st.reduceMotion) {
