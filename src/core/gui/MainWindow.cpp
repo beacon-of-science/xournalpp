@@ -64,6 +64,7 @@
 #include "GladeSearchpath.h"     // for GladeSearchpath
 #include "ToolbarDefinitions.h"  // for TOOLBAR_DEFINITIO...
 #include "XournalView.h"         // for XournalView
+#include "XournalppCursor.h"     // for XournalppCursor
 #include "config-dev.h"          // for TOOLBAR_CONFIG
 #include "filesystem.h"          // for path, exists
 
@@ -1745,6 +1746,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
         if (this->control) {
             if (Settings* s = this->control->getSettings()) {
                 st.reduceMotion = s->isReduceMotionEnabled();
+                st.flatHighlighterCap = s->isHighlighterFlatCap();
             }
             if (ToolHandler* th = this->control->getToolHandler()) {
                 const ToolType tb = th->getToolbarToolType();
@@ -1818,6 +1820,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 if (alloc && alloc->width > 100) {
                     auto* win = static_cast<MainWindow*>(self);
                     win->applyHeaderCompactForWindowWidth(alloc->width);
+                    win->updateSearchCardOffset();
                     // Protect narrow/low-res windows so a wide saved sidebar never swallows the PDF canvas
                     if (win->sidebarVisible && win->panedContainerWidget &&
                         alloc->width < StudioDpi::dp(960.0, win->window)) {
@@ -1850,7 +1853,11 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     return TRUE;
                 }
                 if (key->keyval == GDK_KEY_Tab || key->keyval == GDK_KEY_ISO_Left_Tab) {
-                    return gtk_window_propagate_key_event(GTK_WINDOW(w), key);
+                    GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(w));
+                    if (focused && gtk_widget_get_realized(focused) && gtk_widget_get_mapped(focused)) {
+                        return gtk_window_propagate_key_event(GTK_WINDOW(w), key);
+                    }
+                    return FALSE;
                 }
                 if (key->keyval == GDK_KEY_Return || key->keyval == GDK_KEY_KP_Enter) {
                     GtkWidget* focused = gtk_window_get_focus(GTK_WINDOW(w));
@@ -1977,7 +1984,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
             const bool widgetEditableFocused =
                     focused && (GTK_IS_EDITABLE(focused) || (GTK_IS_TEXT_VIEW(focused) && !textEditorOpen));
             if (widgetEditableFocused) {
-                return gtk_window_propagate_key_event(GTK_WINDOW(w), key);
+                if (gtk_widget_get_realized(focused) && gtk_widget_get_mapped(focused)) {
+                    return gtk_window_propagate_key_event(GTK_WINDOW(w), key);
+                }
+                return FALSE;
             }
         }
         return FALSE;
@@ -2766,6 +2776,7 @@ void MainWindow::updateTopPillVisibility() {
     }
     const bool immediate = isReduceMotionEnabled() || !this->window || !gtk_widget_get_mapped(this->window);
     startTopPillSlideAnim(showPill, immediate);
+    updateSearchCardOffset();
 }
 
 void MainWindow::setToolbarVisible(bool visible) {
@@ -5218,6 +5229,18 @@ void MainWindow::updateSearchCardOffset() {
             top += (mh > 10 ? mh : StudioDpi::dp(42.0, this->window));
         }
     }
+    if (isTopPillVisible()) {
+        int pillClear = top + StudioDpi::dp(62.0, this->window);
+        if (this->topPillContainer && this->mainOverlayWidget && gtk_widget_get_mapped(this->topPillContainer)) {
+            int ax = 0, ay = 0;
+            const int ah = gtk_widget_get_allocated_height(this->topPillContainer);
+            if (ah > 10 && gtk_widget_translate_coordinates(this->topPillContainer,
+                                                            GTK_WIDGET(this->mainOverlayWidget), 0, ah, &ax, &ay)) {
+                pillClear = ay + StudioDpi::dp(8.0, this->window);
+            }
+        }
+        top = std::max(top, pillClear);
+    }
     gtk_widget_set_margin_top(this->searchBarRevealer, top);
 
     if (this->drawModeBadgeBtn) {
@@ -5367,10 +5390,31 @@ void MainWindow::applyHeaderCompactForWindowWidth(int winWidth) {
         }
     }
     if (this->lbHeaderDocTitle) {
+        gtk_label_set_width_chars(GTK_LABEL(this->lbHeaderDocTitle), ultraCompact ? 4 : 7);
         gtk_label_set_max_width_chars(GTK_LABEL(this->lbHeaderDocTitle),
-                                        ultraCompact ? 18 : (hideAux ? 24 : 28));
-        gtk_widget_set_size_request(this->lbHeaderDocTitle, StudioDpi::dp(88.0, this->window), -1);
+                                        ultraCompact ? 14 : (hideAux ? 24 : 28));
+        gtk_widget_set_size_request(this->lbHeaderDocTitle,
+                                    StudioDpi::dp(ultraCompact ? 46.0 : 88.0, this->window), -1);
     }
+    const int leftBtnSz = ultraCompact ? 36 : 46;
+    if (this->brandIconArea) {
+        if (GtkWidget* btn = gtk_widget_get_parent(this->brandIconArea)) {
+            gtk_widget_set_size_request(btn, leftBtnSz, leftBtnSz);
+        }
+    }
+    if (this->sidebarToggleIconArea) {
+        if (GtkWidget* btn = gtk_widget_get_parent(this->sidebarToggleIconArea)) {
+            gtk_widget_set_size_request(btn, leftBtnSz, leftBtnSz);
+        }
+    }
+    if (this->btnHeaderSave) {
+        gtk_widget_set_size_request(this->btnHeaderSave, leftBtnSz, leftBtnSz);
+    }
+    const int ctrlW = StudioDpi::dp(ultraCompact ? 32.0 : 43.0, this->window);
+    const int ctrlH = StudioDpi::dp(43.0, this->window);
+    if (this->winMinBtn) gtk_widget_set_size_request(this->winMinBtn, ctrlW, ctrlH);
+    if (this->winMaxBtn) gtk_widget_set_size_request(this->winMaxBtn, ctrlW, ctrlH);
+    if (this->winCloseBtn) gtk_widget_set_size_request(this->winCloseBtn, ctrlW, ctrlH);
     if (this->headerRightControls) {
         gtk_widget_queue_resize(this->headerRightControls);
     }
@@ -5656,7 +5700,15 @@ gboolean MainWindow::onToolToastDotDraw(GtkWidget* widget, cairo_t* cr, gpointer
         cairo_set_line_width(cr, 2.1);
         cairo_stroke(cr);
     } else {
-        cairo_arc(cr, cx, cy, 7.2, 0.0, 2.0 * M_PI);
+        const bool flatHl =
+                self->control && self->control->getToolHandler() &&
+                self->control->getToolHandler()->getToolType() == TOOL_HIGHLIGHTER &&
+                (!self->control->getSettings() || self->control->getSettings()->isHighlighterFlatCap());
+        if (flatHl) {
+            cairo_rectangle(cr, cx - 3.6, cy - 7.2, 7.2, 14.4);
+        } else {
+            cairo_arc(cr, cx, cy, 7.2, 0.0, 2.0 * M_PI);
+        }
         cairo_set_source_rgb(cr, self->toolToastColor.red / 255.0, self->toolToastColor.green / 255.0,
                              self->toolToastColor.blue / 255.0);
         cairo_fill(cr);
@@ -6213,10 +6265,16 @@ bool MainWindow::isTopPillVisible() const {
 }
 
 int MainWindow::getTopPillClearance() const {
-    if (this->focusMode && !isTopPillVisible()) {
-        return StudioDpi::dp(14.0, this->window);
+    if (!isTopPillVisible()) {
+        return StudioDpi::dp(this->focusMode ? 14.0 : 20.0, this->window);
     }
-    return StudioDpi::dp(58.0, this->window);
+    if (this->topPillContainer && gtk_widget_get_mapped(this->topPillContainer)) {
+        const int ah = gtk_widget_get_allocated_height(this->topPillContainer);
+        if (ah > 10) {
+            return ah + StudioDpi::dp(18.0, this->window);
+        }
+    }
+    return StudioDpi::dp(70.0, this->window);
 }
 
 int MainWindow::getBottomHudClearance() const {
@@ -6400,11 +6458,12 @@ void MainWindow::syncToolbarForToolState(bool animate) {
             (actType != TOOL_PEN && tbType == TOOL_HIGHLIGHTER) ||
             (actType == TOOL_HAND && tbType != TOOL_PEN && th->getLastWritingToolType() == TOOL_HIGHLIGHTER);
 
-    const int nextModeInt = isHighlighterPalette ? 1 : 0;
+    const bool flatHl = !this->control->getSettings() || this->control->getSettings()->isHighlighterFlatCap();
+    const int nextModeInt = isHighlighterPalette ? (flatHl ? 2 : 1) : 0;
     if (this->toolbar) {
         const bool modeChanged = (nextModeInt != this->lastSyncedPaletteMode);
         this->lastSyncedPaletteMode = nextModeInt;
-        this->toolbar->setHighlighterPaletteMode(isHighlighterPalette, animate && modeChanged);
+        this->toolbar->setHighlighterPaletteMode(isHighlighterPalette, animate && modeChanged, flatHl);
     }
 
     // Hide thickness (line-style) selector group & its immediately preceding separator while Eraser is active
@@ -6826,10 +6885,11 @@ void MainWindow::applyDynamicCssForDpi(double uiScale) {
 void MainWindow::handleDpiChanged() {
     const double uiScale = StudioDpi::getUiDpiScale(this->window);
     applyDynamicCssForDpi(uiScale);
-    const int ctrlSz = StudioDpi::dp(43.0, this->window);
-    if (this->winMinBtn) gtk_widget_set_size_request(this->winMinBtn, ctrlSz, ctrlSz);
-    if (this->winMaxBtn) gtk_widget_set_size_request(this->winMaxBtn, ctrlSz, ctrlSz);
-    if (this->winCloseBtn) gtk_widget_set_size_request(this->winCloseBtn, ctrlSz, ctrlSz);
+    const int ctrlW = StudioDpi::dp(this->headerCompactTier >= 2 ? 32.0 : 43.0, this->window);
+    const int ctrlH = StudioDpi::dp(43.0, this->window);
+    if (this->winMinBtn) gtk_widget_set_size_request(this->winMinBtn, ctrlW, ctrlH);
+    if (this->winMaxBtn) gtk_widget_set_size_request(this->winMaxBtn, ctrlW, ctrlH);
+    if (this->winCloseBtn) gtk_widget_set_size_request(this->winCloseBtn, ctrlW, ctrlH);
     if (this->toolToastDot) {
         gtk_widget_set_size_request(this->toolToastDot, StudioDpi::dp(20.0, this->window),
                                     StudioDpi::dp(20.0, this->window));
@@ -7736,6 +7796,23 @@ void MainWindow::setSmartInkToolType(ToolType type) {
         this->lastSmartInkDrawTool = type;
     }
     refreshMiniInkBarUi();
+    if (this->control && this->control->getCursor()) {
+        this->control->getCursor()->updateCursor();
+    }
+}
+
+void MainWindow::setHighlighterFlatCapMode(bool flatCap) {
+    if (!this->control || !this->control->getSettings()) {
+        return;
+    }
+    this->control->getSettings()->setHighlighterFlatCap(flatCap);
+    this->lastSyncedPaletteMode = -1;
+    syncToolbarForToolState(true);
+    ToolButton::queueRepaintThicknessButtons();
+    refreshMiniInkBarUi();
+    if (auto* cursor = this->control->getCursor()) {
+        cursor->updateCursor();
+    }
 }
 
 void MainWindow::revealMiniInkBarBriefly() {
@@ -7905,6 +7982,19 @@ void MainWindow::refreshMiniInkBarUi() {
     syncActive(this->miniBtnPen, this->smartInkToolType == TOOL_PEN);
     syncActive(this->miniBtnHl, this->smartInkToolType == TOOL_HIGHLIGHTER);
     syncActive(this->miniBtnEraser, this->smartInkToolType == TOOL_ERASER);
+    const bool showHlCaps = (this->lastSmartInkDrawTool == TOOL_HIGHLIGHTER);
+    if (this->miniHlCapBox) {
+        gtk_widget_set_visible(this->miniHlCapBox, showHlCaps);
+    }
+    const bool flatHl = !this->control->getSettings() || this->control->getSettings()->isHighlighterFlatCap();
+    syncActive(this->miniBtnHlRect, flatHl);
+    syncActive(this->miniBtnHlRound, !flatHl);
+    if (this->miniHlRectArea) {
+        gtk_widget_queue_draw(this->miniHlRectArea);
+    }
+    if (this->miniHlRoundArea) {
+        gtk_widget_queue_draw(this->miniHlRoundArea);
+    }
     for (int i = 0; i < 3; ++i) {
         if (this->miniColorAreas[i]) {
             gtk_widget_queue_draw(this->miniColorAreas[i]);
@@ -7976,13 +8066,27 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
             gtk_button_set_label(GTK_BUTTON(b), fallbackLabel);
         }
         g_object_set_data(G_OBJECT(b), "mini-tool-type", GINT_TO_POINTER(static_cast<int>(tt)));
-        // Switch immediately on button-press so slight stylus jitter never drops tool switch
+        // Switch immediately on button-press so slight stylus jitter never drops tool switch;
+        // re-clicking (or right-clicking) the active Highlighter button toggles flat/round tip shape.
         g_signal_connect(b, "button-press-event",
                          G_CALLBACK(+[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
-                             if (ev && ev->button == 1) {
-                                 auto* self = static_cast<MainWindow*>(p);
-                                 const auto type = static_cast<ToolType>(
-                                         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-type")));
+                             if (!ev) return FALSE;
+                             auto* self = static_cast<MainWindow*>(p);
+                             const auto type = static_cast<ToolType>(
+                                     GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-type")));
+                             if (type == TOOL_HIGHLIGHTER &&
+                                 (ev->button == 3 ||
+                                  (ev->button == 1 && self->smartInkToolType == TOOL_HIGHLIGHTER))) {
+                                 const bool curFlat = !self->control || !self->control->getSettings() ||
+                                                      self->control->getSettings()->isHighlighterFlatCap();
+                                 self->setHighlighterFlatCapMode(!curFlat);
+                                 self->setSmartInkToolType(TOOL_HIGHLIGHTER);
+                                 if (!self->miniInkStrokeActive) {
+                                     self->notifySmartInkStrokeEnd();
+                                 }
+                                 return TRUE;
+                             }
+                             if (ev->button == 1) {
                                  self->setSmartInkToolType(type);
                                  if (!self->miniInkStrokeActive) {
                                      self->notifySmartInkStrokeEnd();
@@ -8007,7 +8111,8 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
     };
 
     this->miniBtnPen = makeToolBtn("xopp-tool-pencil", "✎", "临时钢笔", TOOL_PEN);
-    this->miniBtnHl = makeToolBtn("xopp-tool-highlighter", "▰", "临时荧光笔", TOOL_HIGHLIGHTER);
+    this->miniBtnHl = makeToolBtn("xopp-tool-highlighter", "▰", "临时荧光笔（再次点击或右键切换长方形/圆形笔头）",
+                                  TOOL_HIGHLIGHTER);
     this->miniBtnEraser = makeToolBtn("xopp-tool-eraser", "◇", "临时橡皮擦", TOOL_ERASER);
     gtk_box_pack_start(GTK_BOX(bar), this->miniBtnPen, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), this->miniBtnHl, FALSE, FALSE, 0);
@@ -8019,6 +8124,111 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
     gtk_widget_set_margin_start(sep1, StudioDpi::dp(2.0, this->window));
     gtk_widget_set_margin_end(sep1, StudioDpi::dp(2.0, this->window));
     gtk_box_pack_start(GTK_BOX(bar), sep1, FALSE, FALSE, 0);
+
+    // Inline Highlighter tip-shape picker shown only when Highlighter is the active smart-ink drawing tool
+    this->miniHlCapBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(3.0, this->window));
+    gtk_widget_set_no_show_all(this->miniHlCapBox, TRUE);
+
+    auto makeCapBtn = [&](bool isFlat, const char* tooltip, GtkWidget*& outArea) {
+        GtkWidget* cb = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(cb), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(cb, FALSE);
+        gtk_widget_set_tooltip_text(cb, tooltip);
+        gtk_style_context_add_class(gtk_widget_get_style_context(cb), "mini-ink-cap-btn");
+        outArea = gtk_drawing_area_new();
+        gtk_widget_set_size_request(outArea, StudioDpi::dp(18.0, this->window), StudioDpi::dp(18.0, this->window));
+        gtk_container_add(GTK_CONTAINER(cb), outArea);
+        g_object_set_data(G_OBJECT(outArea), "cap-is-flat", GINT_TO_POINTER(isFlat ? 1 : 0));
+        g_signal_connect(outArea, "draw",
+                         G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                             auto* self = static_cast<MainWindow*>(p);
+                             const bool flat =
+                                     GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "cap-is-flat")) != 0;
+                             uint32_t col = 0xFFFFDC33U;
+                             if (self->control && self->control->getToolHandler()) {
+                                 col = static_cast<uint32_t>(
+                                               self->control->getToolHandler()->getTool(TOOL_HIGHLIGHTER).getColor()) |
+                                       0xFF000000U;
+                             }
+                             const double r = ((col >> 16) & 0xFFU) / 255.0;
+                             const double g = ((col >> 8) & 0xFFU) / 255.0;
+                             const double bl = (col & 0xFFU) / 255.0;
+                             const double ww = gtk_widget_get_allocated_width(w);
+                             const double hh = gtk_widget_get_allocated_height(w);
+                             const double cx = ww * 0.5;
+                             const double cy = hh * 0.5;
+                             const double s = std::min(ww, hh) / 20.0;
+                             if (flat) {
+                                 cairo_rectangle(cr, cx - 7.0 * s, cy - 4.0 * s, 14.0 * s, 8.0 * s);
+                                 cairo_set_source_rgba(cr, r, g, bl, 0.90);
+                                 cairo_fill_preserve(cr);
+                                 cairo_set_source_rgba(cr, 0.14, 0.20, 0.29, 0.36);
+                                 cairo_set_line_width(cr, 1.0 * s);
+                                 cairo_stroke(cr);
+                             } else {
+                                 cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                                 cairo_set_line_width(cr, 6.8 * s);
+                                 cairo_move_to(cr, cx - 4.0 * s, cy);
+                                 cairo_line_to(cr, cx + 4.0 * s, cy);
+                                 cairo_set_source_rgba(cr, r, g, bl, 0.90);
+                                 cairo_stroke(cr);
+                                 cairo_set_line_width(cr, 0.95 * s);
+                                 cairo_set_source_rgba(cr, 0.14, 0.20, 0.29, 0.30);
+                                 cairo_new_sub_path(cr);
+                                 cairo_arc(cr, cx + 4.0 * s, cy, 3.4 * s, -M_PI * 0.5, M_PI * 0.5);
+                                 cairo_line_to(cr, cx - 4.0 * s, cy + 3.4 * s);
+                                 cairo_arc(cr, cx - 4.0 * s, cy, 3.4 * s, M_PI * 0.5, M_PI * 1.5);
+                                 cairo_close_path(cr);
+                                 cairo_stroke(cr);
+                             }
+                             return FALSE;
+                         }),
+                         this);
+        g_object_set_data(G_OBJECT(cb), "cap-is-flat", GINT_TO_POINTER(isFlat ? 1 : 0));
+        g_signal_connect(cb, "button-press-event",
+                         G_CALLBACK(+[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
+                             if (ev && ev->button == 1) {
+                                 auto* self = static_cast<MainWindow*>(p);
+                                 const bool flat =
+                                         GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "cap-is-flat")) != 0;
+                                 self->setHighlighterFlatCapMode(flat);
+                                 self->setSmartInkToolType(TOOL_HIGHLIGHTER);
+                                 if (!self->miniInkStrokeActive) {
+                                     self->notifySmartInkStrokeEnd();
+                                 }
+                                 return TRUE;
+                             }
+                             return FALSE;
+                         }),
+                         this);
+        g_signal_connect(cb, "clicked",
+                         G_CALLBACK(+[](GtkButton* btn, gpointer p) {
+                             auto* self = static_cast<MainWindow*>(p);
+                             const bool flat =
+                                     GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "cap-is-flat")) != 0;
+                             self->setHighlighterFlatCapMode(flat);
+                             self->setSmartInkToolType(TOOL_HIGHLIGHTER);
+                             if (!self->miniInkStrokeActive) {
+                                 self->notifySmartInkStrokeEnd();
+                             }
+                         }),
+                         this);
+        gtk_widget_show_all(cb);
+        return cb;
+    };
+
+    this->miniBtnHlRect = makeCapBtn(true, "长方形荧光笔（平头色带 · 横划自动规整）", this->miniHlRectArea);
+    this->miniBtnHlRound = makeCapBtn(false, "圆形荧光笔（圆头笔尖 · 自由圆滑轨迹）", this->miniHlRoundArea);
+    GtkWidget* sepCap = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_widget_set_margin_top(sepCap, StudioDpi::dp(6.0, this->window));
+    gtk_widget_set_margin_bottom(sepCap, StudioDpi::dp(6.0, this->window));
+    gtk_widget_set_margin_start(sepCap, StudioDpi::dp(2.0, this->window));
+    gtk_widget_set_margin_end(sepCap, StudioDpi::dp(2.0, this->window));
+    gtk_widget_show(sepCap);
+    gtk_box_pack_start(GTK_BOX(this->miniHlCapBox), this->miniBtnHlRect, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->miniHlCapBox), this->miniBtnHlRound, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->miniHlCapBox), sepCap, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(bar), this->miniHlCapBox, FALSE, FALSE, 0);
 
     static const uint32_t kMiniPenColors[3] = {0xFF222F40U, 0xFF295FCFU, 0xFFD64942U};
     static const uint32_t kMiniHlColors[3] = {0xFFFFDC33U, 0xFFFF994DU, 0xFF48D996U};
@@ -8063,7 +8273,9 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                     const double g = ((col >> 8) & 0xFFU) / 255.0;
                     const double bl = (col & 0xFFU) / 255.0;
 
-                    if (isHl) {
+                    const bool flatHl = !c->win->control->getSettings() ||
+                                        c->win->control->getSettings()->isHighlighterFlatCap();
+                    if (isHl && flatHl) {
                         if (sel) {
                             cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);
                             cairo_set_line_width(cr, 1.8 * s);
@@ -8645,6 +8857,17 @@ void MainWindow::setWorkspaceMode(WorkspaceMode mode, bool fromStylusAutoWake, b
     }
 
     // 0 ms immediate tool switch so writing/selecting never waits for animations
+    if (this->translatePopover) {
+        this->translatePopover->hideIfUnpinned();
+    }
+    if (this->searchBarRevealer && gtk_revealer_get_reveal_child(GTK_REVEALER(this->searchBarRevealer)) &&
+        this->control && this->control->getSearchBar()) {
+        GtkWidget* entry = get("searchTextField");
+        const char* txt = entry ? gtk_entry_get_text(GTK_ENTRY(entry)) : nullptr;
+        if (!txt || *txt == '\0') {
+            this->control->getSearchBar()->showSearchBar(false);
+        }
+    }
     ToolHandler* th = this->control ? this->control->getToolHandler() : nullptr;
     if (enabled) {
         if (th) {

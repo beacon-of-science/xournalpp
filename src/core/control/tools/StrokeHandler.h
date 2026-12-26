@@ -95,6 +95,7 @@ private:
     Point holdFixedAnchor{};
     Point holdLastRawPos{};
     double holdSnappedWidth = 0.0;
+    double preSnapBaseWidth = 0.0;
     double currentZoom = 1.0;
     std::vector<Point> preSnapPoints;
     std::vector<Point> snappedBasePoints;

@@ -55,7 +55,7 @@ public:
      */
     void updateSecondaryColor(const std::optional<Recolor>& recolor);
 
-    void setPaletteMode(bool isHighlighter, bool animate);
+    void setPaletteMode(bool isHighlighter, bool animate, bool flatHighlighterCap = true);
     bool isHighlighterMode() const { return highlighterMode; }
 
     xoj::util::WidgetSPtr createItem(bool horizontal) override;
@@ -70,6 +70,7 @@ private:
     NamedColor namedColor;      ///< Active displayed color (pen ink or highlighter swatch)
     NamedColor inkNamedColor;   ///< Original pen ink palette color
     bool highlighterMode = false;
+    bool flatHighlighterCap = true;
     std::vector<InstanceRef> instances;
     xoj::util::GVariantSPtr target;       ///< Contains the color in ARGB as a uint32_t
     std::optional<Color> secondaryColor;  //< color for small disk when recoloring is active

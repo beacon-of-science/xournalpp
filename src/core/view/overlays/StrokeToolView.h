@@ -98,6 +98,9 @@ protected:
      */
     mutable std::vector<Point> pointBuffer;  // Todo: implement a lock-free fifo?
 
+    mutable std::vector<Point> rawAllPoints;
+    mutable bool replacedByShape = false;
+
     /**
      * @brief Union of all page-space regions painted so far by this live stroke view,
      *        so StrokeReplacementRequest always invalidates both old and new ink bounds.

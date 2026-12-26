@@ -8,6 +8,7 @@
 #include "util/Range.h"
 #include "view/Mask.h"
 #include "view/Repaintable.h"
+#include "view/StrokeView.h"
 #include "view/overlays/OverlayView.h"
 
 using namespace xoj::view;
@@ -18,6 +19,9 @@ BaseStrokeToolView::BaseStrokeToolView(Repaintable* parent, const Stroke& stroke
                                                                   CAIRO_OPERATOR_OVER),
         strokeColor(strokeColorWithAlpha(stroke)),
         lineStyle(stroke.getLineStyle()),
+        capStyle(stroke.getStrokeCapStyle()),
+        isFlatHighlighter(stroke.getToolType() == StrokeTool::HIGHLIGHTER &&
+                          stroke.getStrokeCapStyle() == StrokeCapStyle::BUTT && stroke.getFill() == -1),
         strokeWidth(stroke.getWidth()) {}
 
 BaseStrokeToolView::~BaseStrokeToolView() noexcept = default;
@@ -57,7 +61,7 @@ auto BaseStrokeToolView::createMask(cairo_t* tgtcr) const -> Mask {
 
     cairo_set_source_rgba(cr, 1, 1, 1, 1);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_cap(cr, StrokeView::CAIRO_LINE_CAP[this->capStyle]);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     return mask;
 }

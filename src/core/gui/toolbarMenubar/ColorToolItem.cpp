@@ -379,7 +379,7 @@ auto ColorToolItem::getNewToolIcon() const -> GtkWidget* {
     return ColorIcon::newGtkImage(this->namedColor.getColor(), 16, true, this->secondaryColor);
 }
 
-void ColorToolItem::setPaletteMode(bool isHighlighter, bool animate) {
+void ColorToolItem::setPaletteMode(bool isHighlighter, bool animate, bool flatHighlighterCap) {
     const size_t idx = this->inkNamedColor.getIndex();
     const bool useHl = isHighlighter && idx < ToolHandler::HIGHLIGHTER_SWATCHES.size();
 
@@ -392,9 +392,11 @@ void ColorToolItem::setPaletteMode(bool isHighlighter, bool animate) {
     }
     nextColor.alpha = 0xFFU;
 
-    const bool changed = (this->highlighterMode != isHighlighter) || (this->namedColor.getColor() != nextColor) ||
-                         (this->namedColor.getName() != nextName);
+    const bool changed = (this->highlighterMode != isHighlighter) ||
+                         (this->flatHighlighterCap != flatHighlighterCap) ||
+                         (this->namedColor.getColor() != nextColor) || (this->namedColor.getName() != nextName);
     this->highlighterMode = isHighlighter;
+    this->flatHighlighterCap = flatHighlighterCap;
     {
         NamedColor parsed(idx);
         std::istringstream iss(std::to_string(nextColor.red) + " " + std::to_string(nextColor.green) + " " +
@@ -425,7 +427,7 @@ void ColorToolItem::setPaletteMode(bool isHighlighter, bool animate) {
         if (inst.area) {
             auto* st = static_cast<SwatchAnimState*>(g_object_get_data(G_OBJECT(inst.area), "swatch-anim-state"));
             if (st) {
-                const double targetShape = isHighlighter ? 1.0 : 0.0;
+                const double targetShape = (isHighlighter && flatHighlighterCap) ? 1.0 : 0.0;
                 if (!changed || !animEnabled) {
                     st->displayColor = nextColor;
                     st->fromColor = nextColor;

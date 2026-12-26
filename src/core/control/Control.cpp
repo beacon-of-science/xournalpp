@@ -1916,6 +1916,7 @@ void Control::applyPreferredOpenZoom(int targetPage) {
     const int mode = this->settings->getPdfOpenZoomMode();
 
     const bool pairedTwoCols = this->settings->isShowPairedPages() && this->doc->getPageCount() > 1;
+    this->zoom->stopZoomAnimation();
     switch (mode) {
         case 0: {  // Comfortable width
             this->zoom->setZoomFitMode(false);
@@ -1927,6 +1928,7 @@ void Control::applyPreferredOpenZoom(int targetPage) {
         }
         case 1: {  // Full Fit Width
             this->zoom->updateZoomFitValue(pageIdx);
+            this->zoom->setZoom(this->zoom->getZoomFitValue());
             this->zoom->setZoomFitMode(true);
             break;
         }
@@ -1959,7 +1961,6 @@ void Control::applyPreferredOpenZoom(int targetPage) {
 
         auto pos = layout->getPixelCoordinatesOfEntry(pageIdx);
         const int pw = pv->getDisplayWidth();
-        const int ph = pv->getDisplayHeight();
         auto vis = layout->getVisibleRect();
 
         auto* sh = this->win->getXournal()->getScrollHandling();
@@ -1973,7 +1974,7 @@ void Control::applyPreferredOpenZoom(int targetPage) {
 
         const int topPad = this->win->getTopPillClearance();
         double targetY = 0.0;
-        if (pageIdx > 0 || (ph + topPad + 20 > vis.height) || pos.y < topPad) {
+        if (pageIdx > 0 || pos.y > topPad) {
             targetY = std::clamp(static_cast<double>(pos.y - topPad), 0.0, maxY);
         }
 

@@ -170,7 +170,7 @@ if (WIN32)
 
   configure_file(exe/win32/xpp.rc.in ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
   set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc PROPERTIES
-          OBJECT_DEPENDS "${ALL_ICO_OUTPUTS}")
+          OBJECT_DEPENDS "${ALL_ICO_OUTPUTS};${CMAKE_CURRENT_SOURCE_DIR}/exe/win32/xournalpp.manifest")
   target_sources(xournalpp PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
   target_sources(xournalpp-wrapper PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/win32/xpp.rc)
 endif ()

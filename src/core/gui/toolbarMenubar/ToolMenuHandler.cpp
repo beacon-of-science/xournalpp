@@ -12,8 +12,10 @@
 #include "control/settings/Settings.h"               // for Settings
 #include "gui/GladeGui.h"                            // for GladeGui
 #include "gui/GladeSearchpath.h"
+#include "gui/MainWindow.h"
 #include "gui/ToolitemDragDrop.h"  // for ToolitemDragDrop
 #include "gui/menus/popoverMenus/PageTypeSelectionPopover.h"
+#include "gui/translate/AcademicTranslatePopover.h"
 #include "gui/toolbarMenubar/model/ColorPalette.h"  // for Palette
 #include "gui/toolbarMenubar/model/ToolbarData.h"   // for ToolbarData
 #include "gui/toolbarMenubar/model/ToolbarEntry.h"  // for ToolbarEntry
@@ -92,8 +94,11 @@ public:
             EraserType type;
             GtkWidget* popover;
             std::array<GtkWidget*, 3> btns{};
+            GtkWidget* chkHlOnly = nullptr;
+            GtkWidget* chkAutoBack = nullptr;
+            bool syncing = false;
         };
-        auto* ctx = new EraserModeCtx{this->control, ERASER_TYPE_DEFAULT, popover, {}};
+        auto* ctx = new EraserModeCtx{this->control, ERASER_TYPE_DEFAULT, popover, {}, nullptr, nullptr, false};
 
         auto syncActive = [](EraserModeCtx* c) {
             const EraserType cur = c->ctrl->getToolHandler()->getEraserType();
@@ -150,12 +155,16 @@ public:
         gtk_style_context_add_class(gtk_widget_get_style_context(chkHlOnly), "translate-cfg-chk");
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chkHlOnly),
                                      this->control->getSettings()->isEraserHighlighterOnly());
+        ctx->chkHlOnly = chkHlOnly;
         g_signal_connect(chkHlOnly, "toggled",
-                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer ctrlPtr) {
-                             static_cast<Control*>(ctrlPtr)->getSettings()->setEraserHighlighterOnly(
-                                     gtk_toggle_button_get_active(tb) != FALSE);
+                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer p) {
+                             auto* c = static_cast<EraserModeCtx*>(p);
+                             if (c && !c->syncing && c->ctrl && c->ctrl->getSettings()) {
+                                 c->ctrl->getSettings()->setEraserHighlighterOnly(
+                                         gtk_toggle_button_get_active(tb) != FALSE);
+                             }
                          }),
-                         this->control);
+                         ctx);
         gtk_box_pack_start(GTK_BOX(root), chkHlOnly, FALSE, FALSE, 0);
 
         GtkWidget* chkAutoBack = gtk_check_button_new_with_label("擦完抬笔自动切回上一支笔");
@@ -163,13 +172,52 @@ public:
         gtk_style_context_add_class(gtk_widget_get_style_context(chkAutoBack), "translate-cfg-chk");
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chkAutoBack),
                                      this->control->getSettings()->isEraserAutoSwitchBack());
+        ctx->chkAutoBack = chkAutoBack;
         g_signal_connect(chkAutoBack, "toggled",
-                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer ctrlPtr) {
-                             static_cast<Control*>(ctrlPtr)->getSettings()->setEraserAutoSwitchBack(
-                                     gtk_toggle_button_get_active(tb) != FALSE);
+                         G_CALLBACK(+[](GtkToggleButton* tb, gpointer p) {
+                             auto* c = static_cast<EraserModeCtx*>(p);
+                             if (c && !c->syncing && c->ctrl && c->ctrl->getSettings()) {
+                                 c->ctrl->getSettings()->setEraserAutoSwitchBack(
+                                         gtk_toggle_button_get_active(tb) != FALSE);
+                             }
                          }),
-                         this->control);
+                         ctx);
         gtk_box_pack_start(GTK_BOX(root), chkAutoBack, FALSE, FALSE, 0);
+
+        g_signal_connect(popover, "show",
+                         G_CALLBACK(+[](GtkWidget*, gpointer p) {
+                             auto* c = static_cast<EraserModeCtx*>(p);
+                             if (!c || !c->ctrl) {
+                                 return;
+                             }
+                             if (auto* w = c->ctrl->getWindow(); w && w->getTranslatePopover()) {
+                                 w->getTranslatePopover()->hideIfUnpinned();
+                             }
+                             c->syncing = true;
+                             const EraserType cur = c->ctrl->getToolHandler()->getEraserType();
+                             for (size_t i = 0; i < kModes.size(); ++i) {
+                                 GtkStyleContext* sc = gtk_widget_get_style_context(c->btns[i]);
+                                 if (kModes[i].type == cur) {
+                                     gtk_style_context_add_class(sc, "active");
+                                 } else {
+                                     gtk_style_context_remove_class(sc, "active");
+                                 }
+                             }
+                             if (c->ctrl->getSettings()) {
+                                 if (c->chkHlOnly) {
+                                     gtk_toggle_button_set_active(
+                                             GTK_TOGGLE_BUTTON(c->chkHlOnly),
+                                             c->ctrl->getSettings()->isEraserHighlighterOnly());
+                                 }
+                                 if (c->chkAutoBack) {
+                                     gtk_toggle_button_set_active(
+                                             GTK_TOGGLE_BUTTON(c->chkAutoBack),
+                                             c->ctrl->getSettings()->isEraserAutoSwitchBack());
+                                 }
+                             }
+                             c->syncing = false;
+                         }),
+                         ctx);
 
         gtk_container_add(GTK_CONTAINER(popover), root);
         gtk_widget_show_all(root);
@@ -521,6 +569,9 @@ public:
                          G_CALLBACK(+[](GtkWidget*, gpointer p) {
                              auto* ps = static_cast<PopState*>(p);
                              if (!ps->control || !ps->control->getToolHandler()) return;
+                             if (auto* w = ps->control->getWindow(); w && w->getTranslatePopover()) {
+                                 w->getTranslatePopover()->hideIfUnpinned();
+                             }
                              const DrawingType cur = ps->control->getToolHandler()->getDrawingType(SelectedTool::toolbar);
                              for (size_t i = 0; i < kShapes.size(); ++i) {
                                  if (ps->checkAreas[i]) gtk_widget_queue_draw(ps->checkAreas[i]);
@@ -617,8 +668,8 @@ public:
             gtk_container_add(GTK_CONTAINER(btn), hb);
             return btn;
         };
-        GtkWidget* btnFlat = makeCapSampleBtn("平头（论文整行）", true);
-        GtkWidget* btnRound = makeCapSampleBtn("圆头（自由圈画）", false);
+        GtkWidget* btnFlat = makeCapSampleBtn("长方形（平头色带）", true);
+        GtkWidget* btnRound = makeCapSampleBtn("圆形（圆头轨迹）", false);
         gtk_box_pack_start(GTK_BOX(capRow), btnFlat, TRUE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(capRow), btnRound, TRUE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(root), capRow, FALSE, FALSE, 0);
@@ -714,8 +765,12 @@ public:
         g_signal_connect(btnFlat, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer p) {
                              auto* c = static_cast<PopoverCtx*>(p);
-                             if (c && c->ctrl && c->ctrl->getSettings()) {
-                                 c->ctrl->getSettings()->setHighlighterFlatCap(true);
+                             if (c && c->ctrl) {
+                                 if (auto* w = c->ctrl->getWindow()) {
+                                     w->setHighlighterFlatCapMode(true);
+                                 } else if (c->ctrl->getSettings()) {
+                                     c->ctrl->getSettings()->setHighlighterFlatCap(true);
+                                 }
                                  gtk_style_context_add_class(gtk_widget_get_style_context(c->btnFlat), "hl-chip-active");
                                  gtk_style_context_remove_class(gtk_widget_get_style_context(c->btnRound), "hl-chip-active");
                                  gtk_widget_queue_draw(c->preview);
@@ -725,8 +780,12 @@ public:
         g_signal_connect(btnRound, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer p) {
                              auto* c = static_cast<PopoverCtx*>(p);
-                             if (c && c->ctrl && c->ctrl->getSettings()) {
-                                 c->ctrl->getSettings()->setHighlighterFlatCap(false);
+                             if (c && c->ctrl) {
+                                 if (auto* w = c->ctrl->getWindow()) {
+                                     w->setHighlighterFlatCapMode(false);
+                                 } else if (c->ctrl->getSettings()) {
+                                     c->ctrl->getSettings()->setHighlighterFlatCap(false);
+                                 }
                                  gtk_style_context_remove_class(gtk_widget_get_style_context(c->btnFlat), "hl-chip-active");
                                  gtk_style_context_add_class(gtk_widget_get_style_context(c->btnRound), "hl-chip-active");
                                  gtk_widget_queue_draw(c->preview);
@@ -863,6 +922,9 @@ public:
                              auto* c = static_cast<PopoverCtx*>(ptr);
                              if (!c || !c->ctrl || !c->ctrl->getToolHandler()) {
                                  return;
+                             }
+                             if (auto* w = c->ctrl->getWindow(); w && w->getTranslatePopover()) {
+                                 w->getTranslatePopover()->hideIfUnpinned();
                              }
                              const int pct = c->ctrl->getToolHandler()->getHighlighterOpacityPercent();
                              c->syncing = true;
@@ -1406,9 +1468,9 @@ void ToolMenuHandler::updateColorToolItemsRecoloring(const std::optional<Recolor
     }
 }
 
-void ToolMenuHandler::setHighlighterPaletteMode(bool isHighlighter, bool animate) {
+void ToolMenuHandler::setHighlighterPaletteMode(bool isHighlighter, bool animate, bool flatHighlighterCap) {
     for (const auto& it: this->toolbarColorItems) {
-        it->setPaletteMode(isHighlighter, animate);
+        it->setPaletteMode(isHighlighter, animate, flatHighlighterCap);
     }
     ColorSelectorToolItem::setGlobalHighlighterMode(isHighlighter, animate);
 }

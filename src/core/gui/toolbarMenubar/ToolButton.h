@@ -31,6 +31,7 @@ public:
     struct ThicknessPreviewState {
         Color color{0xFF222F40U};
         bool isHighlighter = false;
+        bool flatHighlighterCap = true;
         double highlighterAlpha = 0.40;
         bool reduceMotion = false;
         std::vector<double> dashes;

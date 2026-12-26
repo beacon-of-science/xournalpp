@@ -46,6 +46,11 @@ struct TranslationCallbackBundle {
     std::function<void(const std::string& errorMsg, bool needsConfig)> onError;
 };
 
+struct HttpCancelToken {
+    std::mutex mu;
+    void* handle = nullptr;  // HINTERNET (void* keeps header Windows-free)
+};
+
 /// Asynchronous, cancellable, multi-backend translation engine using Windows WinHTTP.
 class TranslationEngine {
 public:
@@ -65,7 +70,7 @@ private:
     struct SharedState {
         std::atomic<uint64_t> activeGen{0};
         std::mutex handleMu;
-        void* activeHttpHandle = nullptr;  // HINTERNET (void* keeps header Windows-free)
+        std::shared_ptr<HttpCancelToken> activeHttpToken;
 
         std::mutex uiMu;
         bool idleScheduled = false;

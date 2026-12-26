@@ -110,19 +110,39 @@ GtkWidget* makeTypeBadge(BadgeKind kind, uint32_t rgb, int szPx) {
                 const double r = ((ctx->rgb >> 16) & 0xFFU) / 255.0;
                 const double g = ((ctx->rgb >> 8) & 0xFFU) / 255.0;
                 const double b = (ctx->rgb & 0xFFU) / 255.0;
+                const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                GtkWidget* top = gtk_widget_get_toplevel(w);
+                const bool dark =
+                        top && gtk_style_context_has_class(gtk_widget_get_style_context(top), "darkMode");
 
-                // Soft pastel rounded-square backdrop
+                // Soft rounded-square backdrop adapted for both light and dark sidebars
                 drawRoundedRect(cr, 0.5, 0.5, ww - 1.0, hh - 1.0, 6.5);
-                if (ctx->kind == BadgeKind::Highlight) {
-                    cairo_set_source_rgba(cr, r, g, b, 0.22);
-                } else if (ctx->kind == BadgeKind::Note) {
-                    cairo_set_source_rgba(cr, 0x2F / 255.0, 0x9E / 255.0, 0x62 / 255.0, 0.14);
-                } else if (ctx->kind == BadgeKind::Ink) {
-                    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.12);
-                } else if (ctx->kind == BadgeKind::TransNote) {
-                    cairo_set_source_rgba(cr, 0x6D / 255.0, 0x4A / 255.0, 0xDF / 255.0, 0.13);
+                if (dark) {
+                    if (ctx->kind == BadgeKind::Highlight) {
+                        cairo_set_source_rgba(cr, r, g, b, 0.24);
+                    } else if (ctx->kind == BadgeKind::Note) {
+                        cairo_set_source_rgba(cr, 0x4A / 255.0, 0xDE / 255.0, 0x80 / 255.0, 0.16);
+                    } else if (ctx->kind == BadgeKind::Ink) {
+                        cairo_set_source_rgba(cr, 0x7A / 255.0, 0xA7 / 255.0, 0xFF / 255.0, 0.18);
+                    } else if (ctx->kind == BadgeKind::TransNote) {
+                        cairo_set_source_rgba(cr, 0xB3 / 255.0, 0x92 / 255.0, 0xFF / 255.0, 0.18);
+                    } else if (lum < 0.28) {
+                        cairo_set_source_rgba(cr, 0xCB / 255.0, 0xD5 / 255.0, 0xE1 / 255.0, 0.16);
+                    } else {
+                        cairo_set_source_rgba(cr, r, g, b, 0.24);
+                    }
                 } else {
-                    cairo_set_source_rgba(cr, r, g, b, 0.16);
+                    if (ctx->kind == BadgeKind::Highlight) {
+                        cairo_set_source_rgba(cr, r, g, b, 0.22);
+                    } else if (ctx->kind == BadgeKind::Note) {
+                        cairo_set_source_rgba(cr, 0x2F / 255.0, 0x9E / 255.0, 0x62 / 255.0, 0.14);
+                    } else if (ctx->kind == BadgeKind::Ink) {
+                        cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.12);
+                    } else if (ctx->kind == BadgeKind::TransNote) {
+                        cairo_set_source_rgba(cr, 0x6D / 255.0, 0x4A / 255.0, 0xDF / 255.0, 0.13);
+                    } else {
+                        cairo_set_source_rgba(cr, r, g, b, 0.16);
+                    }
                 }
                 cairo_fill(cr);
 
@@ -131,17 +151,31 @@ GtkWidget* makeTypeBadge(BadgeKind kind, uint32_t rgb, int szPx) {
                 cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
                 cairo_scale(cr, sc, sc);
 
-                const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                if (ctx->kind == BadgeKind::Note) {
-                    cairo_set_source_rgb(cr, 0x25 / 255.0, 0x80 / 255.0, 0x4E / 255.0);
-                } else if (ctx->kind == BadgeKind::Ink) {
-                    cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
-                } else if (ctx->kind == BadgeKind::TransNote) {
-                    cairo_set_source_rgb(cr, 0x5E / 255.0, 0x3F / 255.0, 0xC4 / 255.0);
-                } else if (lum > 0.72) {
-                    cairo_set_source_rgb(cr, r * 0.62, g * 0.52, b * 0.28);
+                if (dark) {
+                    if (ctx->kind == BadgeKind::Note) {
+                        cairo_set_source_rgb(cr, 0x4A / 255.0, 0xDE / 255.0, 0x80 / 255.0);
+                    } else if (ctx->kind == BadgeKind::Ink) {
+                        cairo_set_source_rgb(cr, 0x8A / 255.0, 0xB4 / 255.0, 0xFF / 255.0);
+                    } else if (ctx->kind == BadgeKind::TransNote) {
+                        cairo_set_source_rgb(cr, 0xC4 / 255.0, 0xB5 / 255.0, 0xFD / 255.0);
+                    } else if (lum < 0.38) {
+                        cairo_set_source_rgb(cr, 0xD1 / 255.0, 0xDC / 255.0, 0xEB / 255.0);
+                    } else {
+                        cairo_set_source_rgb(cr, std::min(1.0, r * 1.15 + 0.18), std::min(1.0, g * 1.15 + 0.18),
+                                             std::min(1.0, b * 1.15 + 0.18));
+                    }
                 } else {
-                    cairo_set_source_rgb(cr, r * 0.85, g * 0.85, b * 0.85);
+                    if (ctx->kind == BadgeKind::Note) {
+                        cairo_set_source_rgb(cr, 0x25 / 255.0, 0x80 / 255.0, 0x4E / 255.0);
+                    } else if (ctx->kind == BadgeKind::Ink) {
+                        cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                    } else if (ctx->kind == BadgeKind::TransNote) {
+                        cairo_set_source_rgb(cr, 0x5E / 255.0, 0x3F / 255.0, 0xC4 / 255.0);
+                    } else if (lum > 0.72) {
+                        cairo_set_source_rgb(cr, r * 0.62, g * 0.52, b * 0.28);
+                    } else {
+                        cairo_set_source_rgb(cr, r * 0.85, g * 0.85, b * 0.85);
+                    }
                 }
 
                 cairo_set_line_width(cr, 2.0);

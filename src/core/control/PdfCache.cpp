@@ -47,24 +47,41 @@ PdfCache::PdfCache(const XojPdfDocument& doc, Settings* settings): pdfDocument(d
 
 PdfCache::~PdfCache() = default;
 
-void PdfCache::setRefreshThreshold(double threshold) { this->zoomRefreshThreshold = threshold; }
+void PdfCache::setRefreshThreshold(double threshold) {
+    std::lock_guard<std::mutex> lock(this->renderMutex);
+    this->zoomRefreshThreshold = threshold;
+}
 
-void PdfCache::setMaxSize(size_t newSize) {
+void PdfCache::setMaxSizeUnlocked(size_t newSize) {
     this->maxSize = newSize;
     if (this->data.size() > this->maxSize) {
         this->data.resize(this->maxSize);
     }
 }
 
+void PdfCache::setMaxSize(size_t newSize) {
+    std::lock_guard<std::mutex> lock(this->renderMutex);
+    setMaxSizeUnlocked(newSize);
+}
+
 void PdfCache::updateSettings(Settings* settings) {
     if (settings) {
-        setMaxSize(as_unsigned(settings->getPdfPageCacheSize()));
-        setRefreshThreshold(settings->getPDFPageRerenderThreshold());
+        std::lock_guard<std::mutex> lock(this->renderMutex);
+        setMaxSizeUnlocked(as_unsigned(settings->getPdfPageCacheSize()));
+        this->zoomRefreshThreshold = settings->getPDFPageRerenderThreshold();
         this->paperTheme = std::clamp(settings->getReadingPaperTheme(), 0, 3);
     }
 }
 
-void PdfCache::setPaperTheme(int theme) { this->paperTheme = std::clamp(theme, 0, 3); }
+void PdfCache::setPaperTheme(int theme) {
+    std::lock_guard<std::mutex> lock(this->renderMutex);
+    this->paperTheme = std::clamp(theme, 0, 3);
+}
+
+int PdfCache::getPaperTheme() const {
+    std::lock_guard<std::mutex> lock(this->renderMutex);
+    return this->paperTheme;
+}
 
 void PdfCache::evictAllExceptUnlocked(const std::unordered_set<size_t>& retainedPdfPages) {
     for (auto& entry: this->data) {
@@ -243,6 +260,7 @@ void PdfCache::render(cairo_t* cr, size_t pdfPageNo, double zoom, double pageWid
 }
 
 void PdfCache::renderMissingPdfPage(cairo_t* cr, double pageWidth, double pageHeight) {
+    cairo_save(cr);
     cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
     cairo_set_font_size(cr, 26);
 
@@ -254,4 +272,6 @@ void PdfCache::renderMissingPdfPage(cairo_t* cr, double pageWidth, double pageHe
     cairo_text_extents(cr, strMissing.c_str(), &extents);
     cairo_move_to(cr, pageWidth / 2 - extents.width / 2, pageHeight / 2 - extents.height / 2);
     cairo_text_path(cr, strMissing.c_str());
+    cairo_fill(cr);
+    cairo_restore(cr);
 }

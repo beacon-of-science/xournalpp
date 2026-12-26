@@ -35,7 +35,9 @@ public:
     void showSettingsOnly();
 
     void hide();
+    void hideIfUnpinned();
     bool isVisible() const;
+    bool isPinned() const { return this->pinnedRight; }
 
     /// Refreshes card spacing and scroll limits after a DPI/monitor change.
     void refreshDpiMetrics();

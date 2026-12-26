@@ -9,6 +9,7 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <glib.h>
@@ -218,27 +219,81 @@ bool parseJsonStringAt(const std::string& json, size_t& pos, std::string& out) {
     return false;
 }
 
-/// Finds first string value matching `"key": "..."` after `startPos`.
-bool findJsonStringField(const std::string& json, const std::string& key, std::string& outVal, size_t startPos = 0) {
-    const std::string needle = "\"" + key + "\"";
-    size_t p = json.find(needle, startPos);
-    while (p != std::string::npos) {
-        size_t after = p + needle.size();
-        while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) {
+/// Finds first string value matching `"key": "..."` within `[startPos, endPos)`.
+/// Skips JSON string literals so escaped tokens inside values cannot masquerade as keys,
+/// and returns false immediately on `"key": null` instead of scanning into later fields.
+bool findJsonStringField(const std::string& json, const std::string& key, std::string& outVal, size_t startPos = 0,
+                         size_t endPos = std::string::npos) {
+    outVal.clear();
+    const size_t limit = std::min(endPos, json.size());
+    size_t i = startPos;
+    while (i < limit) {
+        if (json[i] != '"') {
+            ++i;
+            continue;
+        }
+        size_t strPos = i;
+        std::string token;
+        if (!parseJsonStringAt(json, strPos, token)) {
+            return false;
+        }
+        i = strPos;
+        if (token != key) {
+            continue;
+        }
+        size_t after = i;
+        while (after < limit && std::isspace(static_cast<unsigned char>(json[after]))) {
             ++after;
         }
-        if (after < json.size() && json[after] == ':') {
-            ++after;
-            while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) {
-                ++after;
-            }
-            if (after < json.size() && json[after] == '"') {
-                return parseJsonStringAt(json, after, outVal);
-            }
+        if (after >= limit || json[after] != ':') {
+            continue;
         }
-        p = json.find(needle, p + needle.size());
+        ++after;
+        while (after < limit && std::isspace(static_cast<unsigned char>(json[after]))) {
+            ++after;
+        }
+        if (after >= limit) {
+            return false;
+        }
+        if (json[after] == '"') {
+            return parseJsonStringAt(json, after, outVal);
+        }
+        if (json[after] == 'n') {
+            outVal.clear();
+            return false;
+        }
+        i = after;
     }
     return false;
+}
+
+/// Finds the matching closing brace index (exclusive) for the JSON object starting at `braceOpen`.
+size_t findMatchingJsonObjectEnd(const std::string& json, size_t braceOpen) {
+    if (braceOpen >= json.size() || json[braceOpen] != '{') {
+        return json.size();
+    }
+    int depth = 0;
+    size_t i = braceOpen;
+    while (i < json.size()) {
+        const char c = json[i];
+        if (c == '"') {
+            std::string dummy;
+            if (!parseJsonStringAt(json, i, dummy)) {
+                return json.size();
+            }
+            continue;
+        }
+        if (c == '{') {
+            ++depth;
+        } else if (c == '}') {
+            --depth;
+            if (depth == 0) {
+                return i;
+            }
+        }
+        ++i;
+    }
+    return json.size();
 }
 
 /// Extracts all string elements from a JSON string array matching `"key": ["...", "..."]`.
@@ -278,14 +333,24 @@ std::vector<std::string> findJsonStringArray(const std::string& json, const std:
 /// Extracts SSE delta content inside OpenAI streaming chunk: `"delta": { ... "content": "..." }`.
 bool extractSseDeltaContent(const std::string& payload, std::string& outDelta) {
     outDelta.clear();
-    const size_t deltaPos = payload.find("\"delta\"");
-    if (deltaPos != std::string::npos) {
-        return findJsonStringField(payload, "content", outDelta, deltaPos);
-    }
-    // Non-streaming fallback `"message": { "content": "..." }`
-    const size_t msgPos = payload.find("\"message\"");
-    if (msgPos != std::string::npos) {
-        return findJsonStringField(payload, "content", outDelta, msgPos);
+    const char* targets[2] = {"\"delta\"", "\"message\""};
+    for (const char* key: targets) {
+        size_t pos = payload.find(key);
+        if (pos == std::string::npos) {
+            continue;
+        }
+        const size_t colon = payload.find(':', pos + std::char_traits<char>::length(key));
+        if (colon == std::string::npos) {
+            continue;
+        }
+        size_t braceOpen = colon + 1;
+        while (braceOpen < payload.size() && std::isspace(static_cast<unsigned char>(payload[braceOpen]))) {
+            ++braceOpen;
+        }
+        if (braceOpen < payload.size() && payload[braceOpen] == '{') {
+            const size_t braceClose = findMatchingJsonObjectEnd(payload, braceOpen);
+            return findJsonStringField(payload, "content", outDelta, braceOpen + 1, braceClose);
+        }
     }
     return false;
 }
@@ -379,7 +444,34 @@ std::string appendMatchedTermsFooter(const std::string& baseTranslation, const s
     return oss.str();
 }
 
-std::string buildAcademicSystemPrompt(const TranslationRequest& req) {
+std::string buildAcademicSystemPrompt(const TranslationRequest& req, const std::string& effectiveTarget) {
+    const bool toEnglish = (effectiveTarget == "en");
+    if (toEnglish) {
+        if (req.granularity == SelectionGranularity::VisionFormula) {
+            return "You are an academic translation and formula analysis assistant for math, physics, CS, and "
+                   "engineering papers. Transcribe the formula, table, or passage in the image and respond concisely "
+                   "in clear Academic English:\n"
+                   "【Translation/Meaning】\n"
+                   "(Concise, accurate explanation in Academic English)\n\n"
+                   "【LaTeX】\n"
+                   "(Copyable LaTeX source only if mathematical formulas are present)\n"
+                   "Do not add greetings or filler.";
+        }
+        if (req.granularity == SelectionGranularity::WordOrTerm) {
+            return "You are an academic terminology dictionary expert. Given the paper context, translate the target "
+                   "Chinese academic word/phrase into precise Academic English. Strictly output three lines:\n"
+                   "【Academic Term】Precise English term\n"
+                   "【Alternatives】1-2 common scholarly alternatives\n"
+                   "【Usage in Context】One concise sentence explaining its role in the sentence.";
+        }
+        return "You are a top-tier scientific paper translator. Translate the academic Chinese inside <target_text> "
+               "into accurate, idiomatic Academic English suitable for international peer-reviewed journals.\n"
+               "Rules:\n"
+               "1. Use <paper_context> and <surrounding_paragraph> only to resolve terminology and references; "
+               "translate ONLY <target_text>.\n"
+               "2. Preserve all mathematical symbols, units, abbreviations, and citation numbers (e.g. [12]).\n"
+               "3. Output only the English translation text directly without greetings, notes, quotes, or source text.";
+    }
     const std::string target = req.config.targetLang.empty() ? "简体中文" : req.config.targetLang;
     if (req.granularity == SelectionGranularity::VisionFormula) {
         return "你是一位精通数学、物理、计算机与工程论文的学术翻译与公式解析助手。"
@@ -459,6 +551,22 @@ std::string youdaoErrorExplain(const std::string& code) {
 }
 
 #ifdef _WIN32
+using RegisterHttpFn = std::function<std::shared_ptr<HttpCancelToken>(HINTERNET)>;
+
+void closeHttpTokenOnce(const std::shared_ptr<HttpCancelToken>& tok) {
+    if (!tok) {
+        return;
+    }
+    HINTERNET h = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(tok->mu);
+        h = static_cast<HINTERNET>(std::exchange(tok->handle, nullptr));
+    }
+    if (h) {
+        WinHttpCloseHandle(h);
+    }
+}
+
 std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
     int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -517,7 +625,7 @@ bool runWinHttpPost(const std::string& url,
                     const std::vector<std::wstring>& headers,
                     const std::string& body,
                     std::function<bool(const char*, size_t)> onChunk,
-                    std::function<void(HINTERNET)> setActiveHandle,
+                    const RegisterHttpFn& registerHandle,
                     std::function<bool()> isCancelled,
                     DWORD& outStatusCode,
                     std::string& outErrMsg,
@@ -560,10 +668,15 @@ bool runWinHttpPost(const std::string& url,
         return false;
     }
 
-    setActiveHandle(hRequest);
+    std::shared_ptr<HttpCancelToken> reqTok;
+    if (registerHandle) {
+        reqTok = registerHandle(hRequest);
+    } else {
+        reqTok = std::make_shared<HttpCancelToken>();
+        reqTok->handle = hRequest;
+    }
     if (isCancelled()) {
-        setActiveHandle(nullptr);
-        WinHttpCloseHandle(hRequest);
+        closeHttpTokenOnce(reqTok);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
         return false;
@@ -581,8 +694,7 @@ bool runWinHttpPost(const std::string& url,
                                  static_cast<DWORD>(body.size()), 0);
     if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
         const DWORD err = GetLastError();
-        setActiveHandle(nullptr);
-        WinHttpCloseHandle(hRequest);
+        closeHttpTokenOnce(reqTok);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
         if (!isCancelled()) {
@@ -612,8 +724,7 @@ bool runWinHttpPost(const std::string& url,
         }
     }
 
-    setActiveHandle(nullptr);
-    WinHttpCloseHandle(hRequest);
+    closeHttpTokenOnce(reqTok);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
     return outErrMsg.empty() && !isCancelled();
@@ -625,7 +736,7 @@ bool runWinHttpGet(const std::string& url,
                    const std::vector<std::wstring>& headers,
                    int timeoutMs,
                    std::string& outBody,
-                   std::function<void(HINTERNET)> setActiveHandle,
+                   const RegisterHttpFn& registerHandle,
                    std::function<bool()> isCancelled,
                    DWORD& outStatusCode,
                    std::string& outErrMsg) {
@@ -658,10 +769,15 @@ bool runWinHttpGet(const std::string& url,
         outErrMsg = "无法创建 GET 请求。";
         return false;
     }
-    setActiveHandle(hRequest);
+    std::shared_ptr<HttpCancelToken> reqTok;
+    if (registerHandle) {
+        reqTok = registerHandle(hRequest);
+    } else {
+        reqTok = std::make_shared<HttpCancelToken>();
+        reqTok->handle = hRequest;
+    }
     if (isCancelled()) {
-        setActiveHandle(nullptr);
-        WinHttpCloseHandle(hRequest);
+        closeHttpTokenOnce(reqTok);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
         return false;
@@ -674,8 +790,7 @@ bool runWinHttpGet(const std::string& url,
     BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
                                  static_cast<DWORD>(hdrBlock.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
     if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
-        setActiveHandle(nullptr);
-        WinHttpCloseHandle(hRequest);
+        closeHttpTokenOnce(reqTok);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
         if (!isCancelled()) {
@@ -697,8 +812,7 @@ bool runWinHttpGet(const std::string& url,
             break;
         }
     }
-    setActiveHandle(nullptr);
-    WinHttpCloseHandle(hRequest);
+    closeHttpTokenOnce(reqTok);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
     return outStatusCode >= 200 && outStatusCode < 300 && !isCancelled();
@@ -727,7 +841,7 @@ std::string detectAutoTargetLang(const std::string& utf8) {
 
 /// Fetches & caches Microsoft Edge anonymous translation JWT token (valid ~10 min; cached for 7 min).
 bool getEdgeFreeToken(std::string& outToken,
-                      std::function<void(HINTERNET)> setActiveHandle,
+                      const RegisterHttpFn& registerHandle,
                       std::function<bool()> isCancelled) {
     static std::mutex tokMu;
     static std::string cachedTok;
@@ -746,7 +860,7 @@ bool getEdgeFreeToken(std::string& outToken,
     DWORD status = 0;
     std::string err;
     std::vector<std::wstring> hdrs = {L"Accept: text/plain, */*"};
-    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 1800, body, setActiveHandle, isCancelled,
+    if (!runWinHttpGet("https://edge.microsoft.com/translate/auth", hdrs, 1800, body, registerHandle, isCancelled,
                        status, err)) {
         return false;
     }
@@ -793,10 +907,10 @@ bool isUntranslatedEcho(const std::string& src, const std::string& dst) {
 bool translateViaEdgeFree(const std::string& text,
                           const std::string& targetLang,
                           std::string& outTranslated,
-                          std::function<void(HINTERNET)> setActiveHandle,
+                          const RegisterHttpFn& registerHandle,
                           std::function<bool()> isCancelled) {
     std::string tok;
-    if (!getEdgeFreeToken(tok, setActiveHandle, isCancelled)) {
+    if (!getEdgeFreeToken(tok, registerHandle, isCancelled)) {
         return false;
     }
     std::string body = "[{\"Text\":\"" + jsonEscape(text) + "\"}]";
@@ -815,7 +929,7 @@ bool translateViaEdgeFree(const std::string& text,
                             resp.append(d, n);
                             return true;
                         },
-                        setActiveHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
+                        registerHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
         status < 200 || status >= 300) {
         return false;
     }
@@ -861,7 +975,7 @@ bool translateViaGoogleGtxOnce(const std::string& text,
                                const std::string& sourceLang,
                                const std::string& targetLang,
                                std::string& outTranslated,
-                               std::function<void(HINTERNET)> setActiveHandle,
+                               const RegisterHttpFn& registerHandle,
                                std::function<bool()> isCancelled) {
     const std::string sl = sourceLang.empty() ? "auto" : sourceLang;
     const std::string tl = targetLang.empty() ? "zh-CN" : targetLang;
@@ -880,7 +994,7 @@ bool translateViaGoogleGtxOnce(const std::string& text,
                                 resp.append(d, n);
                                 return true;
                             },
-                            setActiveHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
+                            registerHandle, isCancelled, status, err, 3800, kModernBrowserUa) ||
             status < 200 || status >= 300) {
             return false;
         }
@@ -888,7 +1002,7 @@ bool translateViaGoogleGtxOnce(const std::string& text,
         const std::string url =
                 "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + urlEncode(sl) +
                 "&tl=" + urlEncode(tl) + "&dt=t&q=" + urlEncode(text);
-        if (!runWinHttpGet(url, {}, 3800, resp, setActiveHandle, isCancelled, status, err)) {
+        if (!runWinHttpGet(url, {}, 3800, resp, registerHandle, isCancelled, status, err)) {
             return false;
         }
     }
@@ -898,15 +1012,15 @@ bool translateViaGoogleGtxOnce(const std::string& text,
 bool translateViaGoogleGtx(const std::string& text,
                            const std::string& targetLang,
                            std::string& outTranslated,
-                           std::function<void(HINTERNET)> setActiveHandle,
+                           const RegisterHttpFn& registerHandle,
                            std::function<bool()> isCancelled) {
-    if (translateViaGoogleGtxOnce(text, "auto", targetLang, outTranslated, setActiveHandle, isCancelled) &&
+    if (translateViaGoogleGtxOnce(text, "auto", targetLang, outTranslated, registerHandle, isCancelled) &&
         !isUntranslatedEcho(text, outTranslated)) {
         return true;
     }
     if (isCancelled()) return false;
     const std::string explicitSl = (targetLang == "en") ? "zh-CN" : "en";
-    if (translateViaGoogleGtxOnce(text, explicitSl, targetLang, outTranslated, setActiveHandle, isCancelled) &&
+    if (translateViaGoogleGtxOnce(text, explicitSl, targetLang, outTranslated, registerHandle, isCancelled) &&
         !isUntranslatedEcho(text, outTranslated)) {
         return true;
     }
@@ -916,14 +1030,14 @@ bool translateViaGoogleGtx(const std::string& text,
 
 bool translateViaYoudaoPublic(const std::string& text,
                               std::string& outZh,
-                              std::function<void(HINTERNET)> setActiveHandle,
+                              const RegisterHttpFn& registerHandle,
                               std::function<bool()> isCancelled) {
     const std::string url =
             "https://fanyi.youdao.com/translate?&doctype=json&type=AUTO&i=" + urlEncode(text);
     std::string resp;
     DWORD status = 0;
     std::string err;
-    if (!runWinHttpGet(url, {}, 3000, resp, setActiveHandle, isCancelled, status, err)) {
+    if (!runWinHttpGet(url, {}, 3000, resp, registerHandle, isCancelled, status, err)) {
         return false;
     }
     outZh.clear();
@@ -942,7 +1056,7 @@ bool translateViaYoudaoPublic(const std::string& text,
 
 bool lookupYoudaoPublicDict(const std::string& word,
                             std::string& outExplain,
-                            std::function<void(HINTERNET)> setActiveHandle,
+                            const RegisterHttpFn& registerHandle,
                             std::function<bool()> isCancelled) {
     auto normLow = [](const std::string& s) {
         std::string clean = LocalAcademicStore::stripOuterPunct(s);
@@ -974,7 +1088,7 @@ bool lookupYoudaoPublicDict(const std::string& word,
     std::string resp;
     DWORD status = 0;
     std::string err;
-    if (!runWinHttpGet(url, {}, 2200, resp, setActiveHandle, isCancelled, status, err)) {
+    if (!runWinHttpGet(url, {}, 2200, resp, registerHandle, isCancelled, status, err)) {
         return false;
     }
 
@@ -1033,15 +1147,14 @@ void TranslationEngine::cancel() {
     }
     this->state->activeGen.fetch_add(1);
 #ifdef _WIN32
-    HINTERNET toClose = nullptr;
+    std::shared_ptr<HttpCancelToken> toClose;
     {
         std::lock_guard<std::mutex> lk(this->state->handleMu);
-        toClose = static_cast<HINTERNET>(this->state->activeHttpHandle);
-        this->state->activeHttpHandle = nullptr;
+        toClose = std::exchange(this->state->activeHttpToken, nullptr);
     }
     if (toClose) {
-        // Forcefully abort blocking WinHttpReadData
-        WinHttpCloseHandle(toClose);
+        // Forcefully abort blocking WinHttpReadData exactly once
+        closeHttpTokenOnce(toClose);
     }
 #endif
     std::lock_guard<std::mutex> uiLk(this->state->uiMu);
@@ -1180,14 +1293,22 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         const auto& preset = findProviderPreset(req.config.provider);
         const std::string provider = preset.id;
         auto isCancelled = [&]() { return st->activeGen.load() != gen; };
-        auto setHandle = [&](HINTERNET h) {
-            std::lock_guard<std::mutex> lk(st->handleMu);
-            if (isCancelled() && h != nullptr) {
-                WinHttpCloseHandle(h);
-                st->activeHttpHandle = nullptr;
-            } else {
-                st->activeHttpHandle = h;
+        auto setHandle = [&](HINTERNET h) -> std::shared_ptr<HttpCancelToken> {
+            auto tok = std::make_shared<HttpCancelToken>();
+            tok->handle = h;
+            bool closeNow = false;
+            {
+                std::lock_guard<std::mutex> lk(st->handleMu);
+                if (isCancelled()) {
+                    closeNow = true;
+                } else {
+                    st->activeHttpToken = tok;
+                }
             }
+            if (closeNow) {
+                closeHttpTokenOnce(tok);
+            }
+            return tok;
         };
 
         const bool isVisionReq = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
@@ -1356,7 +1477,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             const std::string sign = TranslateCrypto::md5Hex(appId + req.text + salt + secret);
             TranslateCrypto::secureZero(secret);
 
-            std::string form = "q=" + urlEncode(req.text) + "&from=auto&to=zh&appid=" + urlEncode(appId) +
+            const std::string baiduTo = (effectiveTarget == "en") ? "en" : "zh";
+            std::string form = "q=" + urlEncode(req.text) + "&from=auto&to=" + baiduTo + "&appid=" + urlEncode(appId) +
                                "&salt=" + urlEncode(salt) + "&sign=" + urlEncode(sign);
             std::string resp;
             DWORD status = 0;
@@ -1397,7 +1519,14 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 emitError(st, gen, "百度翻译未返回有效译文：" + resp.substr(0, 160), false);
                 return;
             }
-            emitDone(st, gen, out, false);
+            if (effectiveTarget != "en") {
+                out = appendMatchedTermsFooter(out, req.text, domainId, req.context.glossary);
+            }
+            if (req.config.enableLocalCache) {
+                LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, preset.displayName,
+                                                        domainId, out);
+            }
+            emitDone(st, gen, out, false, preset.displayName);
             return;
         }
 
@@ -1422,7 +1551,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             const std::string sign = TranslateCrypto::sha256Hex(appKey + trunc + salt + curtime + secret);
             TranslateCrypto::secureZero(secret);
 
-            std::string form = "q=" + urlEncode(req.text) + "&from=auto&to=zh-CHS&appKey=" + urlEncode(appKey) +
+            const std::string ydTo = (effectiveTarget == "en") ? "en" : "zh-CHS";
+            std::string form = "q=" + urlEncode(req.text) + "&from=auto&to=" + ydTo + "&appKey=" + urlEncode(appKey) +
                                "&salt=" + urlEncode(salt) + "&sign=" + urlEncode(sign) + "&signType=v3&curtime=" +
                                urlEncode(curtime);
             std::string resp;
@@ -1475,7 +1605,11 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 emitError(st, gen, "有道智云未返回有效译文：" + resp.substr(0, 160), false);
                 return;
             }
-            emitDone(st, gen, out, false);
+            if (req.config.enableLocalCache) {
+                LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, preset.displayName,
+                                                        domainId, out);
+            }
+            emitDone(st, gen, out, false, preset.displayName);
             return;
         }
 
@@ -1516,7 +1650,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             model = preset.defaultTextModel;
         }
 
-        const std::string sysPrompt = buildAcademicSystemPrompt(req);
+        const std::string sysPrompt = buildAcademicSystemPrompt(req, effectiveTarget);
         const std::string userContent = buildAcademicUserContent(req);
 
         std::ostringstream body;
@@ -1626,8 +1760,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             return;
         }
         if (!isVisionReq && req.config.enableLocalCache) {
-            LocalAcademicStore::instance().putCache(cacheKey, req.text, req.config.targetLang, preset.displayName,
-                                                    domainId, fullResponse);
+            LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, preset.displayName, domainId,
+                                                    fullResponse);
         }
         emitDone(st, gen, fullResponse, usedCtx, preset.displayName);
 #endif

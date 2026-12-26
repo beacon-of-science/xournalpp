@@ -1114,11 +1114,16 @@ bool FloatingHud::isReduceMotionEnabled() const {
     return this->control && this->control->getSettings() && this->control->getSettings()->isReduceMotionEnabled();
 }
 
-void FloatingHud::setDisplayState(DisplayState state) {
+void FloatingHud::setDisplayStateInternal(DisplayState state) {
     this->displayState = state;
     if (this->paperPopover) gtk_popover_popdown(GTK_POPOVER(this->paperPopover));
     if (this->zoomPopover) gtk_popover_popdown(GTK_POPOVER(this->zoomPopover));
     syncDisplayStateUi();
+}
+
+void FloatingHud::setDisplayState(DisplayState state) {
+    this->autoCollapsedForNarrow = false;
+    setDisplayStateInternal(state);
 }
 
 void FloatingHud::syncDisplayStateUi() {
@@ -1202,9 +1207,21 @@ void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
     if (viewportWidth > 80) this->lastViewportWidth = viewportWidth;
     else if (this->lastViewportWidth > 80) viewportWidth = this->lastViewportWidth;
 
-    if (viewportWidth > 80 && this->displayState == DisplayState::Expanded &&
-        viewportWidth < StudioDpi::dp(760.0, this->mainWindow ? this->mainWindow->getWindow() : nullptr)) {
-        setDisplayState(DisplayState::Compact);
+    GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    if (viewportWidth > 80) {
+        if (viewportWidth < StudioDpi::dp(640.0, refWin)) {
+            if (this->displayState != DisplayState::Collapsed) {
+                this->autoCollapsedForNarrow = true;
+                setDisplayStateInternal(DisplayState::Collapsed);
+            }
+        } else if (viewportWidth >= StudioDpi::dp(680.0, refWin) && this->autoCollapsedForNarrow) {
+            this->autoCollapsedForNarrow = false;
+            if (this->displayState == DisplayState::Collapsed) {
+                setDisplayStateInternal(DisplayState::Compact);
+            }
+        } else if (this->displayState == DisplayState::Expanded && viewportWidth < StudioDpi::dp(760.0, refWin)) {
+            setDisplayStateInternal(DisplayState::Compact);
+        }
     }
     syncPaperThemeVisuals();
     updateZoomLabel();

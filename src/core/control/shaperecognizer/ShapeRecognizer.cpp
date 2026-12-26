@@ -237,12 +237,13 @@ bool tryFitSingleStrokeArrow(const std::vector<Point>& pts, Point& outStart, Poi
         arc[i] = arc[i - 1] + pointDist(pts[i - 1], pts[i]);
     }
 
-    // Find the best stem end / arrow tip in [70%, 92%] of arc length
+    // Find the best stem end / arrow tip; allow lower frac & longer tailSpan so
+    // both single-barb hooks and double-wing retrace arrows (stem->tip->w1->tip->w2) match.
     size_t bestIdx = 0;
     double bestTurnScore = -1.0;
     for (size_t i = 2; i + 2 < pts.size(); ++i) {
         const double frac = arc[i] / totalLen;
-        if (frac < 0.65 || frac > 0.93) continue;
+        if (frac < 0.50 || frac > 0.94) continue;
         const double stemLen = pointDist(pts.front(), pts[i]);
         if (stemLen < 22.0) continue;
 
@@ -255,20 +256,41 @@ bool tryFitSingleStrokeArrow(const std::vector<Point>& pts, Point& outStart, Poi
         const double stemArc = arc[i];
         if (stemArc > stemLen * 1.16) continue;
 
-        // Check reverse-angled tail hook (angle between forward stem dir and tip->tail dir)
         const double fdx = pts[i].x - pts.front().x;
         const double fdy = pts[i].y - pts.front().y;
-        const size_t probe = std::min(pts.size() - 1, i + std::max<size_t>(2, (pts.size() - i) / 2));
-        const double tdx = pts[probe].x - pts[i].x;
-        const double tdy = pts[probe].y - pts[i].y;
+        const double ux = fdx / stemLen;
+        const double uy = fdy / stemLen;
         const double tailSpan = totalLen - arc[i];
-        if (tailSpan < 6.0 || tailSpan > stemLen * 0.45) continue;
+        if (tailSpan < 6.0 || tailSpan > stemLen * 0.90) continue;
 
+        // Scan entire tail so double-wing retraces (whose midpoint returns to the tip) still locate the wing tip.
+        size_t farIdx = i;
+        double maxWingDist = 0.0;
+        double maxFwdOvershoot = 0.0;
+        for (size_t m = i + 1; m < pts.size(); ++m) {
+            const double dxm = pts[m].x - pts[i].x;
+            const double dym = pts[m].y - pts[i].y;
+            const double d = std::hypot(dxm, dym);
+            if (d > maxWingDist) {
+                maxWingDist = d;
+                farIdx = m;
+            }
+            const double fwdProj = dxm * ux + dym * uy;
+            if (fwdProj > maxFwdOvershoot) {
+                maxFwdOvershoot = fwdProj;
+            }
+        }
+        const double maxAllowedWing = std::max(26.0, stemLen * 0.36);
+        if (maxWingDist < 5.0 || maxWingDist > maxAllowedWing) continue;
+        if (maxFwdOvershoot > std::max(4.5, stemLen * 0.06)) continue;
+
+        const double tdx = pts[farIdx].x - pts[i].x;
+        const double tdy = pts[farIdx].y - pts[i].y;
         const double turnDeg = radToDeg(angleBetweenVecs(fdx, fdy, tdx, tdy));
         // Arrow head barb folds sharply backwards: 112 deg .. 170 deg from stem direction
         if (turnDeg >= 112.0 && turnDeg <= 170.0) {
-            const double distBack = std::hypot(tdx, tdy);
-            const double score = distBack - stemMaxPerp * 2.0;
+            const double score = maxWingDist - stemMaxPerp * 2.0 - std::max(0.0, maxFwdOvershoot) * 3.0 +
+                                 ((pts[i].x - pts.front().x) * ux + (pts[i].y - pts.front().y) * uy) * 0.15;
             if (score > bestTurnScore) {
                 bestTurnScore = score;
                 bestIdx = i;
@@ -565,8 +587,6 @@ std::vector<Point> regularizeClosedPolygon(const std::vector<Point>& rawVerts, S
             double theta = std::atan2(sumSin, sumCos) * 0.25;
             if (std::abs(radToDeg(theta)) <= 8.0) {
                 theta = 0.0;
-            } else if (std::abs(std::abs(radToDeg(theta)) - 90.0) <= 8.0) {
-                theta = kPi * 0.5;
             }
             const double ux = std::cos(theta), uy = std::sin(theta);
             const double vx = -uy, vy = ux;
@@ -654,6 +674,7 @@ std::vector<Point> regularizeClosedPolygon(const std::vector<Point>& rawVerts, S
 
     if (k == 3) {
         std::vector<Point> v = rawVerts;
+        std::array<int, 3> axisSnap{0, 0, 0};  // 0=free, 1=horizontal, 2=vertical
         // Snap near-horizontal or near-vertical edges cleanly
         for (size_t i = 0; i < 3; ++i) {
             Point& a = v[i];
@@ -662,33 +683,65 @@ std::vector<Point> regularizeClosedPolygon(const std::vector<Point>& rawVerts, S
             if (ang <= 7.0 || ang >= 173.0) {
                 const double my = (a.y + b.y) * 0.5;
                 a.y = b.y = my;
+                axisSnap[i] = 1;
             } else if (std::abs(ang - 90.0) <= 7.0) {
                 const double mx = (a.x + b.x) * 0.5;
                 a.x = b.x = mx;
+                axisSnap[i] = 2;
             }
         }
-        // Symmetrize near-isosceles triangles
-        double l[3] = {pointDist(v[0], v[1]), pointDist(v[1], v[2]), pointDist(v[2], v[0])};
+        // Preserve exact orthogonality when two adjacent edges are snapped to H and V axes
+        bool isAxisRightTriangle = false;
         for (int i = 0; i < 3; ++i) {
             const int j = (i + 1) % 3;
-            const int opp = (i + 2) % 3;
-            const double mn = std::min(l[i], l[j]);
-            const double mx = std::max(l[i], l[j]);
-            if (mn > 8.0 && (mx - mn) / mx < 0.09) {
-                // Mirror apex onto perpendicular bisector of opposite edge
-                const Point& A = v[opp];
-                const Point& B = v[(opp + 1) % 3];
-                const Point& P = v[(opp + 2) % 3];
-                const double bx = B.x - A.x;
-                const double by = B.y - A.y;
-                const double blen = std::hypot(bx, by);
-                if (blen > 8.0) {
-                    const double ux = bx / blen, uy = by / blen;
-                    const double nx = -uy, ny = ux;
-                    const Point mid((A.x + B.x) * 0.5, (A.y + B.y) * 0.5);
-                    const double h = (P.x - mid.x) * nx + (P.y - mid.y) * ny;
-                    v[(opp + 2) % 3] = Point(mid.x + h * nx, mid.y + h * ny, Point::NO_PRESSURE);
-                    break;
+            if (axisSnap[i] != 0 && axisSnap[j] != 0 && axisSnap[i] != axisSnap[j]) {
+                isAxisRightTriangle = true;
+                const int rightIdx = j;
+                const int e1Idx = i;
+                const int e2Idx = (j + 1) % 3;
+                const double l1 = pointDist(v[rightIdx], v[e1Idx]);
+                const double l2 = pointDist(v[rightIdx], v[e2Idx]);
+                const double mn = std::min(l1, l2);
+                const double mx = std::max(l1, l2);
+                if (mn > 8.0 && (mx - mn) / mx < 0.09) {
+                    const double avg = (l1 + l2) * 0.5;
+                    const double d1x = (v[e1Idx].x - v[rightIdx].x) / l1;
+                    const double d1y = (v[e1Idx].y - v[rightIdx].y) / l1;
+                    const double d2x = (v[e2Idx].x - v[rightIdx].x) / l2;
+                    const double d2y = (v[e2Idx].y - v[rightIdx].y) / l2;
+                    v[e1Idx] = Point(v[rightIdx].x + d1x * avg, v[rightIdx].y + d1y * avg, Point::NO_PRESSURE);
+                    v[e2Idx] = Point(v[rightIdx].x + d2x * avg, v[rightIdx].y + d2y * avg, Point::NO_PRESSURE);
+                }
+                break;
+            }
+        }
+        // Symmetrize near-isosceles triangles only when neither incident leg is axis-locked
+        if (!isAxisRightTriangle) {
+            double l[3] = {pointDist(v[0], v[1]), pointDist(v[1], v[2]), pointDist(v[2], v[0])};
+            for (int i = 0; i < 3; ++i) {
+                const int j = (i + 1) % 3;
+                const int opp = (i + 2) % 3;
+                if (axisSnap[i] != 0 || axisSnap[j] != 0) {
+                    continue;
+                }
+                const double mn = std::min(l[i], l[j]);
+                const double mx = std::max(l[i], l[j]);
+                if (mn > 8.0 && (mx - mn) / mx < 0.09) {
+                    // Mirror apex onto perpendicular bisector of opposite edge
+                    const Point& A = v[opp];
+                    const Point& B = v[(opp + 1) % 3];
+                    const Point& P = v[(opp + 2) % 3];
+                    const double bx = B.x - A.x;
+                    const double by = B.y - A.y;
+                    const double blen = std::hypot(bx, by);
+                    if (blen > 8.0) {
+                        const double ux = bx / blen, uy = by / blen;
+                        const double nx = -uy, ny = ux;
+                        const Point mid((A.x + B.x) * 0.5, (A.y + B.y) * 0.5);
+                        const double h = (P.x - mid.x) * nx + (P.y - mid.y) * ny;
+                        v[(opp + 2) % 3] = Point(mid.x + h * nx, mid.y + h * ny, Point::NO_PRESSURE);
+                        break;
+                    }
                 }
             }
         }
@@ -905,26 +958,8 @@ auto ShapeRecognizer::recognizeFull(const Stroke* raw, double strokeMinSize) con
         return res;
     }
 
-    // 1. Reject complex handwriting / scribbles with multiple interior crossings
-    if (countInteriorSelfIntersections(pts) >= 2) {
-        return res;
-    }
-
-    // 2. Straight line
-    {
-        Point s{}, e{};
-        double maxPerp = 0.0;
-        if (tryFitStraightLine(pts, s, e, maxPerp)) {
-            res.kind = Kind::Line;
-            res.anchorStart = s;
-            res.anchorEnd = e;
-            res.canonicalPoints = {s, e};
-            res.stroke = makeUniformStroke(raw, res.canonicalPoints);
-            return res;
-        }
-    }
-
-    // 3. Single-stroke directional arrow
+    // 1. Single-stroke directional arrow (before self-intersection rejection so
+    // double-wing retraces with slight jitter along the wing don't get discarded as scribbles)
     {
         Point s{}, tip{};
         double wingLen = 0.0;
@@ -933,6 +968,25 @@ auto ShapeRecognizer::recognizeFull(const Stroke* raw, double strokeMinSize) con
             res.anchorStart = s;
             res.anchorEnd = tip;
             res.canonicalPoints = buildArrowPoints(s, tip, wingLen);
+            res.stroke = makeUniformStroke(raw, res.canonicalPoints);
+            return res;
+        }
+    }
+
+    // 2. Reject complex handwriting / scribbles with multiple interior crossings
+    if (countInteriorSelfIntersections(pts) >= 2) {
+        return res;
+    }
+
+    // 3. Straight line
+    {
+        Point s{}, e{};
+        double maxPerp = 0.0;
+        if (tryFitStraightLine(pts, s, e, maxPerp)) {
+            res.kind = Kind::Line;
+            res.anchorStart = s;
+            res.anchorEnd = e;
+            res.canonicalPoints = {s, e};
             res.stroke = makeUniformStroke(raw, res.canonicalPoints);
             return res;
         }

@@ -649,6 +649,7 @@ struct ThicknessGlyphData {
     double targetHlMorph = 0.0;
 
     double hlAlpha = 0.40;
+    bool flatHlCap = true;
     std::vector<double> dashes;
 
     gint64 animStartUs = 0;
@@ -673,31 +674,6 @@ gboolean onThicknessTick(GtkWidget* widget, GdkFrameClock*, gpointer ptr) {
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
-}
-
-void drawSlantedHighlighterBand(cairo_t* cr, double cx, double cy, double totalW, double bandH, double slant) {
-    const double hw = totalW * 0.5;
-    const double hh = bandH * 0.5;
-    const double r = std::min(2.2, hh * 0.38);
-
-    const double xTL = cx - hw + slant;
-    const double xTR = cx + hw + slant;
-    const double xBR = cx + hw - slant;
-    const double xBL = cx - hw - slant;
-    const double yT = cy - hh;
-    const double yB = cy + hh;
-
-    cairo_new_sub_path(cr);
-    cairo_move_to(cr, xTL + r, yT);
-    cairo_line_to(cr, xTR - r, yT);
-    cairo_curve_to(cr, xTR, yT, xTR, yT, xTR - slant * 0.16, yT + r);
-    cairo_line_to(cr, xBR + slant * 0.16, yB - r);
-    cairo_curve_to(cr, xBR, yB, xBR, yB, xBR - r, yB);
-    cairo_line_to(cr, xBL + r, yB);
-    cairo_curve_to(cr, xBL, yB, xBL, yB, xBL + slant * 0.16, yB - r);
-    cairo_line_to(cr, xTL - slant * 0.16, yT + r);
-    cairo_curve_to(cr, xTL, yT, xTL, yT, xTL + r, yT);
-    cairo_close_path(cr);
 }
 
 gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
@@ -750,32 +726,59 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
         cairo_restore(cr);
     }
 
-    // Draw slanted translucent chisel-tip highlighter marker band
+    // Draw highlighter band: upright flat rectangle vs round-capped capsule
     if (m > 0.01) {
         const double hlVis = m;
-        const double bandW = 21.0;
-        const double slant = 3.0;
         const double fillAlpha = (active ? std::clamp(d->hlAlpha + 0.30, 0.50, 0.88) :
                                            std::clamp(d->hlAlpha + 0.08, 0.32, 0.66)) *
                                  hlVis;
         const double edgeAlpha = (active ? 0.85 : 0.46) * hlVis;
+        const double edgeFactor = (!dark && lum > 0.72) ? 0.72 : 0.86;
 
         cairo_save(cr);
-        drawSlantedHighlighterBand(cr, cx, cy, bandW, d->hlHeight, slant);
-        cairo_set_source_rgba(cr, r, g, b, fillAlpha);
-        cairo_fill_preserve(cr);
+        if (!d->flatHlCap) {
+            const double totalW = 20.0;
+            const double rad = d->hlHeight * 0.5;
+            const double halfSpan = std::max(1.0, totalW * 0.5 - rad);
+            auto traceCapsule = [&](double hs, double rr, double yMid) {
+                cairo_new_sub_path(cr);
+                cairo_arc(cr, cx + hs, yMid, rr, -M_PI * 0.5, M_PI * 0.5);
+                cairo_arc(cr, cx - hs, yMid, rr, M_PI * 0.5, M_PI * 1.5);
+                cairo_close_path(cr);
+            };
+            traceCapsule(halfSpan, rad, cy);
+            cairo_set_source_rgba(cr, r, g, b, fillAlpha);
+            cairo_fill_preserve(cr);
 
-        // Edge pigment pooling outline so bright lemon yellow stays refined & crisp on white paper
-        const double edgeFactor = (!dark && lum > 0.72) ? 0.72 : 0.86;
-        cairo_set_source_rgba(cr, r * edgeFactor, g * edgeFactor, b * (lum > 0.72 ? 0.48 : 0.86), edgeAlpha);
-        cairo_set_line_width(cr, active ? 1.15 : 0.9);
-        cairo_stroke(cr);
+            cairo_set_source_rgba(cr, r * edgeFactor, g * edgeFactor, b * (lum > 0.72 ? 0.48 : 0.86), edgeAlpha);
+            cairo_set_line_width(cr, active ? 1.15 : 0.9);
+            cairo_stroke(cr);
 
-        // Soft glossy streak inside the chisel tip band for tactile marker texture
-        drawSlantedHighlighterBand(cr, cx, cy - d->hlHeight * 0.14, bandW - 5.0, std::max(1.5, d->hlHeight * 0.24),
-                                   slant * 0.5);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (active ? 0.30 : 0.18) * hlVis);
-        cairo_fill(cr);
+            const double sheenR = std::max(0.7, d->hlHeight * 0.11);
+            if (halfSpan > 1.5) {
+                traceCapsule(halfSpan - 1.2, sheenR, cy - d->hlHeight * 0.16);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (active ? 0.28 : 0.16) * hlVis);
+                cairo_fill(cr);
+            }
+        } else {
+            const double bandW = 20.0;
+            const double rx = cx - bandW * 0.5;
+            const double ry = cy - d->hlHeight * 0.5;
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
+            cairo_rectangle(cr, rx, ry, bandW, d->hlHeight);
+            cairo_set_source_rgba(cr, r, g, b, fillAlpha);
+            cairo_fill_preserve(cr);
+
+            cairo_set_source_rgba(cr, r * edgeFactor, g * edgeFactor, b * (lum > 0.72 ? 0.48 : 0.86), edgeAlpha);
+            cairo_set_line_width(cr, active ? 1.15 : 0.9);
+            cairo_stroke(cr);
+
+            // Subtle horizontal flat highlight sheen
+            const double sheenH = std::max(1.4, d->hlHeight * 0.22);
+            cairo_rectangle(cr, rx + 2.2, ry + d->hlHeight * 0.18, bandW - 4.4, sheenH);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (active ? 0.28 : 0.16) * hlVis);
+            cairo_fill(cr);
+        }
         cairo_restore(cr);
     }
 
@@ -1099,6 +1102,7 @@ void ToolButton::queueRepaintThicknessButtons() {
             continue;
         }
         d->hlAlpha = st.highlighterAlpha;
+        d->flatHlCap = st.flatHighlighterCap;
         d->dashes = st.dashes;
         const bool needMorph = (d->targetColor != st.color) || (std::abs(d->targetHlMorph - targetHl) > 0.01);
         if (st.reduceMotion) {

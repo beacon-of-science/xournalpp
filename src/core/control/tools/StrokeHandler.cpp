@@ -19,8 +19,10 @@
 #include "control/shaperecognizer/ShapeRecognizer.h"
 #include "control/tools/InputHandler.h"
 #include "control/tools/SnapToGridInputHandler.h"
+#include "gui/MainWindow.h"
 #include "gui/inputdevices/InputEvents.h"
 #include "gui/inputdevices/PositionInputData.h"
+#include "gui/translate/AcademicTranslatePopover.h"
 #include "model/Document.h"
 #include "model/Element.h"
 #include "model/Layer.h"
@@ -33,6 +35,7 @@
 #include "util/DispatchPool.h"
 #include "util/Range.h"
 #include "util/Rectangle.h"
+#include "view/StrokeViewHelper.h"
 #include "view/overlays/StrokeToolFilledHighlighterView.h"
 #include "view/overlays/StrokeToolFilledView.h"
 #include "view/overlays/StrokeToolView.h"
@@ -131,7 +134,8 @@ bool StrokeHandler::trySnapToShape() {
     this->snappedKind = result.kind;
     this->holdAnchorStart = result.anchorStart;
     this->holdSnapRefEnd = this->holdLastRawPos;
-    this->holdSnappedWidth = this->hasPressure ? this->stroke->getAvgPressure() : this->stroke->getWidth();
+    this->preSnapBaseWidth = this->stroke->getWidth();
+    this->holdSnappedWidth = this->hasPressure ? this->stroke->getAvgPressure() : this->preSnapBaseWidth;
     this->snappedBasePoints = result.canonicalPoints;
 
     // Pick farthest bounding-box corner from the stylus hold point as the fixed scaling anchor for closed shapes
@@ -169,6 +173,10 @@ void StrokeHandler::revertToPreSnapStroke() {
     }
     this->holdSnappedShape = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
+    if (this->preSnapBaseWidth > 0.0) {
+        this->stroke->setWidth(this->preSnapBaseWidth);
+    }
+    this->preSnapBaseWidth = 0.0;
     this->stroke->deletePointsFrom(0);
     for (const auto& pt: this->preSnapPoints) {
         this->stroke->addPoint(pt);
@@ -217,14 +225,35 @@ void StrokeHandler::updateSnappedShapeOnMotion(const Point& rawPagePt) {
         return;
     }
 
-    double sx = std::abs(baseDx) > 6.0 ? (curDx / baseDx) : 1.0;
-    double sy = std::abs(baseDy) > 6.0 ? (curDy / baseDy) : 1.0;
+    double minBX = this->snappedBasePoints[0].x, maxBX = minBX;
+    double minBY = this->snappedBasePoints[0].y, maxBY = minBY;
+    for (const auto& bp: this->snappedBasePoints) {
+        minBX = std::min(minBX, bp.x);
+        maxBX = std::max(maxBX, bp.x);
+        minBY = std::min(minBY, bp.y);
+        maxBY = std::max(maxBY, bp.y);
+    }
+    const double spanX = std::max(16.0, maxBX - minBX);
+    const double spanY = std::max(16.0, maxBY - minBY);
+
+    double sx = 1.0;
+    double sy = 1.0;
     if (this->snappedKind == ShapeRecognizer::Kind::Circle) {
         const double uni = std::clamp(std::hypot(curDx, curDy) / std::hypot(baseDx, baseDy), 0.2, 5.0);
         sx = sy = uni;
     } else {
-        sx = std::clamp(std::abs(sx), 0.2, 5.0) * (sx < 0 ? -1.0 : 1.0);
-        sy = std::clamp(std::abs(sy), 0.2, 5.0) * (sy < 0 ? -1.0 : 1.0);
+        if (std::abs(baseDx) > 8.0) {
+            sx = std::clamp(curDx / baseDx, 0.2, 5.0);
+        } else {
+            const double dirX = (this->holdSnapRefEnd.x >= this->holdFixedAnchor.x) ? 1.0 : -1.0;
+            sx = std::clamp(1.0 + (rawPagePt.x - this->holdSnapRefEnd.x) * dirX / spanX, 0.2, 5.0);
+        }
+        if (std::abs(baseDy) > 8.0) {
+            sy = std::clamp(curDy / baseDy, 0.2, 5.0);
+        } else {
+            const double dirY = (this->holdSnapRefEnd.y >= this->holdFixedAnchor.y) ? 1.0 : -1.0;
+            sy = std::clamp(1.0 + (rawPagePt.y - this->holdSnapRefEnd.y) * dirY / spanY, 0.2, 5.0);
+        }
     }
 
     this->stroke->setWidth(this->holdSnappedWidth);
@@ -327,6 +356,7 @@ void StrokeHandler::onSequenceCancelEvent() {
     cancelHoldTimer();
     this->holdSnappedShape = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
+    this->preSnapBaseWidth = 0.0;
     this->preSnapPoints.clear();
     this->snappedBasePoints.clear();
     if (this->stroke) {
@@ -387,6 +417,7 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
     const bool wasSnapped = this->holdSnappedShape;
     this->holdSnappedShape = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
+    this->preSnapBaseWidth = 0.0;
     this->preSnapPoints.clear();
     this->snappedBasePoints.clear();
 
@@ -426,10 +457,26 @@ void StrokeHandler::onButtonReleaseEvent(const PositionInputData& pos, double) {
         applySnapToGridOnStroke(*this->stroke);
     }
 
+    bool flatHlRegularized = false;
+    if (!wasSnapped && !recognizedOnRelease && this->stroke &&
+        this->stroke->getToolType() == StrokeTool::HIGHLIGHTER &&
+        this->stroke->getStrokeCapStyle() == StrokeCapStyle::BUTT && this->stroke->getFill() == -1) {
+        this->maxDirtyExtent = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
+        const auto cleanPts = xoj::view::StrokeViewHelper::regularizeFlatHighlighterPoints(
+                this->stroke->getPointVector(), this->stroke->getWidth(), true);
+        if (cleanPts.size() >= 2) {
+            this->stroke->deletePointsFrom(0);
+            for (const auto& pt: cleanPts) {
+                this->stroke->addPoint(pt);
+            }
+            flatHlRegularized = true;
+        }
+    }
+
     Layer* layer = page->getSelectedLayer();
     UndoRedoHandler* undo = control->getUndoRedoHandler();
 
-    if (wasSnapped || recognizedOnRelease) {
+    if (wasSnapped || recognizedOnRelease || flatHlRegularized) {
         Range fullDirty = this->maxDirtyExtent.unite(Range(this->stroke->getBoundingBox()));
         fullDirty.addPadding(this->stroke->getWidth() + 6.0);
 
@@ -484,11 +531,16 @@ void StrokeHandler::strokeRecognizerDetected(std::unique_ptr<Stroke> recognized,
 void StrokeHandler::onButtonPressEvent(const PositionInputData& pos, double zoom) {
     xoj_assert(!stroke);
 
+    if (auto* w = this->control->getWindow(); w && w->getTranslatePopover()) {
+        w->getTranslatePopover()->hideIfUnpinned();
+    }
+
     this->buttonDownPoint.x = pos.x / zoom;
     this->buttonDownPoint.y = pos.y / zoom;
     this->currentZoom = zoom;
     this->holdSnappedShape = false;
     this->snappedKind = ShapeRecognizer::Kind::None;
+    this->preSnapBaseWidth = 0.0;
     this->preSnapPoints.clear();
     this->snappedBasePoints.clear();
     this->holdLastRawPos = this->buttonDownPoint;

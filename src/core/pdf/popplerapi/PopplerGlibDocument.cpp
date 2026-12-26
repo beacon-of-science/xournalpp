@@ -70,8 +70,9 @@ void ensureWin32PopplerBaseFontsInitialized() {
             return;
         }
 
-        // Convert to UTF-8 (preferring ANSI/ASCII path when already pure ASCII; Poppler uses std::string path APIs).
-        std::string dirStr = gsfontsDir.string();
+        // Convert to UTF-8 (Poppler on Windows expects UTF-8 in all const char* file APIs).
+        const auto u8Dir = gsfontsDir.u8string();
+        std::string dirStr(reinterpret_cast<const char*>(u8Dir.data()), u8Dir.size());
 
         // Find the loaded core libpoppler-*.dll (excluding glib/cpp/qt wrappers).
         HANDLE proc = GetCurrentProcess();

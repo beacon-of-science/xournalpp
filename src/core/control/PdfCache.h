@@ -63,7 +63,7 @@ public:
     void updateSettings(Settings* settings);
 
     void setPaperTheme(int theme);
-    int getPaperTheme() const { return this->paperTheme; }
+    int getPaperTheme() const;
 
     /**
      * @brief Remove cached renderings for PDF pages that are not retained.
@@ -98,11 +98,12 @@ private:
     const PdfCacheEntry* cache(XojPdfPageSPtr popplerPage, xoj::view::Mask&& buffer);
 
     void evictAllExceptUnlocked(const std::unordered_set<size_t>& retainedPdfPages);
+    void setMaxSizeUnlocked(size_t newSize);
 
 private:
     XojPdfDocument pdfDocument;
 
-    std::mutex renderMutex;
+    mutable std::mutex renderMutex;
     std::mutex deferredMutex;
     std::optional<std::unordered_set<size_t>> deferredRetainedPages;
 

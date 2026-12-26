@@ -5,8 +5,8 @@
 <h1 align="center">Xournal++ Studio</h1>
 
 <p align="center">
-  受 GoodNotes 5 / Notability / Drawboard PDF 启发的现代化桌面手写与原生 PDF 批注定制版<br/>
-  <em>A modern, tablet-inspired UI &amp; native in-place PDF annotation fork of Xournal++</em>
+  受 GoodNotes 5 / Notability / Drawboard PDF 启发的现代化桌面手写、沉浸阅读与原生 PDF 批注定制版<br/>
+  <em>A modern, tablet-inspired UI, bilingual academic reading &amp; native in-place PDF annotation fork of Xournal++</em>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 
 > **English Summary & Upstream Attribution**
 >
-> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking and seamless Windows PDF annotation workflows. Highlights include a frameless 144 DPI floating-island UI, native Windows 10/11 Aero Snap &amp; Win11 Snap Layout flyout, dual independent pen/highlighter palettes with true **Multiply** compositing, color-linked thickness previews, explicit Draw Line mode indicators, smart mouse-pan / stylus-write routing, and **in-place bidirectional PDF `/Subtype /Ink` persistence**.
+> **Xournal++ Studio** is an unofficial personal fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (based on `1.3.8`), redesigned for smoother tablet-style note-taking, bilingual academic paper reading, and seamless Windows PDF annotation workflows. Highlights in `v1.3.8-studio.2` include: a dual **Handwriting / Reader** segmented workspace with SmartInk stylus quick-bar, **in-place bidirectional PDF `/Subtype /Ink` & text-markup persistence** plus a unified Annotations Center, a zero-key **70,000+ entry offline science dictionary** with local SQLite cache and EN↔ZH contextual translation (Baidu / Youdao / OpenAI-compatible streaming LLM / Ollama), dual independent pen/highlighter palettes with **Multiply** compositing and selectable **Flat / Round highlighter tips**, a rewritten **single-stroke shape recognizer**, 4 eye-care reading paper themes, **high-refresh adaptive scroll pacing** with non-blocking PDF cache eviction, a 3-state floating HUD, dynamic `100%–250%+` DPI scaling, full non-ASCII/CJK install path support, and native Windows 10/11 Aero Snap &amp; Win11 Snap Layout flyout.
 >
 > Huge thanks to the Xournal++ Core Team and original Xournal contributors. **Please do NOT report bugs or request features for this fork in the upstream `xournalpp/xournalpp` repository** — open issues [here](https://github.com/beacon-of-science/xournalpp/issues) instead.
 
@@ -50,19 +50,23 @@
 
 ## 相比上游原版的核心改进
 
-### 1. PDF 原地双向可编辑批注（无需反复另存 `.xopp`）
-- 打开 PDF 后按 `Ctrl+S` 直接覆盖保存回原 PDF，新建空白笔记默认保存格式同样为 PDF。
-- 手写笔迹导出为标准 PDF `/Subtype /Ink` 矢量注释（荧光笔附带 `/BM /Multiply`），在 Edge、Drawboard PDF、Acrobat 等任意 PDF 阅读器中直接可见且可用橡皮擦编辑修改。
-- 重新用 Xournal++ Studio 打开已批注 PDF 时可无损还原并继续增删改，插入空白页的手写笔迹持久保留。
+### 1. PDF 原地双向可编辑批注（矢量笔迹 + 标准文本标记双通道）
+- 打开 PDF 后按 `Ctrl+S` 直接原地写回原 PDF，无需反复另存 `.xopp`；新建空白笔记默认保存格式同样为 PDF。
+- **手写笔迹通道**：导出为标准 PDF `/Subtype /Ink` 矢量注释（荧光笔附带 `/BM /Multiply`），在 Edge、Drawboard PDF、Acrobat 等阅读器中直接可见，重新打开可无损还原并继续增删改，插入空白页的笔迹持久保留。
+- **标准文本标记通道**：阅读模式下完整支持 PDF 标准高亮、下划线、波浪线、删除线与便签（Sticky Notes）无损双向读写；左侧栏新增「批注中心」，统一按类型筛选、暗色模式高对比度角标与一键跳转定位。
 
-### 2. 平板级无边框悬浮 UI 与沉浸专注模式
-- **144 DPI 精调 64px 一体化顶栏**：左侧集中品牌菜单（可折叠传统菜单栏）、侧栏开关、带保存状态徽标的主保存键与撤销/重做；右侧集成搜索、读写模式、深浅色与专注模式切换。
-- **自适应居中悬浮工具岛**：按内容宽度紧凑居中，随窗口横向收窄自动折叠，配柔和阴影与圆角留白。
-- **细节与动效打磨**：大尺寸左侧页面缩略图、编辑风 PDF 目录树、无边框原生模态保存弹窗、圆形扩散深浅色主题切换动画、隐藏任务栏的沉浸专注模式。
-- **悬浮搜索卡**：移至右上角搜索图标下方，完整支持中文输入法（IME）与跨页绿色结果高亮。
+### 2. 手写 / 阅读 双模式分段切换与 SmartInk 极速批注
+- 顶栏集成无边框分段切换按钮，在**手写创作**与**沉浸阅读**模式之间一键切换（按文档自动记忆工作模式）。
+- 阅读模式下划词选区（双栏 PDF 分栏感知）即弹 `38px` 紧凑学术批注浮条，支持一键高亮、下划线、波浪线、删除线、添加便签与发起语境翻译。
+- **SmartInk 快捷笔条**：阅读模式下数位笔悬停或落笔自动唤醒 `miniInkBar`，随时切换钢笔 / 荧光笔 / 橡皮擦及笔头形状与颜色，写完立刻回到流畅浏览。
 
-### 3. 钢笔 / 荧光笔双色系独立调色板与双质感线型
-- **双色系独立记忆**：钢笔（圆形色块，默认墨黑 `#222F40`）与荧光笔（圆角矩形色块，模拟扁平笔头）分别记忆各自的颜色与粗细，互不干扰，切换时带 `150ms` RGB 渐变与形态缩放过渡。
+### 3. 零配置 7 万词离线理工词典与多引擎学术语境翻译
+- **内置 70,000+ 词条离线理工/学术双语词库**与本地 SQLite 缓存，支持常见物理量/单位识别，无需配置任何 API Key 开箱即查。
+- 同时支持 **百度翻译**、**有道翻译**、**OpenAI 兼容流式 LLM 接口**及本地 **Ollama**，自动识别中英互译（EN↔ZH）并严格保持目标语种与缓存键一致。
+- 提供**悬浮对照卡片**（未钉住时滚动或数位笔落笔自动收起，避免遮挡新页面）与**侧栏停靠（Dock）**两种视图，内置一键隐私开关；右上角悬浮搜索卡完整支持中文输入法（IME）、跨页绿色结果高亮与清空自动收起。
+
+### 4. 钢笔 / 荧光笔双色板与「平头 / 圆头」荧光笔自由选型
+- **双色系独立记忆**：钢笔（圆形色块，默认墨黑 `#222F40`）与荧光笔（圆角矩形色块）分别记忆各自的颜色与粗细，互不干扰，切换时带 `150ms` RGB 渐变与形态缩放过渡。
 - **暖→冷 6 色荧光笔预设**：
   | 颜色 | 色值 | 推荐用途 |
   | --- | --- | --- |
@@ -72,29 +76,33 @@
   | 薰衣草紫 | `#B392FF` | 补充知识、关联内容 |
   | 晴空蓝 | `#4DBAFF` | 公式、推导 |
   | 薄荷绿 | `#48D996` | 定义、定理 |
-- **40% 默认不透明度 + 全链路 Multiply 正片叠底**：可在荧光笔右侧 `▾` 卡片中于 `20%～70%` 之间自由调节（含 `25% / 40% 默认 / 55% / 70%` 快捷档与白纸黑字实时预览），底层黑色文字保持清晰锐利不发灰。
-- **线型联动与橡皮自动隐藏**：粗细按钮实时跟随当前选中色绘制（钢笔为圆头墨水线段，荧光笔为 `16°` 斜切扁平荧光带）；切换到橡皮擦时自动隐藏线型选择区与前置分隔线。
-- **明确的「直线绘制」标注**：开启直线模式后，画布工具岛下方中央显示可点击的 `直线绘制 · 钢笔 / 荧光笔 ×` 胶囊并切换为带当前色圆点的十字准星光标；点击胶囊、再点当前画笔按钮或按 `Esc` 立即退出返回自由书写。
+- **40% 默认不透明度 + 全链路 Multiply 正片叠底**：可在荧光笔右侧 `▾` 卡片中于 `20%～70%` 之间自由调节（含 `25% / 40% 默认 / 55% / 70%` 快捷档与白纸黑字实时预览），底层黑色文字始终锐利不发灰。
+- **平头 / 圆头荧光笔自由选型与光标联动**：主工具栏荧光笔调参卡与阅读模式快捷笔条（`miniInkBar`）均支持一键切换：
+  - **平头模式（Flat）**：齐头矩形荧光带轨迹（实时绘制与松手终稿 `CAIRO_LINE_CAP_BUTT` 一致，端点稳定防斜切断头；细长微斜线保留真实倾角，短抖动水平/垂直线自动吸附成笔直矩形带）、工具栏**竖直矩形**粗细预览与画布 `1:1` 双描边**竖直矩形**光标。
+  - **圆头模式（Round）**：经典圆润胶囊轨迹、工具栏**圆头胶囊**粗细预览与画布圆形光标。
+- **线型联动与橡皮自动隐藏**：粗细按钮实时跟随当前选中色绘制；切换到橡皮擦时自动隐藏线型选择区与前置分隔线；开启直线模式后，画布工具岛下方显示可点击的 `直线绘制 · 钢笔 / 荧光笔 ×` 胶囊并切换为带当前色指示的十字准星光标（点胶囊、再点画笔或按 `Esc` 退出）。
 
-### 4. 数位板 / 鼠标智能分流与效率快捷键
-- 自动区分输入设备：鼠标左键拖拽与滚轮负责平移/浏览页面，数位笔落笔即书写（可在顶栏一键切换鼠标直接书写）。
-- **`E` 键往返橡皮擦**（中文输入法安全）：按一下切换为 `1:1` 真实圆形范围橡皮擦，再按一下切回原画笔并伴随轻微状态微提示。
+### 5. 全新单笔几何识别引擎与护眼纸色主题
+- 重写一笔成型几何识别算法，支持**直线、单翼/双翼一笔箭头、矩形、正圆、椭圆、折线与直角三角形**（轴对齐直角三角形精准保持 90°，停顿吸附不污染原有笔宽，配备图形快捷面板与动态图形图标）。
+- 新增 **4 款阅读护眼纸色**：原白 / 象牙白（`#FFFEFA`）/ 暖米白（`#F8F3E8`）/ 雾灰白（`#F1F3F5`），与手写纸张样式及深浅色主题无缝联动。
 
-### 5. Windows 10/11 原生窗口体验与数学字体修复
-- 无边框窗口完整支持拖顶最大化、左右分屏 Aero Snap、**Windows 11 悬停最大化按钮 4 组 11 格分屏布局浮窗**（含通透磨砂预览框）与最大化/还原/最小化过渡动画；全屏或贴边分屏时自动关闭圆角。
-- 内置 Poppler 未嵌入 `Symbol` 字体替代修复（解决数学讲义中减号 `U+2212` 显示为方框或空白的问题）。
-- 注册 Windows 10/11 默认应用能力，可直接设为系统默认 PDF 查看与批注器。
+### 6. 高刷流畅滚动、三态悬浮 HUD 与 Windows 10/11 原生高分屏体验
+- **自适应高刷滚动与异步缓存**：滚动期间维持帧时钟泵、四边窄条阴影无损加速（亮/暗背景逐像素一致，显著降低合成耗时）、`PdfCache` 非阻塞延迟淘汰（避免扫描版 PDF 跨页锁竞争卡死主线程）与首页顶部留白精确锚定。
+- **三态悬浮页码/缩放 HUD**：右下角支持完整展开、紧凑胶囊与窄窗自动折叠三种形态。
+- **动态高分屏与窄窗自适应**：`100%～250%+` 动态 DPI UI 缩放；顶栏支持多级紧凑折叠，窗口可流畅收窄至 `860×660`。
+- **Windows 10/11 原生窗口与兼容性**：无边框窗口完整支持拖顶最大化、Aero Snap、**Win11 悬停最大化按钮 4 组 11 格分屏布局浮窗**（磨砂预览）与缩放动画；全屏/贴边自动去圆角；自动区分鼠标浏览平移与数位笔落笔即写，`E` 键（中文输入法安全）一键往返 `1:1` 圆形橡皮擦。
+- **中文路径与数学字体修复**：完整支持将便携版解压至任意中文/日文等非 ASCII 路径正常运行；内置 Poppler 未嵌入 `Symbol` 字体替代修复（解决数学讲义减号 `U+2212` 显示异常），完整随附 `libsqlite3-0.dll` 等全部传递运行时依赖。
 
 ---
 
 ## 下载与使用（Windows 10/11 x64）
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.1-win64-portable.zip`。
-2. 解压至任意不含受限权限的目录（例如 `D:\Xournal++-Studio\`）。
-3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装、已随附全部 GTK3 / Poppler / QPDF / Fontconfig 运行时）。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.2-win64-portable.zip`。
+2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
+3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装、已随附全部 GTK3 / Poppler / QPDF / SQLite / Fontconfig 运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选始终使用。
 
-> 提示：配置文件与上游 Xournal++ 共用 `%LOCALAPPDATA%\xournalpp\`，如你之前已安装官方版，首次启动会自动平滑迁移双色板默认设置。
+> 提示：配置文件与上游 Xournal++ 共用 `%LOCALAPPDATA%\xournalpp\`，如你之前已安装官方版，首次启动会自动平滑迁移默认设置。
 
 ---
 

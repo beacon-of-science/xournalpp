@@ -282,6 +282,12 @@ void XournalppCursor::updateCursor() {
     } else {
         ToolHandler* handler = control->getToolHandler();
         ToolType type = handler->getToolType();
+        if (win->isReaderMode() && !this->mouseDown && type == TOOL_SELECT_PDF_TEXT_LINEAR &&
+            (this->inputDevice == INPUT_DEVICE_PEN || this->inputDevice == INPUT_DEVICE_ERASER) &&
+            control->getSettings() &&
+            control->getSettings()->getReaderPenBehavior() == ReaderPenBehavior::SmartInk) {
+            type = (this->inputDevice == INPUT_DEVICE_ERASER) ? TOOL_ERASER : win->getSmartInkToolType();
+        }
 
 
         if (type == TOOL_HAND) {
@@ -343,16 +349,14 @@ void XournalppCursor::updateCursor() {
             cursor = getDrawLineCursor();
         } else if (type == TOOL_PEN || type == TOOL_HIGHLIGHTER || type == TOOL_LASER_POINTER_PEN ||
                    type == TOOL_LASER_POINTER_HIGHLIGHTER) {
-            if (this->inputDevice == INPUT_DEVICE_MOUSE && !this->mouseDown) {
-                // mouse and not pressed
+            const bool isPenTool = (type == TOOL_PEN || type == TOOL_LASER_POINTER_PEN);
+            if (isPenTool && this->inputDevice == INPUT_DEVICE_MOUSE && !this->mouseDown) {
+                // Keep crisp OS arrow for pen mouse-hover; show live tip preview for highlighter & stylus
                 setCursor(CRSR_ARROW);
+            } else if (isPenTool) {
+                cursor = getPenCursor();
             } else {
-                if (type == TOOL_PEN || type == TOOL_LASER_POINTER_PEN) {
-                    cursor = getPenCursor();
-                } else  // must be:  if (type == TOOL_HIGHLIGHTER || type == TOOL_LASER_POINTER_HIGHLIGHTER)
-                {
-                    cursor = getHighlighterCursor();
-                }
+                cursor = getHighlighterCursor();
             }
         } else if (type == TOOL_ERASER) {
             EraserVisibility visibility = control->getSettings()->getEraserVisibility();
@@ -460,7 +464,9 @@ auto XournalppCursor::getEraserCursor() -> GdkCursor* {
     const bool dark = control->getWindow()->isDarkTheme();
 
     // Match 1:1 physical eraser diameter on screen (undo Windows HCURSOR DPI magnification).
-    const double realDiameterPx = control->getToolHandler()->getThickness() * 2.0 * control->getZoomControl()->getZoom();
+    const Tool& erTool = control->getToolHandler()->getTool(TOOL_ERASER);
+    const double erThick = erTool.getThickness(erTool.getSize());
+    const double realDiameterPx = erThick * 2.0 * control->getZoomControl()->getZoom();
     const double bmpDiameter = std::clamp(realDiameterPx / hwScale, 8.0, 120.0);
     const int surfSize = ceil_cast<int>(bmpDiameter) + 4;
     const gulong flavour = (static_cast<gulong>(64 * bmpDiameter) << 1U) | (dark ? 1UL : 0UL);
@@ -529,7 +535,12 @@ auto XournalppCursor::getPenCursor() -> GdkCursor* {
 }
 
 auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
-    auto irgb = control->getToolHandler()->getColor();
+    const bool isHl = (alpha < 0.99);
+    const bool flatHlCap = isHl && control->getSettings() && control->getSettings()->isHighlighterFlatCap();
+    const Tool& activeOrHlTool = control->getToolHandler()->getTool(TOOL_HIGHLIGHTER);
+    auto irgb = isHl ? activeOrHlTool.getColor() : control->getToolHandler()->getColor();
+    const double rawThickness =
+            isHl ? activeOrHlTool.getThickness(activeOrHlTool.getSize()) : control->getToolHandler()->getThickness();
     if (const auto& params = control->getSettings()->getRecolorParameters(); params.recolorizeMainView) {
         irgb = params.recolor.convertColor(irgb);
     }
@@ -539,15 +550,14 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     bool bright = control->getSettings()->isHighlightPosition();
     GtkWidget* xournalWidget = control->getWindow()->getXournal()->getWidget();
     const double hwScale = getCursorHardwareScale(xournalWidget);
-    double cursorSize = std::clamp(
-            (control->getToolHandler()->getThickness() * control->getZoomControl()->getZoom()) / hwScale, 3.0, 90.0);
-    int height = ceil_cast<int>(cursorSize);
+    double cursorSize = std::clamp((rawThickness * control->getZoomControl()->getZoom()) / hwScale, isHl ? 6.0 : 3.0, 96.0);
+    int height = ceil_cast<int>(cursorSize) + 6;
     int width = height;
 
     // create a hash of variables so we notice if one changes despite being the same cursor type:
     gulong flavour = (cursorType == STYLUS_CURSOR_DOT ? 1U : 0U) | (cursorType == STYLUS_CURSOR_BIG ? 2U : 0U) |
-                     (bright ? 4U : 0U) | static_cast<gulong>(64 * alpha) << 3U |
-                     static_cast<gulong>(cursorSize) << 10U | static_cast<gulong>(uint32_t(irgb)) << 15U;
+                     (bright ? 4U : 0U) | (flatHlCap ? 8U : 0U) | static_cast<gulong>(64 * alpha) << 4U |
+                     static_cast<gulong>(cursorSize) << 11U | static_cast<gulong>(uint32_t(irgb)) << 16U;
 
     if ((cursor == this->currentCursor) && (flavour == this->currentCursorFlavour)) {
         return nullptr;
@@ -556,14 +566,14 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     this->currentCursorFlavour = flavour;
 
     if ((cursorType == STYLUS_CURSOR_BIG) || bright) {
-        height = width = 90;
+        height = width = std::max(90, height);
     }
 
-    // We change the drawing method, now the center with the colored dot of the pen
-    // is at the center of the cairo surface, and when we load the cursor, we load it
-    // with the relative offset
+    // Center the active tip shape on the bitmap hotspot
     int centerX = width / 2;
     int centerY = height / 2;
+    const double cx = width * 0.5;
+    const double cy = height * 0.5;
     cairo_surface_t* crCursor = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
     cairo_t* cr = cairo_create(crCursor);
 
@@ -593,10 +603,15 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     }
 
     if (bright) {
-        // Highlight cursor with a circle
+        // Highlight cursor: vertical rectangle for flat highlighter, circle otherwise
         auto&& color = Util::argb_to_GdkRGBA(control->getSettings()->getCursorHighlightColor());
         gdk_cairo_set_source_rgba(cr, &color);
-        cairo_arc(cr, centerX, centerY, control->getSettings()->getCursorHighlightRadius(), 0, 2 * M_PI);
+        const double hr = control->getSettings()->getCursorHighlightRadius();
+        if (flatHlCap) {
+            cairo_rectangle(cr, cx - hr * 0.55, cy - hr, hr * 1.1, hr * 2.0);
+        } else {
+            cairo_arc(cr, cx, cy, hr, 0, 2 * M_PI);
+        }
         cairo_fill_preserve(cr);
         auto&& borderColor = Util::argb_to_GdkRGBA(control->getSettings()->getCursorHighlightBorderColor());
         gdk_cairo_set_source_rgba(cr, &borderColor);
@@ -605,11 +620,53 @@ auto XournalppCursor::createHighlighterOrPenCursor(double alpha) -> GdkCursor* {
     }
 
     if (cursorType != STYLUS_CURSOR_NONE) {
-        auto drgbCopy = drgb;
-        drgbCopy.alpha = alpha;
-        gdk_cairo_set_source_rgba(cr, &drgbCopy);
-        cairo_arc(cr, centerX, centerY, cursorSize / 2., 0, 2. * M_PI);
-        cairo_fill(cr);
+        if (isHl && flatHlCap) {
+            const double rh = cursorSize;
+            const double rw = std::clamp(cursorSize * 0.34, 4.0, 14.0);
+            const double rx = cx - rw * 0.5;
+            const double ry = cy - rh * 0.5;
+            auto drgbCopy = drgb;
+            drgbCopy.alpha = 0.42;
+            gdk_cairo_set_source_rgba(cr, &drgbCopy);
+            cairo_rectangle(cr, rx, ry, rw, rh);
+            cairo_fill(cr);
+
+            // Dual-contrast crisp vertical rectangle border (readable on white & dark pages)
+            if (rw > 2.4 && rh > 2.4) {
+                cairo_rectangle(cr, rx + 0.6, ry + 0.6, rw - 1.2, rh - 1.2);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.80);
+                cairo_set_line_width(cr, 0.9);
+                cairo_stroke(cr);
+            }
+            cairo_rectangle(cr, rx, ry, rw, rh);
+            cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.86);
+            cairo_set_line_width(cr, 1.2);
+            cairo_stroke(cr);
+        } else if (isHl) {
+            const double rad = cursorSize * 0.5;
+            auto drgbCopy = drgb;
+            drgbCopy.alpha = 0.42;
+            gdk_cairo_set_source_rgba(cr, &drgbCopy);
+            cairo_arc(cr, cx, cy, rad, 0.0, 2.0 * M_PI);
+            cairo_fill(cr);
+
+            if (rad > 1.5) {
+                cairo_arc(cr, cx, cy, rad - 0.6, 0.0, 2.0 * M_PI);
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.80);
+                cairo_set_line_width(cr, 0.9);
+                cairo_stroke(cr);
+            }
+            cairo_arc(cr, cx, cy, rad, 0.0, 2.0 * M_PI);
+            cairo_set_source_rgba(cr, 0.141, 0.204, 0.290, 0.86);
+            cairo_set_line_width(cr, 1.2);
+            cairo_stroke(cr);
+        } else {
+            auto drgbCopy = drgb;
+            drgbCopy.alpha = alpha;
+            gdk_cairo_set_source_rgba(cr, &drgbCopy);
+            cairo_arc(cr, cx, cy, cursorSize * 0.5, 0.0, 2.0 * M_PI);
+            cairo_fill(cr);
+        }
     }
 
     cairo_destroy(cr);
@@ -672,8 +729,11 @@ void XournalppCursor::setCursor(guint cursorID) {
 auto XournalppCursor::getDrawLineCursor() -> GdkCursor* {
     ToolHandler* handler = control->getToolHandler();
     const Color col = handler->getColorMaskAlpha();
+    const bool flatHlLine = (handler->getToolType() == TOOL_HIGHLIGHTER) && control->getSettings() &&
+                            control->getSettings()->isHighlighterFlatCap();
     const double hwScale = getCursorHardwareScale(control->getWindow()->getXournal()->getWidget());
-    const gulong flavour = static_cast<gulong>(uint32_t(col)) ^ (static_cast<gulong>(hwScale * 100.0) << 24);
+    const gulong flavour = static_cast<gulong>(uint32_t(col)) ^ (static_cast<gulong>(hwScale * 100.0) << 24) ^
+                           (flatHlLine ? (1UL << 31) : 0UL);
     if (this->currentCursor == CRSR_DRAWLINE && this->currentCursorFlavour == flavour) {
         return nullptr;
     }
@@ -711,8 +771,12 @@ auto XournalppCursor::getDrawLineCursor() -> GdkCursor* {
     cairo_set_line_width(cr, 1.4);
     cairo_stroke(cr);
 
-    // Center dot showing exact active pen/highlighter color
-    cairo_arc(cr, c, c, 2.5, 0.0, 2.0 * M_PI);
+    // Center shape showing active pen/highlighter color (vertical rect for flat highlighter, dot otherwise)
+    if (flatHlLine) {
+        cairo_rectangle(cr, c - 1.6, c - 3.2, 3.2, 6.4);
+    } else {
+        cairo_arc(cr, c, c, 2.5, 0.0, 2.0 * M_PI);
+    }
     cairo_set_source_rgb(cr, col.red / 255.0, col.green / 255.0, col.blue / 255.0);
     cairo_fill_preserve(cr);
     cairo_set_source_rgba(cr, 0.08, 0.12, 0.18, 0.55);

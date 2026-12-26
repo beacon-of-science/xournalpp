@@ -18,7 +18,10 @@
 using namespace xoj::view;
 
 StrokeToolView::StrokeToolView(const StrokeHandler* strokeHandler, const Stroke& stroke, Repaintable* parent):
-        BaseStrokeToolView(parent, stroke), strokeHandler(strokeHandler), pointBuffer(stroke.getPointVector()) {
+        BaseStrokeToolView(parent, stroke),
+        strokeHandler(strokeHandler),
+        pointBuffer(stroke.getPointVector()),
+        rawAllPoints(stroke.getPointVector()) {
     this->paintedExtent = Range(stroke.getBoundingBox());
     this->paintedExtent.addPadding(0.5 * this->strokeWidth + 3.0);
     this->registerToPool(strokeHandler->getViewPool());
@@ -55,6 +58,20 @@ void StrokeToolView::draw(cairo_t* cr) const {
 
     this->drawFilling(cr, pts);  // Noop in the base class.
 
+    if (this->isFlatHighlighter && !this->replacedByShape) {
+        Util::cairo_set_source_argb(cr, strokeColor);
+        this->mask.wipe();
+        cairo_set_line_cap(this->mask.get(), CAIRO_LINE_CAP_BUTT);
+        cairo_set_line_join(this->mask.get(), CAIRO_LINE_JOIN_ROUND);
+        const auto cleanPts =
+                StrokeViewHelper::regularizeFlatHighlighterPoints(this->rawAllPoints, this->strokeWidth, false);
+        if (cleanPts.size() >= 2) {
+            StrokeViewHelper::drawNoPressure(this->mask.get(), cleanPts, this->strokeWidth, this->lineStyle, 0.0);
+        }
+        this->mask.blitTo(cr);
+        return;
+    }
+
     Util::cairo_set_source_argb(cr, strokeColor);
 
     if (pts.size() > 1) {
@@ -85,9 +102,17 @@ void StrokeToolView::on(StrokeToolView::AddPointRequest, const Point& p) {
     xoj_assert(!this->pointBuffer.empty());  // front() is the last point we painted on the mask (see flushBuffer())
     Point lastPoint = this->pointBuffer.back();
     this->pointBuffer.emplace_back(p);
+    this->rawAllPoints.emplace_back(p);
     Range rg = this->getRepaintRange(lastPoint, p);
-    this->paintedExtent = this->paintedExtent.unite(rg);
-    this->parent->flagDirtyRegion(rg);
+    if (this->isFlatHighlighter && !this->replacedByShape) {
+        Range dirty = this->paintedExtent.unite(rg);
+        dirty.addPadding(4.0);
+        this->paintedExtent = dirty;
+        this->parent->flagDirtyRegion(dirty);
+    } else {
+        this->paintedExtent = this->paintedExtent.unite(rg);
+        this->parent->flagDirtyRegion(rg);
+    }
 }
 
 void StrokeToolView::on(StrokeToolView::ThickenFirstPointRequest, double newWidth) {
@@ -113,6 +138,8 @@ void StrokeToolView::on(StrokeToolView::StrokeReplacementRequest, const Stroke& 
         this->mask.wipe();
     }
     this->pointBuffer = newStroke.getPointVector();
+    this->rawAllPoints = this->pointBuffer;
+    this->replacedByShape = true;
     this->singleDot = (this->pointBuffer.size() <= 1);
     this->dashOffset = 0;
     const double oldW = this->strokeWidth;
@@ -142,7 +169,16 @@ auto StrokeToolView::getRepaintRange(const Point& lastPoint, const Point& addedP
 }
 
 void StrokeToolView::drawDot(cairo_t* cr, const Point& p) const {
-    cairo_set_line_width(cr, p.z == Point::NO_PRESSURE ? this->strokeWidth : p.z);
+    const double w = p.z == Point::NO_PRESSURE ? this->strokeWidth : p.z;
+    cairo_set_line_width(cr, w);
+    if (this->capStyle == StrokeCapStyle::BUTT) {
+        const double halfTap = std::max(1.5, w * 0.35);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+        cairo_move_to(cr, p.x - halfTap, p.y);
+        cairo_line_to(cr, p.x + halfTap, p.y);
+        cairo_stroke(cr);
+        return;
+    }
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_move_to(cr, p.x, p.y);
     cairo_line_to(cr, p.x, p.y);

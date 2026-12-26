@@ -62,6 +62,7 @@ private:
     void refreshZoomPopoverState();
     void updateZoomLabel();
     void updatePageLabels();
+    void setDisplayStateInternal(DisplayState state);
     void syncDisplayStateUi();
     bool isReduceMotionEnabled() const;
 
@@ -155,6 +156,7 @@ private:
     gulong vadjHandlerId = 0;
 
     bool suppressed = false;
+    bool autoCollapsedForNarrow = false;
     bool modeIsDock = false;
     bool searchBarVisible = false;
     bool searchNavigating = false;

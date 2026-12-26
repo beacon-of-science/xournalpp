@@ -690,7 +690,7 @@ void Layout::computePrecalculated() {
     auto* settings = view->getControl()->getSettings();
     // Reserve constant DPI-scaled top clearance so floating pill/mini ink bar never overlap line 1
     // and switching between Reading and Handwriting causes 0.0 px PDF jump.
-    pc.paddingTop = XOURNAL_PADDING + StudioDpi::dp(52.0, view->getWidget());
+    pc.paddingTop = XOURNAL_PADDING + StudioDpi::dp(64.0, view->getWidget());
     pc.paddingBottom = XOURNAL_PADDING;
     if (settings->getUnlimitedScrolling()) {
         pc.paddingTop += round_cast<int>(gtk_adjustment_get_page_size(scrollHandling->getVertical()));

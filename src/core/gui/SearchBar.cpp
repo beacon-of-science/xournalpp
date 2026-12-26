@@ -15,6 +15,7 @@
 #include "gui/FloatingHud.h"            // for FloatingHud
 #include "gui/MainWindow.h"             // for MainWindow
 #include "gui/XournalView.h"            // for XournalView
+#include "gui/translate/AcademicTranslatePopover.h"
 #include "model/Document.h"             // for Document
 #include "model/Layer.h"
 #include "model/Text.h"
@@ -690,6 +691,9 @@ void SearchBar::showSearchBar(bool show) {
     GtkWidget* searchBar = win->get("searchBar");
 
     if (show) {
+        if (win->getTranslatePopover()) {
+            win->getTranslatePopover()->hideIfUnpinned();
+        }
         win->updateSearchCardOffset();
         GtkWidget* searchTextField = win->get("searchTextField");
         if (searchTextField) {

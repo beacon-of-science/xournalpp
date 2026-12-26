@@ -6,6 +6,7 @@
 #include "util/Assert.h"
 #include "util/Color.h"
 #include "util/Util.h"  // for cairo_set_dash_from_vector
+#include "view/StrokeView.h"
 
 using namespace xoj::view;
 
@@ -53,7 +54,7 @@ cairo_t* BaseShapeOrSplineToolView::prepareContext(cairo_t* cr) const {
         }
         return mask.get();
     } else {
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_cap(cr, StrokeView::CAIRO_LINE_CAP[this->capStyle]);
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
         cairo_set_line_width(cr, this->strokeWidth);
 

@@ -1418,4 +1418,10 @@ void AcademicTranslatePopover::hide() {
     }
 }
 
+void AcademicTranslatePopover::hideIfUnpinned() {
+    if (this->visible && !this->pinnedRight) {
+        hide();
+    }
+}
+
 bool AcademicTranslatePopover::isVisible() const { return this->visible; }

@@ -115,6 +115,7 @@ public:
     ToolType getSmartInkToolType() const { return smartInkToolType; }
     ToolType getLastSmartInkDrawTool() const { return lastSmartInkDrawTool; }
     void setSmartInkToolType(ToolType type);
+    void setHighlighterFlatCapMode(bool flatCap);
     void revealMiniInkBarBriefly();
     void notifySmartInkStrokeStart();
     void notifySmartInkStrokeEnd();
@@ -479,6 +480,11 @@ private:
     GtkWidget* miniBtnPen = nullptr;
     GtkWidget* miniBtnHl = nullptr;
     GtkWidget* miniBtnEraser = nullptr;
+    GtkWidget* miniHlCapBox = nullptr;
+    GtkWidget* miniBtnHlRect = nullptr;
+    GtkWidget* miniBtnHlRound = nullptr;
+    GtkWidget* miniHlRectArea = nullptr;
+    GtkWidget* miniHlRoundArea = nullptr;
     GtkWidget* miniColorBtns[3]{};
     GtkWidget* miniColorAreas[3]{};
     bool miniInkVisible = false;

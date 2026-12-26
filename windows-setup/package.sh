@@ -128,6 +128,24 @@ echo "copy qpdf"
 cp "$prefix"/bin/libqpdf*.dll "$setup_dir"/bin
 cp "$prefix"/lib/libqpdf* "$setup_dir"/lib
 
+echo "resolve transitive DLL dependencies"
+declare -A bundled_dlls
+mapfile -d '' scan_queue < <(find "$setup_dir/bin" -maxdepth 1 -type f \( -name "*.exe" -o -name "*.dll" \) -print0)
+for ((i = 0; i < ${#scan_queue[@]}; ++i)); do
+    while IFS= read -r dep; do
+        dep_lower="${dep,,}"
+        if [[ -n ${bundled_dlls[$dep_lower]+seen} ]]; then
+            continue
+        fi
+        bundled_dlls[$dep_lower]=1
+        if [[ ! -f "$setup_dir/bin/$dep" && -f "$prefix/bin/$dep" ]]; then
+            echo "  bundling missing transitive DLL: $dep"
+            cp "$prefix/bin/$dep" "$setup_dir/bin/" || exit 1
+            scan_queue+=("$setup_dir/bin/$dep")
+        fi
+    done < <(objdump -p "${scan_queue[$i]}" 2>/dev/null | sed -n 's/^[[:space:]]*DLL Name:[[:space:]]*//p' | tr -d '\r')
+done
+
 echo "create installer"
 version=$(cat "$build_dir/VERSION" | sed '1!d')
 if command -v makensis >/dev/null 2>&1; then

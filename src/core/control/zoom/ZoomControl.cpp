@@ -506,7 +506,8 @@ void ZoomControl::zoomFit() {
     this->isZoomFittingNow = true;
     if (this->isZoomFitMode() && !this->zoomPresentationMode && this->zoom != this->zoomFitValue) {
         xoj::util::Rectangle<double> rect = getVisibleRect();
-        animateZoomTo(this->zoomFitValue, {rect.width / 2.0, rect.height / 2.0});
+        const double anchorY = (rect.y <= 24.0) ? 0.0 : (rect.height / 2.0);
+        animateZoomTo(this->zoomFitValue, {rect.width / 2.0, anchorY});
     }
     this->isZoomFittingNow = false;
 }

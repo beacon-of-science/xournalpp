@@ -86,7 +86,7 @@ public:
      */
     void updateColorToolItemsRecoloring(const std::optional<Recolor>& recolor);
 
-    void setHighlighterPaletteMode(bool isHighlighter, bool animate);
+    void setHighlighterPaletteMode(bool isHighlighter, bool animate, bool flatHighlighterCap = true);
 
     void initToolItems();
     void addPluginItem(ToolbarButtonEntry* t);

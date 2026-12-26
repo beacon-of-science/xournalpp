@@ -14,6 +14,7 @@
 #include <cairo.h>
 
 #include "model/LineStyle.h"
+#include "model/Stroke.h"
 #include "util/Color.h"
 #include "view/overlays/OverlayView.h"
 
@@ -46,6 +47,8 @@ protected:
     const cairo_operator_t cairoOp;
     const Color strokeColor;
     const LineStyle lineStyle;
+    const StrokeCapStyle capStyle;
+    const bool isFlatHighlighter;
     double strokeWidth;
 };
 };  // namespace xoj::view
