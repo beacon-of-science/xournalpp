@@ -5786,4 +5786,94 @@ window.darkMode button.status-layout-btn.active label {
     font-weight: 600;
 }
 
+/* --- Hand-drawn Ink Prompt Pad (AI Multimodal Question Input) --- */
+button.ai-ink-toggle-btn {
+    min-width: 44px;
+    min-height: 46px;
+    padding: 0 10px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 600;
+    background-image: none;
+    background-color: #F2F5FA;
+    color: #24344A;
+    border: 1px solid #DCE4F0;
+    box-shadow: none;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+button.ai-ink-toggle-btn:hover {
+    background-color: #E7EFFF;
+    color: #1D4ED8;
+    border-color: rgba(41, 95, 207, 0.34);
+}
+
+button.ai-ink-toggle-btn.active {
+    background-color: rgba(41, 95, 207, 0.14);
+    color: #1D4ED8;
+    border-color: rgba(41, 95, 207, 0.50);
+}
+
+window.darkMode button.ai-ink-toggle-btn {
+    background-color: #252C3A;
+    color: #DCE5F2;
+    border-color: #2F3849;
+}
+
+window.darkMode button.ai-ink-toggle-btn:hover {
+    background-color: rgba(75, 128, 238, 0.22);
+    color: #B8D0FF;
+    border-color: rgba(130, 173, 255, 0.34);
+}
+
+window.darkMode button.ai-ink-toggle-btn.active {
+    background-color: rgba(59, 118, 246, 0.26);
+    color: #A8C7FF;
+    border-color: rgba(130, 173, 255, 0.52);
+}
+
+.ink-prompt-pad-card {
+    background-color: #F8FAFD;
+    border: 1px solid #DCE4F0;
+    border-radius: 12px;
+    padding: 6px;
+}
+
+window.darkMode .ink-prompt-pad-card {
+    background-color: #202736;
+    border-color: rgba(255, 255, 255, 0.11);
+}
+
+.ink-pad-canvas {
+    background-color: #FFFFFF;
+    border: 1px solid rgba(32, 50, 74, 0.10);
+    border-radius: 8px;
+}
+
+window.darkMode .ink-pad-canvas {
+    background-color: #161B23;
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+.ink-prompt-pad-card button.ai-chip-btn {
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 12.5px;
+    border-radius: 7px;
+}
+
+.ink-prompt-pad-card button.ai-chip-btn.active {
+    background-color: rgba(41, 95, 207, 0.14);
+    color: #1D4ED8;
+    border-color: rgba(41, 95, 207, 0.45);
+}
+
+window.darkMode .ink-prompt-pad-card button.ai-chip-btn.active {
+    background-color: rgba(59, 118, 246, 0.26);
+    color: #A8C7FF;
+    border-color: rgba(130, 173, 255, 0.48);
+}
+
+
+
 

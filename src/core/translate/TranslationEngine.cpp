@@ -1607,7 +1607,25 @@ void TranslationEngine::cancel() {
     if (!this->state) {
         return;
     }
-    this->state->activeGen.fetch_add(1);
+    uint64_t nextGen = 0;
+    {
+        // Linearize cancellation under uiMu so no in-flight emit*() can pass activeGen check and write stale data.
+        std::lock_guard<std::mutex> uiLk(this->state->uiMu);
+        nextGen = this->state->activeGen.fetch_add(1) + 1;
+        this->state->idleScheduled = false;
+        this->state->pendingGen = nextGen;
+        this->state->pendingReasoningDelta.clear();
+        this->state->pendingDelta.clear();
+        this->state->hasSourceInfo = false;
+        this->state->pendingSourceBadge.clear();
+        this->state->hasFinal = false;
+        this->state->finalText.clear();
+        this->state->finalUsedContext = false;
+        this->state->finalSourceBadge.clear();
+        this->state->hasError = false;
+        this->state->errorMsg.clear();
+        this->state->errorNeedsConfig = false;
+    }
     std::shared_ptr<HttpCancelToken> toClose;
     {
         std::lock_guard<std::mutex> lk(this->state->handleMu);
@@ -1617,13 +1635,6 @@ void TranslationEngine::cancel() {
         // Forcefully abort blocking WinHTTP / local ACP request exactly once
         closeHttpTokenOnce(toClose);
     }
-    std::lock_guard<std::mutex> uiLk(this->state->uiMu);
-    this->state->pendingReasoningDelta.clear();
-    this->state->pendingDelta.clear();
-    this->state->hasSourceInfo = false;
-    this->state->pendingSourceBadge.clear();
-    this->state->hasFinal = false;
-    this->state->hasError = false;
 }
 
 void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& st, uint64_t gen) {
@@ -1633,6 +1644,9 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
     };
     {
         std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->activeGen.load() != gen) {
+            return;
+        }
         if (st->idleScheduled && st->pendingGen == gen) {
             return;
         }
@@ -1663,7 +1677,7 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
 
                 {
                     std::lock_guard<std::mutex> lk(s->uiMu);
-                    if (s->activeGen.load() != pl->gen) {
+                    if (s->activeGen.load() != pl->gen || s->pendingGen != pl->gen) {
                         return G_SOURCE_REMOVE;
                     }
                     s->idleScheduled = false;
@@ -1716,11 +1730,14 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
 
 void TranslationEngine::emitSourceInfo(const std::shared_ptr<SharedState>& st, uint64_t gen,
                                        const std::string& sourceBadge) {
-    if (st->activeGen.load() != gen || sourceBadge.empty()) {
+    if (sourceBadge.empty()) {
         return;
     }
     {
         std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->activeGen.load() != gen) {
+            return;
+        }
         st->hasSourceInfo = true;
         st->pendingSourceBadge = sourceBadge;
     }
@@ -1729,22 +1746,28 @@ void TranslationEngine::emitSourceInfo(const std::shared_ptr<SharedState>& st, u
 
 void TranslationEngine::emitReasoningDelta(const std::shared_ptr<SharedState>& st, uint64_t gen,
                                            const std::string& utf8Delta) {
-    if (st->activeGen.load() != gen || utf8Delta.empty()) {
+    if (utf8Delta.empty()) {
         return;
     }
     {
         std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->activeGen.load() != gen) {
+            return;
+        }
         st->pendingReasoningDelta.append(utf8Delta);
     }
     scheduleFlushOnMain(st, gen);
 }
 
 void TranslationEngine::emitDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta) {
-    if (st->activeGen.load() != gen || utf8Delta.empty()) {
+    if (utf8Delta.empty()) {
         return;
     }
     {
         std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->activeGen.load() != gen) {
+            return;
+        }
         st->pendingDelta.append(utf8Delta);
     }
     scheduleFlushOnMain(st, gen);
@@ -1752,11 +1775,11 @@ void TranslationEngine::emitDelta(const std::shared_ptr<SharedState>& st, uint64
 
 void TranslationEngine::emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full,
                                  bool usedCtx, const std::string& sourceBadge) {
-    if (st->activeGen.load() != gen) {
-        return;
-    }
     {
         std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->activeGen.load() != gen) {
+            return;
+        }
         st->hasFinal = true;
         st->finalText = full;
         st->finalUsedContext = usedCtx;
@@ -1767,11 +1790,11 @@ void TranslationEngine::emitDone(const std::shared_ptr<SharedState>& st, uint64_
 
 void TranslationEngine::emitError(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& err,
                                   bool needsCfg) {
-    if (st->activeGen.load() != gen) {
-        return;
-    }
     {
         std::lock_guard<std::mutex> lk(st->uiMu);
+        if (st->activeGen.load() != gen) {
+            return;
+        }
         st->hasError = true;
         st->errorMsg = err;
         st->errorNeedsConfig = needsCfg;
@@ -2426,7 +2449,7 @@ std::string buildAiSystemPrompt(AiTaskKind kind, const std::string& overview, co
             oss << "\n当前任务：【本页精讲】请结合当前页内容（或渲染图片中的印刷与手写笔迹），用通俗清晰的语言梳理本页核心概念、推导主线与容易忽略的细节。";
             break;
         case AiTaskKind::VisionAsk:
-            oss << "\n当前任务：【框选识图与手写查错】所附截图可能同时包含印刷原题/公式/图表以及用户的手写演算笔迹（红/蓝/黑等墨水）。请先简要确认识别到的关键内容，再直接回应用户的具体问题；若是手写解题查错，请明确指出哪一步开始出错、为什么错以及正确的修正步骤。";
+            oss << "\n当前任务：【框选识图与手写查错】所附截图可能同时包含印刷原题/公式/图表以及用户的手写演算笔迹（红/蓝/黑等墨水）。请先简要确认识别到的关键内容，再直接回应用户的具体问题；若是手写解题查错，请明确指出哪一步开始出错、为什么错以及正确的修正步骤；若用户消息要求首行输出 `> 📝 识别问题：...`，请严格遵守该格式先回显识别出的问题与公式，再换行作答。";
             break;
         case AiTaskKind::VisionOcr:
             oss << "\n当前任务：【纯净 OCR 文字提取】请严格忠实识别截图中的全部印刷体与手写文字（中文、英文、数字、标点与符号），按原有阅读顺序与段落换行直接输出正文。\n"
@@ -2790,17 +2813,13 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
         }
 
         // Only inspect the latest user turn for vision capability & only upload the newest image bytes
-        size_t lastImageTurnIdx = std::string::npos;
         size_t lastUserTurnIdx = std::string::npos;
         for (size_t i = 0; i < req.history.size(); ++i) {
             if (req.history[i].role != "assistant") {
                 lastUserTurnIdx = i;
-                if (!req.history[i].imagePngBase64.empty()) {
-                    lastImageTurnIdx = i;
-                }
             }
         }
-        const bool currentTurnHasImage =
+        bool currentTurnHasImage =
                 (lastUserTurnIdx != std::string::npos && !req.history[lastUserTurnIdx].imagePngBase64.empty());
         const bool hasImage = currentTurnHasImage;
         if (hasImage && !preset.supportsVision && req.config.aiVisionModel.empty()) {
@@ -3022,7 +3041,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             req.history.clear();
             req.history.push_back({"user", reduceUser.str(), {}, {}});
             lastUserTurnIdx = 0;
-            lastImageTurnIdx = std::string::npos;
+            currentTurnHasImage = false;
             req.docAnalyzedPages = cumAnalyzed;
         }
 
@@ -3047,7 +3066,7 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             const auto& turn = req.history[i];
             const std::string role = (turn.role == "assistant") ? "assistant" : "user";
             body << ",{\"role\":\"" << role << "\",\"content\":";
-            if (role == "user" && !turn.imagePngBase64.empty() && i == lastImageTurnIdx &&
+            if (role == "user" && currentTurnHasImage && i == lastUserTurnIdx && !turn.imagePngBase64.empty() &&
                 (preset.supportsVision || !req.config.aiVisionModel.empty())) {
                 body << "[{\"type\":\"text\",\"text\":\"" << jsonEscape(turn.text) << "\"},"
                      << "{\"type\":\"image_url\",\"image_url\":{\"url\":\""

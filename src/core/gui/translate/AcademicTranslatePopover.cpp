@@ -641,6 +641,17 @@ std::string utf8SafeTailSnippet(const std::string& s, size_t maxBytes) {
     return "…" + s.substr(pos);
 }
 
+std::string utf8SafeTruncatePrefix(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) {
+        return s;
+    }
+    size_t pos = maxBytes;
+    while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0U) == 0x80U) {
+        --pos;
+    }
+    return s.substr(0, pos) + "…";
+}
+
 // Scans only the uncommitted suffix using string_view (since `prevCommit` is guaranteed outside code/math blocks).
 size_t findSafeMarkdownCommitOffset(const std::string& draft, size_t prevCommit) {
     size_t safeCommit = std::min(prevCommit, draft.size());
@@ -704,6 +715,10 @@ void AcademicTranslatePopover::prepareForShutdown() {
     this->aiProviderCombo = nullptr;
     this->aiBaseRowLabel = nullptr;
     this->aiCliLoginBtn = nullptr;
+    this->aiInkToggleBtn = nullptr;
+    if (this->inkPromptPad) {
+        this->inkPromptPad->clear();
+    }
     stopCardRevealAnim();
     if (this->tabSegTickId != 0) {
         if (this->modeSegBox && GTK_IS_WIDGET(this->modeSegBox) && !gtk_widget_in_destruction(this->modeSegBox)) {
@@ -734,6 +749,7 @@ void AcademicTranslatePopover::prepareForShutdown() {
         }
         this->card = nullptr;
     }
+    this->inkPromptPad.reset();
 }
 
 AcademicTranslatePopover::~AcademicTranslatePopover() {
@@ -1047,6 +1063,10 @@ void AcademicTranslatePopover::ensureAiTextTags(GtkTextBuffer* buffer) {
 void AcademicTranslatePopover::refreshThemeColors() {
     ensureAiTextTags(this->aiTranscriptBuffer);
     ensureAiTextTags(this->dockedAiBuffer);
+    if (this->inkPromptPad) {
+        const bool dark = this->mainWindow && this->mainWindow->isDarkTheme();
+        this->inkPromptPad->setDarkMode(dark);
+    }
     if (this->aiTranscriptView) gtk_widget_queue_draw(this->aiTranscriptView);
     if (this->dockedAiView) gtk_widget_queue_draw(this->dockedAiView);
     if (this->aiVisionThumbArea) gtk_widget_queue_draw(this->aiVisionThumbArea);
@@ -2946,37 +2966,68 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     gtk_widget_hide(this->aiPageJumpBox);
     gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->aiPageJumpBox, FALSE, FALSE, 0);
 
-    // 6. Follow-up input bar + Send / Stop button
+    // 5.5 Hand-drawn multimodal ink prompt pad (packed right above the text input row)
+    this->inkPromptPad = std::make_unique<AcademicTranslate::InkPromptPad>(refWin);
+    this->inkPromptPad->setDarkMode(this->mainWindow && this->mainWindow->isDarkTheme());
+    this->inkPromptPad->setOnInkChanged([this](bool /*hasInkNow*/) {
+        if (!this->aliveToken || !*this->aliveToken) return;
+        this->syncAiInkToggleButtonUi();
+    });
+    this->inkPromptPad->setOnSubmitRequested([this]() {
+        if (!this->aliveToken || !*this->aliveToken || this->aiStreaming) return;
+        this->submitAiPromptFromUi();
+    });
+    gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->inkPromptPad->getWidget(), FALSE, FALSE, 0);
+
+    // 6. Follow-up input bar + Ink toggle + Send / Stop button
     this->aiInputRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(6, refWin));
     gtk_style_context_add_class(gtk_widget_get_style_context(this->aiInputRow), "ai-input-row");
+    this->aiInkToggleBtn = gtk_button_new_with_label("✍");
+    gtk_widget_set_can_focus(this->aiInkToggleBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->aiInkToggleBtn, "手写提问板（直接用数位笔书写问题与公式）");
+    {
+        GtkStyleContext* inkSc = gtk_widget_get_style_context(this->aiInkToggleBtn);
+        gtk_style_context_add_class(inkSc, "ai-chip-btn");
+        gtk_style_context_add_class(inkSc, "ai-ink-toggle-btn");
+    }
+    g_signal_connect(this->aiInkToggleBtn, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         static_cast<AcademicTranslatePopover*>(sp)->aiInkToggleBtn = nullptr;
+                     }),
+                     this);
+    g_signal_connect(this->aiInkToggleBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         if (!self->aliveToken || !*self->aliveToken) return;
+                         if (self->currentProviderSupportsVision()) {
+                             if (self->inkPromptPad) {
+                                 self->inkPromptPad->setVisible(!self->inkPromptPad->isVisible());
+                                 self->syncAiInkToggleButtonUi();
+                                 self->updateOverlayPlacement();
+                             }
+                         } else {
+                             const bool openedKb = AcademicTranslate::InkPromptPad::tryToggleWindowsTouchKeyboard();
+                             if (self->aiPromptEntry) {
+                                 gtk_widget_grab_focus(self->aiPromptEntry);
+                             }
+                             if (!openedKb) {
+                                 self->aiStatusText =
+                                         "当前为纯文本模型，切至本地豆包 CLI / 硅基流动 / 千问 / Gemini 可启用公式手写提问板。";
+                                 self->refreshAiStreamingControls();
+                                 self->updateOverlayPlacement();
+                             }
+                         }
+                     }),
+                     this);
+
     this->aiPromptEntry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiPromptEntry), "输入追问，回车发送");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->aiPromptEntry), "ai-prompt-entry");
     g_signal_connect(this->aiPromptEntry, "activate",
-                     G_CALLBACK(+[](GtkEntry* e, gpointer sp) {
+                     G_CALLBACK(+[](GtkEntry*, gpointer sp) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
                          if (self->aiStreaming) return;
-                         const char* raw = gtk_entry_get_text(e);
-                         std::string q = (raw && *raw) ? std::string(raw) : std::string();
-                         if (q.empty()) {
-                             if (!self->aiPendingImageB64.empty()) {
-                                 std::string pendingImg = self->aiPendingImageB64;
-                                 self->sendAiUserPrompt("请识别并解答截图中的题目、公式或手写演算。",
-                                                        AcademicTranslate::AiTaskKind::VisionAsk,
-                                                        pendingImg, "解答截图内容");
-                             } else if (!self->currentCleanedText.empty() && !self->lastWasLookupOnly) {
-                                 self->sendAiUserPrompt("请直接解答或深入解析这段内容，给出清晰步骤与结论。",
-                                                        AcademicTranslate::AiTaskKind::SelectionExplain, {},
-                                                        "直接解答选中内容");
-                             }
-                             return;
-                         }
-                         gtk_entry_set_text(e, "");
-                         std::string pendingImg = self->aiPendingImageB64;
-                         self->sendAiUserPrompt(q, !pendingImg.empty()
-                                                           ? AcademicTranslate::AiTaskKind::VisionAsk
-                                                           : AcademicTranslate::AiTaskKind::FreeChat,
-                                                pendingImg);
+                         self->submitAiPromptFromUi();
                      }),
                      this);
 
@@ -3012,29 +3063,10 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                              }
                              return;
                          }
-                         const char* raw = gtk_entry_get_text(GTK_ENTRY(self->aiPromptEntry));
-                         std::string q = (raw && *raw) ? std::string(raw) : std::string();
-                         if (q.empty()) {
-                             if (!self->aiPendingImageB64.empty()) {
-                                 std::string pendingImg = self->aiPendingImageB64;
-                                 self->sendAiUserPrompt("请识别并解答截图中的题目、公式或手写演算。",
-                                                        AcademicTranslate::AiTaskKind::VisionAsk,
-                                                        pendingImg, "解答截图内容");
-                             } else if (!self->currentCleanedText.empty() && !self->lastWasLookupOnly) {
-                                 self->sendAiUserPrompt("请直接解答或深入解析这段内容，给出清晰步骤与结论。",
-                                                        AcademicTranslate::AiTaskKind::SelectionExplain, {},
-                                                        "直接解答选中内容");
-                             }
-                             return;
-                         }
-                         gtk_entry_set_text(GTK_ENTRY(self->aiPromptEntry), "");
-                         std::string pendingImg = self->aiPendingImageB64;
-                         self->sendAiUserPrompt(q, !pendingImg.empty()
-                                                           ? AcademicTranslate::AiTaskKind::VisionAsk
-                                                           : AcademicTranslate::AiTaskKind::FreeChat,
-                                                pendingImg);
+                         self->submitAiPromptFromUi();
                      }),
                      this);
+    gtk_box_pack_start(GTK_BOX(this->aiInputRow), this->aiInkToggleBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiInputRow), this->aiPromptEntry, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiInputRow), this->aiSendStopBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->aiInputRow, FALSE, FALSE, 0);
@@ -4210,6 +4242,135 @@ void AcademicTranslatePopover::refreshAiStreamingControls() {
     if (this->aiInsertCanvasBtn) gtk_widget_set_sensitive(this->aiInsertCanvasBtn, hasResp);
     if (this->aiSaveNoteBtn) gtk_widget_set_sensitive(this->aiSaveNoteBtn, hasResp);
     if (this->aiClearBtn) gtk_widget_set_sensitive(this->aiClearBtn, !this->aiHistory.empty() || this->aiStreaming);
+    syncAiInkToggleButtonUi();
+}
+
+bool AcademicTranslatePopover::currentProviderSupportsVision() const {
+    if (!this->control || !this->control->getSettings()) {
+        return false;
+    }
+    const auto cfg = this->control->getSettings()->getTranslateConfig();
+    const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+    return preset.supportsVision || !cfg.aiVisionModel.empty();
+}
+
+void AcademicTranslatePopover::syncAiInkToggleButtonUi() {
+    const bool padVisible = this->inkPromptPad && this->inkPromptPad->isVisible();
+    const bool padHasInk = padVisible && this->inkPromptPad->hasInk();
+    if (this->aiInkToggleBtn) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->aiInkToggleBtn);
+        if (padVisible) {
+            gtk_style_context_add_class(sc, "active");
+        } else {
+            gtk_style_context_remove_class(sc, "active");
+        }
+        const char* tip = padHasInk
+                                  ? "手写提问板已包含笔迹（点击发送即可识别并作答）"
+                                  : "手写提问板（直接用数位笔书写问题与公式）";
+        gtk_widget_set_tooltip_text(this->aiInkToggleBtn, tip);
+    }
+    if (this->aiSendStopBtn && !this->aiStreaming) {
+        gtk_widget_set_tooltip_text(this->aiSendStopBtn,
+                                    padHasInk ? "发送手写提问（可附带输入框补充文字）" : "发送提问");
+    }
+}
+
+void AcademicTranslatePopover::submitAiPromptFromUi() {
+    if (this->aiStreaming) return;
+    const char* raw = this->aiPromptEntry ? gtk_entry_get_text(GTK_ENTRY(this->aiPromptEntry)) : nullptr;
+    const std::string typedQ = (raw && *raw) ? std::string(raw) : std::string();
+
+    if (this->inkPromptPad && this->inkPromptPad->isVisible() && this->inkPromptPad->hasInk()) {
+        std::string missReason;
+        if (!hasUsableAiConfig(&missReason)) {
+            this->aiStatusText = missReason;
+            this->aiConfigOpen = true;
+            applyPanelModeUi();
+            if (this->aiTestStatusLabel) {
+                gtk_label_set_text(GTK_LABEL(this->aiTestStatusLabel), missReason.c_str());
+                gtk_widget_show(this->aiTestStatusLabel);
+            }
+            updateOverlayPlacement();
+            return;
+        }
+        if (!currentProviderSupportsVision()) {
+            const auto cfg = this->control->getSettings()->getTranslateConfig();
+            const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+            const std::string errText =
+                    std::string(preset.shortLabel) +
+                    " 官方接口暂不支持图片识别，请在模型设置中切换至「本地豆包 CLI」「硅基流动」「通义千问」或「Google Gemini」。";
+            this->aiStatusText = errText;
+            this->aiConfigOpen = true;
+            applyPanelModeUi();
+            if (this->aiTestStatusLabel) {
+                GtkStyleContext* sc = gtk_widget_get_style_context(this->aiTestStatusLabel);
+                gtk_style_context_remove_class(sc, "status-ok");
+                gtk_style_context_add_class(sc, "status-err");
+                gtk_label_set_text(GTK_LABEL(this->aiTestStatusLabel), errText.c_str());
+                gtk_widget_show(this->aiTestStatusLabel);
+            }
+            updateOverlayPlacement();
+            return;
+        }
+
+        const bool hasCtxImg = !this->aiPendingImageB64.empty();
+        const std::string b64 = hasCtxImg ? this->inkPromptPad->renderCompositeWithContextBase64(this->aiPendingImageB64)
+                                          : this->inkPromptPad->renderTightHandwritingBase64();
+        if (b64.empty()) {
+            this->aiStatusText = "手写图像生成失败，请重试（笔迹已保留）。";
+            refreshAiStreamingControls();
+            updateOverlayPlacement();
+            return;
+        }
+
+        std::ostringstream oss;
+        if (hasCtxImg) {
+            oss << "图片上部是原题/文档截图（含已有笔记），下部横幅下方是用户的手写提问与公式。\n"
+                << "请先准确辨认下部手写区的问题与公式，**第一行必须严格输出**：\n"
+                << "> 📝 识别问题：<识别出的手写问题原文与公式>\n"
+                << "然后换行针对上部截图直接给出清晰解答与推导步骤。";
+        } else {
+            oss << "图片是用户手写的问题或公式追问。\n"
+                << "请先准确辨认图片中的手写问题与公式，**第一行必须严格输出**：\n"
+                << "> 📝 识别问题：<识别出的手写问题原文与公式>\n"
+                << "然后换行直接给出清晰解答与推导步骤。";
+        }
+        if (!typedQ.empty()) {
+            oss << "\n补充文字说明：" << typedQ;
+        }
+
+        const char* displayLbl = hasCtxImg ? "✍ 手写提问" : "✍ 手写追问";
+        const bool sent = sendAiUserPrompt(oss.str(), AcademicTranslate::AiTaskKind::VisionAsk, b64, displayLbl,
+                                           /*isInkPromptTurn=*/true, typedQ);
+        if (sent) {
+            this->inkPromptPad->clear();
+            if (this->aiPromptEntry) {
+                gtk_entry_set_text(GTK_ENTRY(this->aiPromptEntry), "");
+            }
+            syncAiInkToggleButtonUi();
+        }
+        return;
+    }
+
+    if (typedQ.empty()) {
+        if (!this->aiPendingImageB64.empty()) {
+            std::string pendingImg = this->aiPendingImageB64;
+            sendAiUserPrompt("请识别并解答截图中的题目、公式或手写演算。",
+                             AcademicTranslate::AiTaskKind::VisionAsk, pendingImg, "解答截图内容");
+        } else if (!this->currentCleanedText.empty() && !this->lastWasLookupOnly) {
+            sendAiUserPrompt("请直接解答或深入解析这段内容，给出清晰步骤与结论。",
+                             AcademicTranslate::AiTaskKind::SelectionExplain, {}, "直接解答选中内容");
+        }
+        return;
+    }
+
+    const std::string pendingImg = this->aiPendingImageB64;
+    const bool sent = sendAiUserPrompt(typedQ, !pendingImg.empty() ? AcademicTranslate::AiTaskKind::VisionAsk
+                                                                   : AcademicTranslate::AiTaskKind::FreeChat,
+                                       pendingImg);
+    if (sent && this->aiPromptEntry) {
+        gtk_entry_set_text(GTK_ENTRY(this->aiPromptEntry), "");
+    }
 }
 
 void AcademicTranslatePopover::resetAiConversation(bool keepContext) {
@@ -4420,6 +4581,10 @@ void AcademicTranslatePopover::ensureDocumentSessionSynced() {
     this->aiContextSnippet.clear();
     this->aiPendingImageB64.clear();
     updateAiThumbPixbuf("");
+    if (this->inkPromptPad) {
+        this->inkPromptPad->clear();
+    }
+    syncAiInkToggleButtonUi();
     this->currentRawText.clear();
     this->currentCleanedText.clear();
     this->currentResultText.clear();
@@ -4488,12 +4653,14 @@ void AcademicTranslatePopover::setAiHistoryTurnForTest(const std::string& role, 
     renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, this->aiTranscriptBuffer, false);
 }
 
-void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
+bool AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
                                                 AcademicTranslate::AiTaskKind taskKind,
                                                 const std::string& imageB64Override,
-                                                const std::string& displayTextOverride) {
+                                                const std::string& displayTextOverride,
+                                                bool isInkPromptTurn,
+                                                const std::string& inkTypedSupplement) {
     ensureDocumentSessionSynced();
-    if (promptText.empty() || !this->control || !this->control->getSettings()) return;
+    if (promptText.empty() || !this->control || !this->control->getSettings()) return false;
     std::string missReason;
     if (!hasUsableAiConfig(&missReason)) {
         this->aiStatusText = missReason;
@@ -4504,7 +4671,7 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
             gtk_widget_show(this->aiTestStatusLabel);
         }
         updateOverlayPlacement();
-        return;
+        return false;
     }
 
     const uint64_t reqEpoch = this->docSwitchEpoch;
@@ -4528,11 +4695,12 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
                 gtk_widget_show(this->aiTestStatusLabel);
             }
             updateOverlayPlacement();
-            return;
+            return false;
         }
     }
 
     this->aiHistory.push_back({"user", promptText, displayTextOverride, img});
+    const size_t userTurnIdx = this->aiHistory.size() - 1;
     // Always clear pending screenshot after validation passes (even on text-only turns like symbol genealogy)
     // so stale captures never leak into follow-up questions.
     if (!this->aiPendingImageB64.empty() || !img.empty()) {
@@ -4599,7 +4767,8 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         }
         appendAiStreamingDelta(this->aiTranscriptBuffer, delta);
     };
-    cbs.onDone = [this, weakAlive, reqEpoch, reqDocKey](const std::string& full, bool) {
+    cbs.onDone = [this, weakAlive, reqEpoch, reqDocKey, isInkPromptTurn, userTurnIdx, inkTypedSupplement](
+                         const std::string& full, bool) {
         auto alive = weakAlive.lock();
         if (!alive || !*alive) return;
         if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
@@ -4607,6 +4776,16 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         this->aiStreamingDraft.clear();
         this->aiStreamingReasoning.clear();
         this->aiLastResponseText = full;
+        if (isInkPromptTurn && userTurnIdx < this->aiHistory.size() && this->aiHistory[userTurnIdx].role == "user") {
+            const std::string recognizedQ = AcademicTranslate::InkPromptPad::extractEchoedQuestionFirstLine(full);
+            if (!recognizedQ.empty()) {
+                this->aiHistory[userTurnIdx].displayText = "✍ " + utf8SafeTruncatePrefix(recognizedQ, 180);
+                this->aiHistory[userTurnIdx].text =
+                        inkTypedSupplement.empty() ? recognizedQ : (recognizedQ + "\n" + inkTypedSupplement);
+                // Release image bytes after successful question recognition so follow-up turns stay text-only.
+                this->aiHistory[userTurnIdx].imagePngBase64.clear();
+            }
+        }
         this->aiHistory.push_back({"assistant", full, {}, {}});
         this->aiStatusText = this->aiSourceBadge.empty() ? "完成" : ("来源：" + this->aiSourceBadge);
         refreshAiStreamingControls();
@@ -4648,6 +4827,7 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
     };
 
     this->engine.startAiChat(std::move(req), std::move(cbs));
+    return true;
 }
 
 void AcademicTranslatePopover::triggerAiDocSummary() {
@@ -5907,8 +6087,23 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
     if (autoSendDefault && hasKey && !pngBase64.empty()) {
         sendAiUserPrompt("请识别并解析截图中的公式、图表或手写演算内容。", AcademicTranslate::AiTaskKind::VisionAsk,
                          pngBase64);
-    } else if (hasKey && this->aiPromptEntry) {
-        gtk_widget_grab_focus(this->aiPromptEntry);
+    } else {
+        bool fromPen = false;
+        if (GdkEvent* curEv = gtk_get_current_event()) {
+            if (GdkDevice* dev = gdk_event_get_source_device(curEv)) {
+                const GdkInputSource src = gdk_device_get_source(dev);
+                fromPen = (src == GDK_SOURCE_PEN || src == GDK_SOURCE_ERASER);
+            }
+            gdk_event_free(curEv);
+        }
+        if (fromPen && currentProviderSupportsVision() && this->inkPromptPad) {
+            this->inkPromptPad->clear();
+            this->inkPromptPad->setVisible(true);
+            syncAiInkToggleButtonUi();
+            updateOverlayPlacement();
+        } else if (hasKey && this->aiPromptEntry) {
+            gtk_widget_grab_focus(this->aiPromptEntry);
+        }
     }
 }
 

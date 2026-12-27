@@ -11,6 +11,7 @@
 
 #include <gtk/gtk.h>
 
+#include "InkPromptPad.h"
 #include "gui/StudioSpring.h"
 #include "model/PageRef.h"
 #include "pdf/base/XojPdfPage.h"
@@ -69,10 +70,12 @@ public:
     /// Shared rich-text Markdown & math formatter used by both AI panel and margin AI sparkle anchor popovers.
     static void populateRichTextBuffer(GtkTextBuffer* buffer, const std::string& text, bool dark,
                                        size_t maxDocPages = 0);
-    void sendAiUserPrompt(const std::string& promptText,
+    bool sendAiUserPrompt(const std::string& promptText,
                           AcademicTranslate::AiTaskKind taskKind = AcademicTranslate::AiTaskKind::FreeChat,
                           const std::string& imageB64Override = {},
-                          const std::string& displayTextOverride = {});
+                          const std::string& displayTextOverride = {},
+                          bool isInkPromptTurn = false,
+                          const std::string& inkTypedSupplement = {});
     void setAiConfigDrawerVisible(bool show);
     void openAiConfigInDrawer();
     void testAiConnectionNow();
@@ -145,6 +148,9 @@ private:
     void scrollTranscriptToEndIfPinned(GtkWidget* scroll, GtkWidget* view, GtkTextBuffer* buffer);
     void refreshAiPageJumpChips(const std::string& latestText);
     void refreshAiStreamingControls();
+    bool currentProviderSupportsVision() const;
+    void syncAiInkToggleButtonUi();
+    void submitAiPromptFromUi();
     void refreshOcrCardUi();
     std::string renderOcrRegionPng(const PageRef& targetPage, const XojPdfRectangle& anchorRect) const;
     void startIndependentOcr(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
@@ -372,8 +378,10 @@ private:
     GtkWidget* aiPageJumpBox = nullptr;
 
     GtkWidget* aiInputRow = nullptr;
+    GtkWidget* aiInkToggleBtn = nullptr;
     GtkWidget* aiPromptEntry = nullptr;
     GtkWidget* aiSendStopBtn = nullptr;
+    std::unique_ptr<AcademicTranslate::InkPromptPad> inkPromptPad;
 
     GtkWidget* aiFooterBox = nullptr;
     GtkWidget* aiCopyBtn = nullptr;

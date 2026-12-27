@@ -47,11 +47,11 @@
 **Xournal++ Studio** is an unofficial Windows fork of [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp) (`1.3.8`) crafted for fluent stylus note-taking, bilingual academic reading, and seamless in-place PDF annotation.
 
 - **In-place Editable PDF**: Save directly back to `.pdf` with standard `/Subtype /Ink` vector strokes (`/BM /Multiply` highlighters) and lossless round-trip highlights, underlines, squigglies, strike-outs, and sticky notes.
-- **Tablet-grade Ink & Compact Layer Cards**: Independent pen/highlighter palettes, Flat/Round highlighter tips with Multiply compositing, 4 pressure curves with zoom-normalized tapering, 4 favorite pen slots (`1–4`), an `11×11` pixel-grid eyedropper (`I`), single-stroke shape recognition, and single-column compact layer cards with lock/visibility icons, opacity sliders (`5%–100%`), blend modes (`Normal / Multiply / Screen`), and a quick `+ New Layer` toolbar action.
+- **Tablet-grade Ink, Selection Ink Halo & Compact Layer Cards**: Independent pen/highlighter palettes, Flat/Round highlighter tips with Multiply compositing, 4 pressure curves with zoom-normalized tapering, 4 favorite pen slots (`1–4`), an `11×11` pixel-grid eyedropper (`I`), single-stroke shape recognition, a **3-layer selection ink halo & screen-down lift shadow** (A8 morphological dilation + 3-pass box blur with highlighter zero-bleed protection and crisp rim ring), and single-column compact layer cards with lock/visibility icons, opacity sliders (`5%–100%`), blend modes (`Normal / Multiply / Screen`), and a quick `+ New Layer` toolbar action.
 - **Single-Column Page Sidebar & Full-Window Page Grid Overview**: Top-left sidebar toggle cycles cleanly through hidden, single-column centered page thumbnails (no horizontal scrollbar), and a full-window gallery overview with `Compact / Standard / Large` zoom tiers (`Ctrl+Scroll`), page organization actions, right-click context menus, and `Esc` exit.
 - **Dual Handwriting / Reader Workspace & Spring Motion Engine**: Instant segmented toggle with per-document memory, two-column aware selection toolbar, hover-activated SmartInk bar, 4 eye-care paper tones, dark mode with automatic mist-grey paper memory, and a frame-rate-independent analytical damped-spring motion system (`60–165 Hz`, liquid sliding capsules with velocity preservation on capsule tracks, tactile stationery press-and-pop, viewfinder citation snap-focus, and `ReduceMotion` support).
 - **Instant 0 ms Local OCR & Cloud Re-OCR**: Four explicit OCR entry points (`Ctrl+Shift+O`, toolbar `+ Insert & Tools`, zero-bleed lasso crop, and scanned-PDF search hint), instant local text-layer extraction with an on-demand **Cloud Re-OCR** button, an `18s` hard async deadline with explicit error reporting, and one-click insertion of editable canvas text boxes.
-- **Multimodal AI Academic Assistant & 70k Offline Dictionary**: Zero-key offline science dictionary (`70,000+` entries), zero-key **Local ACP v1 CLI Agent** backend (auto-detecting local Doubao CLI with dynamic 3-tier routing & strict tool-sandbox isolation), alongside optional OpenAI-compatible multimodal Q&A, document digests with clickable `[↗ P.x]` jumps, and DPAPI-encrypted local API keys.
+- **Multimodal AI Academic Assistant, Stylus Ink-Prompt Pad & 70k Offline Dictionary**: Zero-key offline science dictionary (`70,000+` entries), zero-key **Local ACP v1 CLI Agent** backend (auto-detecting local Doubao CLI with dynamic 3-tier routing & strict tool-sandbox isolation), an embedded **pressure-sensitive stylus InkPromptPad** (tight-cropped dual-zone compositing, ~10–120 extra visual tokens, auto-dehydration into text history, and `TabTip` fallback for text-only providers), alongside optional OpenAI-compatible multimodal Q&A, document digests with clickable `[↗ P.x]` jumps, and DPAPI-encrypted local API keys.
 - **Crash-safe Atomic Save & Native Win10/11 HiDPI UX**: Journaled atomic save transactions (`XOPPTX1`) for `.xopp` and autosave, explicit page-order mappings for in-place PDF rewrites, leaf-locked undo safety, high-refresh scrolling, dynamic DPI scaling (`100%–250%+`), and native Windows 11 Snap Layout flyouts.
 
 </details>
@@ -139,7 +139,7 @@
 - **三大精读工作流**：
   - **全文导读与本页精讲**：自动抽样目录书签、首页、末页及代表页生成结构化导读并附可点击 `[↗ P.x]` 跳转胶囊；纯扫描或手写页自动渲染含笔迹高清图交由视觉模型讲解。
   - **划词随手问**：阅读模式划词浮条点击 `✦ 问 AI`（或按 <kbd>Q</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>），自动挂载文档背景与局部上下文，提供 `讲通俗点 / 推导逻辑 / 举个例子` 快捷追问与流式停止。
-  - **框选公式与手写查错**：按 <kbd>Alt</kbd>+拖拽或点击「框选提问」（单次零键盘模式，<kbd>Esc</kbd> 取消），将 PDF 底图、高亮标记与所有可见手写图层合成在同一张高清 PNG 中（支持空白手写页），提供 `解析公式 / 检查手写 / 提取 LaTeX` 与一键存为本页便签。
+  - **框选公式、手写查错与内嵌压感手写提问板**：按 <kbd>Alt</kbd>+拖拽或点击「框选提问」（单次零键盘模式，<kbd>Esc</kbd> 取消），将 PDF 底图、高亮标记与所有可见手写图层合成在同一张高清图中；使用数位笔框选时**自动展开压感手写提问板**（支持真实压感、笔尾橡皮擦除、自动扩高与 `<2ms` 紧致裁边拼图直发，单句仅增约 `10~120` 视觉 Token，AI 首行回显自动“脱水”为纯文本历史零重复传图；纯文本模型自动兜底唤起 Windows 触摸手写板）。
 - **7 大 AI 接入预设（含免 Key 本地 CLI 智能体）**：内置 **本地 CLI 智能体（ACP v1 · 免 Key）**（支持零捆绑自动探测本机已登录的豆包 CLI 或任意兼容 ACP v1 的 CLI 工具，按任务动态分流快槽 / 推理槽 / 视觉槽，内置只读沙箱与工具白名单隔离防 PDF 提示词注入，提供一键扫码登录入口），以及硅基流动（推荐默认：DeepSeek-V3 + Qwen2.5-VL-72B）、Google Gemini（`gemini-2.5-flash`）、阿里云百炼（`qwen-plus` + `qwen-vl-max`）、DeepSeek 官方（仅文本，发图自动友好拦截提示）、本地 Ollama（免 Key）与自定义 OpenAI 兼容接口；内联配置抽屉支持独立 CLI/HTTP 配置隔离、连通性延迟测试与常见 HTTP 401/402/403/404/429 错误中文诊断。
 
 ---
@@ -155,7 +155,7 @@
 
 ## 下载与快速上手
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v2.1.0-studio-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v2.2.0-studio-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装，已随附 GTK3 / Poppler / QPDF / SQLite / Fontconfig 全部运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选「始终使用」。

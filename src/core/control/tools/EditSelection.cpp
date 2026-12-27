@@ -1079,7 +1079,7 @@ auto EditSelection::getSelectionTypeForPos(double x, double y, double zoom) -> C
  * Paints the selection to cr, with the given zoom factor. The coordinates of cr
  * should be relative to the provided view by getView() (use translateEvent())
  */
-void EditSelection::paintElementsOnly(cairo_t* cr, double zoom) {
+void EditSelection::paintElementsOnly(cairo_t* cr, double zoom, bool disableScreenRecolor) {
     cairo_save(cr);
     if (std::abs(this->rotation) > std::numeric_limits<double>::epsilon()) {
         double rx = (snappedBounds.x + snappedBounds.width / 2) * zoom;
@@ -1088,7 +1088,12 @@ void EditSelection::paintElementsOnly(cairo_t* cr, double zoom) {
         cairo_rotate(cr, this->rotation);
         cairo_translate(cr, -rx, -ry);
     }
-    this->contents->paint(cr, this->x, this->y, this->rotation, this->width, this->height, zoom);
+    if (disableScreenRecolor) {
+        this->contents->paintCleanUnrecolored(cr, this->x, this->y, this->width, this->height, zoom);
+    } else {
+        this->contents->paint(cr, this->x, this->y, this->rotation, this->width, this->height, zoom,
+                              /*withSelectionEffects=*/false);
+    }
     cairo_restore(cr);
 }
 
@@ -1114,11 +1119,29 @@ void EditSelection::paint(cairo_t* cr, double zoom) {
 
         cairo_translate(cr, -rx, -ry);
     }
-    this->contents->paint(cr, x, y, this->rotation, this->width, this->height, zoom);
-
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
     GdkRGBA selectionColor = view->getSelectionColor();
+
+    // Paint subtle workspace veil beneath ink & halo so highlighter center RGB is never tinted.
+    bool darkUi = false;
+    if (this->view && this->view->getXournal() && this->view->getXournal()->getControl()) {
+        if (MainWindow* win = this->view->getXournal()->getControl()->getWindow()) {
+            darkUi = win->isDarkTheme();
+        }
+    }
+    const double rectX = std::min(x, x + width) * zoom;
+    const double rectY = std::min(y, y + height) * zoom;
+    const double rectW = std::abs(width) * zoom;
+    const double rectH = std::abs(height) * zoom;
+    auto applied = GdkRGBA{selectionColor.red, selectionColor.green, selectionColor.blue, darkUi ? 0.020 : 0.015};
+    gdk_cairo_set_source_rgba(cr, &applied);
+    cairo_rectangle(cr, rectX, rectY, rectW, rectH);
+    cairo_fill(cr);
+
+    this->contents->paint(cr, x, y, this->rotation, this->width, this->height, zoom);
+
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
     // set the line always the same size on display
     cairo_set_line_width(cr, 1.4);
@@ -1128,14 +1151,8 @@ void EditSelection::paint(cairo_t* cr, double zoom) {
     Util::cairo_set_dash_from_vector(cr, dashes, 0);
     gdk_cairo_set_source_rgba(cr, &selectionColor);
 
-    cairo_rectangle(cr, std::min(x, x + width) * zoom, std::min(y, y + height) * zoom, std::abs(width) * zoom,
-                    std::abs(height) * zoom);
-
-    cairo_stroke_preserve(cr);
-    // Very subtle 4% veil so artwork colors remain undistorted during editing
-    auto applied = GdkRGBA{selectionColor.red, selectionColor.green, selectionColor.blue, 0.04};
-    gdk_cairo_set_source_rgba(cr, &applied);
-    cairo_fill(cr);
+    cairo_rectangle(cr, rectX, rectY, rectW, rectH);
+    cairo_stroke(cr);
 
     ToolHandler* toolHandler = view->getXournal()->getControl()->getToolHandler();
     if (toolHandler->getToolType() != TOOL_HAND) {

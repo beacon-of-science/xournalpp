@@ -295,7 +295,7 @@ public:
      */
     void paint(cairo_t* cr, double zoom);
     /// Renders only the selected elements (with current transform) without dashed border or handles.
-    void paintElementsOnly(cairo_t* cr, double zoom);
+    void paintElementsOnly(cairo_t* cr, double zoom, bool disableScreenRecolor = false);
 
     /**
      * Gets the selection's bounding box in view coordinates. This takes document zoom

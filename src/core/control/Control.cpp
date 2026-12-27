@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cmath>      // for lround
 #include <cstdio>     // for snprintf
+#include <cstdint>    // for uint32_t
 #include <cstdlib>    // for size_t
+#include <cstring>    // for memcpy
 #include <exception>  // for exce...
 #include <functional>  // for bind
 #include <iterator>    // for end
@@ -3223,8 +3225,8 @@ bool Control::handleEyedropperEvent(GdkEvent* ev) {
     };
 
     // Sample arbitrary WxH region without touching global PdfCache paperTheme, including active EditSelection overlay.
-    auto sampleRegion = [this](double evX, double evY, GdkWindow* evWin, int w, int h, cairo_surface_t* outSurf,
-                               Color& outCenterColor) -> bool {
+    auto sampleRegion = [this](double evX, double evY, [[maybe_unused]] GdkWindow* evWin, int w, int h,
+                               cairo_surface_t* outSurf, Color& outCenterColor) -> bool {
         bool gotColor = false;
         const int halfW = w / 2;
         const int halfH = h / 2;
@@ -3271,39 +3273,25 @@ bool Control::handleEyedropperEvent(GdkEvent* ev) {
 
                         // Overlay active EditSelection so sampling inside selected images/strokes picks true visible color.
                         if (EditSelection* sel = xv->getSelection(); sel && sel->getView() == pv.get()) {
-                            sel->paint(scr, zoom);
+                            sel->paintElementsOnly(scr, zoom, true);
                         }
                         cairo_restore(scr);
                         cairo_surface_flush(outSurf);
                         const unsigned char* pxData = cairo_image_surface_get_data(outSurf);
                         const int stride = cairo_image_surface_get_stride(outSurf);
-                        if (pxData && stride > 0) {
+                        if (pxData && stride > 0 && halfH >= 0 && halfW >= 0 && stride >= (halfW + 1) * 4) {
                             const unsigned char* cpx = pxData + halfH * stride + halfW * 4;
-                            outCenterColor = Color(cpx[2], cpx[1], cpx[0], 0xFFU);
+                            uint32_t px = 0;
+                            std::memcpy(&px, cpx, sizeof(px));
+                            outCenterColor = Color(static_cast<uint8_t>((px >> 16U) & 0xFFU),
+                                                   static_cast<uint8_t>((px >> 8U) & 0xFFU),
+                                                   static_cast<uint8_t>(px & 0xFFU), 0xFFU);
                             gotColor = true;
                         }
                         cairo_destroy(scr);
                         break;
                     }
                 }
-            }
-        }
-        if (!gotColor && evWin && w == 1 && h == 1) {
-            int rx = 0;
-            int ry = 0;
-            gdk_window_get_origin(evWin, &rx, &ry);
-            GdkPixbuf* pb = gdk_pixbuf_get_from_window(gdk_get_default_root_window(),
-                                                       static_cast<gint>(std::lround(rx + evX)),
-                                                       static_cast<gint>(std::lround(ry + evY)), 1, 1);
-            if (!pb) {
-                pb = gdk_pixbuf_get_from_window(evWin, static_cast<gint>(std::lround(evX)),
-                                                static_cast<gint>(std::lround(evY)), 1, 1);
-            }
-            if (pb) {
-                const guchar* px = gdk_pixbuf_get_pixels(pb);
-                outCenterColor = Color(px[0], px[1], px[2], 0xFFU);
-                gotColor = true;
-                g_object_unref(pb);
             }
         }
         return gotColor;

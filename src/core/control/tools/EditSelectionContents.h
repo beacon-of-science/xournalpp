@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <cstdint>  // for uint64_t
 #include <memory>   // for unique_ptr
 #include <utility>  // for pair
 #include <vector>   // for vector
@@ -27,6 +28,7 @@
 #include "util/PointerContainerView.h"       // for PointerContainerView
 #include "util/Rectangle.h"                  // for Rectangle
 #include "util/serializing/Serializable.h"   // for Serializable
+#include "view/SelectionInkEffects.h"        // for SelectionInkEffects
 
 #include "CursorSelectionType.h"  // for CursorSelectionType
 
@@ -138,7 +140,14 @@ public:
     /**
      * paints the selection
      */
-    void paint(cairo_t* cr, double x, double y, double rotation, double width, double height, double zoom);
+    void paint(cairo_t* cr, double x, double y, double rotation, double width, double height, double zoom,
+               bool withSelectionEffects = true);
+
+    /**
+     * Renders selected elements directly without cached buffer, effects, or screen recolor
+     * (used for color-accurate eyedropper sampling).
+     */
+    void paintCleanUnrecolored(cairo_t* cr, double x, double y, double width, double height, double zoom);
 
     /// Applies the transformation to the selected elements, empties the selection and return the modified elements
     InsertionOrder makeMoveEffective(const xoj::util::Rectangle<double>& bounds,
@@ -234,6 +243,10 @@ private:
      * The rendered elements
      */
     cairo_surface_t* crBuffer = nullptr;
+    bool bufferFlipX = false;
+    bool bufferFlipY = false;
+    uint64_t bufferContentRevision = 0;
+    xoj::view::SelectionInkEffects inkEffects;
 
     /**
      * The source id for the rescaling task

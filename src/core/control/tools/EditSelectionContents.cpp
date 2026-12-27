@@ -1,7 +1,8 @@
 #include "EditSelectionContents.h"
 
 #include <algorithm>  // for min, max, transform
-#include <cmath>      // for abs, isnan
+#include <cmath>      // for abs, isnan, floor, lround, isfinite
+#include <cstdint>    // for uint64_t
 #include <iterator>   // for back_insert_iterator
 #include <limits>     // for numeric_limits
 #include <memory>     // for make_unique, __shar...
@@ -13,6 +14,7 @@
 #include "control/settings/Settings.h"            // for Settings
 #include "control/settings/ViewModes.h"
 #include "control/tools/CursorSelectionType.h"    // for CURSOR_SELECTION_TO...
+#include "gui/MainWindow.h"                       // for MainWindow
 #include "gui/PageView.h"                         // for XojPageView
 #include "gui/XournalView.h"                      // for XournalView
 #include "model/Element.h"                        // for Element, Element::I...
@@ -381,6 +383,9 @@ void EditSelectionContents::deleteViewBuffer() {
         cairo_surface_destroy(this->crBuffer);
         this->crBuffer = nullptr;
     }
+    this->bufferFlipX = false;
+    this->bufferFlipY = false;
+    this->inkEffects.clear();
 }
 
 InsertionOrder EditSelectionContents::makeMoveEffective(const xoj::util::Rectangle<double>& bounds,
@@ -517,10 +522,64 @@ void EditSelectionContents::updateContent(Rectangle<double> bounds, Rectangle<do
 /**
  * paints the selection
  */
+void EditSelectionContents::paintCleanUnrecolored(cairo_t* cr, double x, double y, double width, double height,
+                                                  double zoom) {
+    if (!cr || std::abs(this->originalBounds.width) < 1e-9 || std::abs(this->originalBounds.height) < 1e-9 ||
+        std::abs(width) < 1e-9 || std::abs(height) < 1e-9 || zoom <= 0.0 || !std::isfinite(zoom)) {
+        return;
+    }
+    const double tw = std::abs(width) * zoom;
+    const double th = std::abs(height) * zoom;
+    const double fx = width / this->originalBounds.width;
+    const double fy = height / this->originalBounds.height;
+    if (!std::isfinite(tw) || !std::isfinite(th) || !std::isfinite(fx) || !std::isfinite(fy) ||
+        std::abs(fx) < 1e-9 || std::abs(fy) < 1e-9) {
+        return;
+    }
+    const double relX = (this->relativeX == -9999999999) ? x : this->relativeX;
+    const double relY = (this->relativeX == -9999999999) ? y : this->relativeY;
+    const double drawX = std::floor(std::min(x, x + width) * zoom);
+    const double drawY = std::floor(std::min(y, y + height) * zoom);
+    const double dxRel = std::floor(relX * zoom);
+    const double dyRel = std::floor(relY * zoom);
+
+    cairo_save(cr);
+    cairo_translate(cr, drawX, drawY);
+    cairo_translate(cr, fx < 0.0 ? -width * zoom : 0.0, fy < 0.0 ? -height * zoom : 0.0);
+    cairo_scale(cr, fx, fy);
+    cairo_translate(cr, -dxRel, -dyRel);
+    cairo_scale(cr, zoom, zoom);
+
+    xoj::view::ElementContainerView view(this);
+    auto drawCtx = xoj::view::Context::createDefault(cr);
+    if (this->sourcePage) {
+        drawCtx.highlighterOperator = this->sourcePage->getHighlighterOperator();
+    }
+    drawCtx.screenRecolor = std::nullopt;
+    view.draw(drawCtx);
+    cairo_restore(cr);
+}
+
 void EditSelectionContents::paint(cairo_t* cr, double x, double y, double rotation, double width, double height,
-                                  double zoom) {
-    double fx = width / this->originalBounds.width;
-    double fy = height / this->originalBounds.height;
+                                  double zoom, bool withSelectionEffects) {
+    if (!cr || std::abs(this->originalBounds.width) < 1e-9 || std::abs(this->originalBounds.height) < 1e-9 ||
+        std::abs(width) < 1e-9 || std::abs(height) < 1e-9 || zoom <= 0.0 || !std::isfinite(zoom)) {
+        return;
+    }
+
+    const double tw = std::abs(width) * zoom;
+    const double th = std::abs(height) * zoom;
+    if (!std::isfinite(tw) || !std::isfinite(th)) {
+        return;
+    }
+
+    const double fx = width / this->originalBounds.width;
+    const double fy = height / this->originalBounds.height;
+    if (!std::isfinite(fx) || !std::isfinite(fy) || std::abs(fx) < 1e-9 || std::abs(fy) < 1e-9) {
+        return;
+    }
+    const bool wantFlipX = fx < 0.0;
+    const bool wantFlipY = fy < 0.0;
 
     if (this->relativeX == -9999999999) {
         this->relativeX = x;
@@ -531,21 +590,14 @@ void EditSelectionContents::paint(cairo_t* cr, double x, double y, double rotati
         this->rotation = rotation;
     }
 
-    if (this->crBuffer == nullptr) {
-        this->crBuffer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, static_cast<int>(std::abs(width) * zoom),
-                                                    static_cast<int>(std::abs(height) * zoom));
-        cairo_t* cr2 = cairo_create(this->crBuffer);
+    // Validate float bounds before std::lround to prevent UB/overflow into int.
+    const bool oversized = tw > 8192.0 || th > 8192.0 || (tw * th) > 16777216.0;
 
-        int dx = static_cast<int>(this->relativeX * zoom);
-        int dy = static_cast<int>(this->relativeY * zoom);
+    const double drawX = std::floor(std::min(x, x + width) * zoom);
+    const double drawY = std::floor(std::min(y, y + height) * zoom);
 
-        cairo_translate(cr2, fx < 0 ? -width * zoom : 0, fy < 0 ? -height * zoom : 0);
-        cairo_scale(cr2, fx, fy);
-        cairo_translate(cr2, -dx, -dy);
-        cairo_scale(cr2, zoom, zoom);
-
-        xoj::view::ElementContainerView view(this);
-        auto drawCtx = xoj::view::Context::createDefault(cr2);
+    auto makeDrawContext = [this](cairo_t* targetCr) {
+        auto drawCtx = xoj::view::Context::createDefault(targetCr);
         if (this->sourcePage) {
             drawCtx.highlighterOperator = this->sourcePage->getHighlighterOperator();
         }
@@ -556,35 +608,163 @@ void EditSelectionContents::paint(cairo_t* cr, double x, double y, double rotati
                 }
             }
         }
-        view.draw(drawCtx);
+        return drawCtx;
+    };
 
-        cairo_destroy(cr2);
+    auto fallbackVectorDraw = [&]() {
+        cairo_save(cr);
+        const double dxRel = std::floor(this->relativeX * zoom);
+        const double dyRel = std::floor(this->relativeY * zoom);
+        cairo_translate(cr, drawX, drawY);
+        cairo_translate(cr, wantFlipX ? -width * zoom : 0.0, wantFlipY ? -height * zoom : 0.0);
+        cairo_scale(cr, fx, fy);
+        cairo_translate(cr, -dxRel, -dyRel);
+        cairo_scale(cr, zoom, zoom);
+        xoj::view::ElementContainerView view(this);
+        auto drawCtx = makeDrawContext(cr);
+        view.draw(drawCtx);
+        cairo_restore(cr);
+    };
+
+    if (oversized) {
+        if (this->rescaleId) {
+            g_source_remove(this->rescaleId);
+            this->rescaleId = 0;
+        }
+        this->deleteViewBuffer();
+        fallbackVectorDraw();
+        return;
     }
 
-    cairo_save(cr);
+    const int wTarget = std::clamp(static_cast<int>(std::lround(tw)), 1, 8192);
+    const int hTarget = std::clamp(static_cast<int>(std::lround(th)), 1, 8192);
 
-    int wImg = cairo_image_surface_get_width(this->crBuffer);
-    int hImg = cairo_image_surface_get_height(this->crBuffer);
+    // Flip-sign changes must rebuild synchronously so the very first frame never flashes mirrored backwards.
+    if (this->crBuffer != nullptr && (wantFlipX != this->bufferFlipX || wantFlipY != this->bufferFlipY)) {
+        if (this->rescaleId) {
+            g_source_remove(this->rescaleId);
+            this->rescaleId = 0;
+        }
+        this->deleteViewBuffer();
+    }
 
-    int wTarget = static_cast<int>(std::abs(width) * zoom);
-    int hTarget = static_cast<int>(std::abs(height) * zoom);
+    if (this->crBuffer == nullptr) {
+        this->crBuffer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, wTarget, hTarget);
+        if (!this->crBuffer || cairo_surface_status(this->crBuffer) != CAIRO_STATUS_SUCCESS) {
+            this->deleteViewBuffer();
+            fallbackVectorDraw();
+            return;
+        }
+        this->bufferFlipX = wantFlipX;
+        this->bufferFlipY = wantFlipY;
 
-    double sx = static_cast<double>(wTarget) / wImg;
-    double sy = static_cast<double>(hTarget) / hImg;
+        cairo_t* cr2 = cairo_create(this->crBuffer);
+        if (!cr2 || cairo_status(cr2) != CAIRO_STATUS_SUCCESS) {
+            if (cr2) {
+                cairo_destroy(cr2);
+            }
+            this->deleteViewBuffer();
+            fallbackVectorDraw();
+            return;
+        }
+        const double dxRel = std::floor(this->relativeX * zoom);
+        const double dyRel = std::floor(this->relativeY * zoom);
 
-    if (wTarget != wImg || hTarget != hImg || std::abs(rotation) > std::numeric_limits<double>::epsilon()) {
+        cairo_translate(cr2, wantFlipX ? -width * zoom : 0.0, wantFlipY ? -height * zoom : 0.0);
+        cairo_scale(cr2, fx, fy);
+        cairo_translate(cr2, -dxRel, -dyRel);
+        cairo_scale(cr2, zoom, zoom);
+
+        xoj::view::ElementContainerView view(this);
+        auto drawCtx = makeDrawContext(cr2);
+        view.draw(drawCtx);
+
+        const cairo_status_t cr2Status = cairo_status(cr2);
+        cairo_destroy(cr2);
+        if (cr2Status != CAIRO_STATUS_SUCCESS || cairo_surface_status(this->crBuffer) != CAIRO_STATUS_SUCCESS) {
+            this->deleteViewBuffer();
+            fallbackVectorDraw();
+            return;
+        }
+        ++this->bufferContentRevision;
+    }
+
+    const int wImg = std::max(1, cairo_image_surface_get_width(this->crBuffer));
+    const int hImg = std::max(1, cairo_image_surface_get_height(this->crBuffer));
+
+    const double sx = static_cast<double>(wTarget) / static_cast<double>(wImg);
+    const double sy = static_cast<double>(hTarget) / static_cast<double>(hImg);
+
+    // Rotation is applied by cr's transform matrix; scheduling buffer rebuilds on rotation causes an idle-loop storm.
+    if (wTarget != wImg || hTarget != hImg) {
         if (!this->rescaleId) {
             this->rescaleId = g_idle_add(xoj::util::wrap_v<repaintSelection>, this);
         }
-        cairo_scale(cr, sx, sy);
     }
 
-    double dx = static_cast<int>(std::min(x, x + width) * zoom / sx);
-    double dy = static_cast<int>(std::min(y, y + height) * zoom / sy);
+    if (withSelectionEffects) {
+        bool singleOpaqueImage = false;
+        if (this->selected.size() == 1 && this->selected[0] && this->selected[0]->getType() == ELEMENT_IMAGE) {
+            singleOpaqueImage = static_cast<const Image*>(this->selected[0])->getOpacity() >= 0.99;
+        }
 
-    cairo_set_source_surface(cr, this->crBuffer, dx, dy);
+        GdkRGBA selectionColor{0.16, 0.37, 0.81, 1.0};
+        bool darkUiActive = false;
+        Color effectiveBgColor = Colors::white;
+        if (this->sourcePage) {
+            effectiveBgColor = this->sourcePage->getBackgroundColor();
+        }
+        if (this->sourceView) {
+            selectionColor = this->sourceView->getSelectionColor();
+            if (XournalView* xv = this->sourceView->getXournal()) {
+                if (Control* ctrl = xv->getControl()) {
+                    if (MainWindow* win = ctrl->getWindow()) {
+                        darkUiActive = win->isDarkTheme();
+                    }
+                    if (Settings* settings = ctrl->getSettings()) {
+                        const auto& recParams = settings->getRecolorParameters();
+                        if (this->sourcePage && this->sourcePage->getBackgroundType().isPdfPage() &&
+                            !recParams.recolorizeMainView) {
+                            static constexpr Color kPaperColors[4] = {
+                                    Color{0xFFFFFFFFU},
+                                    Color{0xFFFFFEFAU},
+                                    Color{0xFFF8F3E8U},
+                                    Color{0xFFF1F3F5U},
+                            };
+                            const int themeIdx = std::clamp(settings->getReadingPaperTheme(), 0, 3);
+                            if (themeIdx > 0 && effectiveBgColor.red > 245 && effectiveBgColor.green > 245 &&
+                                effectiveBgColor.blue > 245) {
+                                effectiveBgColor = kPaperColors[themeIdx];
+                            }
+                        }
+                        if (recParams.recolorizeMainView) {
+                            effectiveBgColor = recParams.recolor.convertColor(effectiveBgColor);
+                        }
+                    }
+                }
+            }
+        }
+
+        xoj::view::SelectionEffectInput effectIn;
+        effectIn.contentWidthPx = wImg;
+        effectIn.contentHeightPx = hImg;
+        effectIn.flipX = this->bufferFlipX;
+        effectIn.flipY = this->bufferFlipY;
+        effectIn.singleOpaqueImage = singleOpaqueImage;
+        effectIn.contentRevision = this->bufferContentRevision;
+        effectIn.backdrop = xoj::view::SelectionInkEffects::classifyBackdrop(effectiveBgColor, darkUiActive);
+        effectIn.selectionColor = selectionColor;
+
+        if (this->inkEffects.ensureBuilt(this->crBuffer, effectIn)) {
+            this->inkEffects.paintUnderlay(cr, drawX, drawY, sx, sy, rotation, effectIn);
+        }
+    }
+
+    cairo_save(cr);
+    cairo_translate(cr, drawX, drawY);
+    cairo_scale(cr, sx, sy);
+    cairo_set_source_surface(cr, this->crBuffer, 0.0, 0.0);
     cairo_paint(cr);
-
     cairo_restore(cr);
 }
 
