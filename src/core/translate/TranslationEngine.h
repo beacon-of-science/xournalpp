@@ -102,7 +102,7 @@ struct HttpCancelToken {
     bool closed = false;
 };
 
-/// Asynchronous, cancellable, multi-backend translation engine using Windows WinHTTP.
+/// Asynchronous, cancellable, multi-backend translation engine (WinHTTP & local ACP CLI).
 class TranslationEngine {
 public:
     TranslationEngine();

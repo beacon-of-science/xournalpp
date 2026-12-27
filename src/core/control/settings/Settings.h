@@ -431,7 +431,7 @@ public:
     void setMousePanStylusWrite(bool enable);
 
     struct TranslateConfig {
-        std::string provider = "smart_free";  // smart_free|edge_free|offline_local|deepseek|qwen|siliconflow|baidu|youdao|ollama|custom_openai
+        std::string provider = "smart_free";  // smart_free|edge_free|offline_local|deepseek|qwen|siliconflow|baidu|youdao|ollama|local_acp|custom_openai
         std::string lastOnlineProvider = "smart_free";
         std::string targetLang = "简体中文";
         std::string domainGlossary = "eeg_bci";  // eeg_bci|cs_ai|math_phys|general|off
@@ -439,6 +439,7 @@ public:
         bool autoTranslateOnSelect = false;
         bool includePaperContext = true;
         std::string customApiBase = "https://api.deepseek.com/chat/completions";
+        std::string translateCliCommand;
         std::string textModel;
         std::string visionModel;
         std::string llmApiKeyEnc;
@@ -447,11 +448,15 @@ public:
         std::string youdaoAppKey;
         std::string youdaoSecretEnc;
         // Independent AI Academic Assistant configuration (zero-impact on free translate/dict mode)
-        std::string aiProvider = "siliconflow";  // siliconflow|gemini|qwen|deepseek|ollama|custom_openai
+        std::string aiProvider = "siliconflow";  // siliconflow|local_acp|gemini|qwen|deepseek|ollama|custom_openai
         std::string aiApiBase;
         std::string aiTextModel;
         std::string aiVisionModel;
         std::string aiApiKeyEnc;
+        // Isolated local ACP CLI configuration (never cross-contaminates HTTP API base/models)
+        std::string aiCliCommand;
+        std::string aiCliTextModel;
+        std::string aiCliVisionModel;
     };
 
     const TranslateConfig& getTranslateConfig() const;

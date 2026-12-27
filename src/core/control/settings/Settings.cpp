@@ -641,6 +641,8 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->translateConfig.youdaoAppKey = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateYoudaoSecretEnc")) == 0) {
         this->translateConfig.youdaoSecretEnc = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("translateCliCommand")) == 0) {
+        this->translateConfig.translateCliCommand = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantProvider")) == 0) {
         this->translateConfig.aiProvider = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantApiBase")) == 0) {
@@ -651,6 +653,12 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->translateConfig.aiVisionModel = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantApiKeyEnc")) == 0) {
         this->translateConfig.aiApiKeyEnc = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantCliCommand")) == 0) {
+        this->translateConfig.aiCliCommand = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantCliTextModel")) == 0) {
+        this->translateConfig.aiCliTextModel = reinterpret_cast<const char*>(value);
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("aiAssistantCliVisionModel")) == 0) {
+        this->translateConfig.aiCliVisionModel = reinterpret_cast<const char*>(value);
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("highlightPosition")) == 0) {
         this->highlightPosition = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("cursorHighlightColor")) == 0) {
@@ -1034,9 +1042,9 @@ auto Settings::load() -> bool {
 
     xmlFreeDoc(doc);
 
-    // Migrate legacy API-key providers to zero-key smart_free (Edge + local model/glossary)
+    // Migrate legacy API-key providers to zero-key smart_free (Edge + local model/glossary); allow zero-key local_acp
     if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free" &&
-        this->translateConfig.provider != "offline_local") {
+        this->translateConfig.provider != "offline_local" && this->translateConfig.provider != "local_acp") {
         this->translateConfig.provider = "smart_free";
     }
     if (this->translateConfig.domainGlossary.empty() || this->translateConfig.domainGlossary == "general") {
@@ -1136,7 +1144,8 @@ auto Settings::load() -> bool {
     // One-time v6 live translation migration: switch stale offline_local configs back to smart_free online mode
     bool v6TransMigrated = false;
     if (!ms.getBool("studioV6LiveTranslateMigrated", v6TransMigrated) || !v6TransMigrated) {
-        if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free") {
+        if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free" &&
+            this->translateConfig.provider != "local_acp") {
             this->translateConfig.provider = "smart_free";
         }
         this->translateConfig.domainGlossary = "all_science";
@@ -1448,6 +1457,7 @@ void Settings::save() {
         saveProperty((p + "Stabilizer").c_str(), std::to_string(this->favoritePens[i].stabilizerPreset).c_str(), root);
     }
     saveProperty("translateCustomApiBase", this->translateConfig.customApiBase.c_str(), root);
+    saveProperty("translateCliCommand", this->translateConfig.translateCliCommand.c_str(), root);
     saveProperty("translateTextModel", this->translateConfig.textModel.c_str(), root);
     saveProperty("translateVisionModel", this->translateConfig.visionModel.c_str(), root);
     saveProperty("translateLlmApiKeyEnc", this->translateConfig.llmApiKeyEnc.c_str(), root);
@@ -1460,6 +1470,9 @@ void Settings::save() {
     saveProperty("aiAssistantTextModel", this->translateConfig.aiTextModel.c_str(), root);
     saveProperty("aiAssistantVisionModel", this->translateConfig.aiVisionModel.c_str(), root);
     saveProperty("aiAssistantApiKeyEnc", this->translateConfig.aiApiKeyEnc.c_str(), root);
+    saveProperty("aiAssistantCliCommand", this->translateConfig.aiCliCommand.c_str(), root);
+    saveProperty("aiAssistantCliTextModel", this->translateConfig.aiCliTextModel.c_str(), root);
+    saveProperty("aiAssistantCliVisionModel", this->translateConfig.aiCliVisionModel.c_str(), root);
 
     SAVE_BOOL_PROP(disableScrollbarFadeout);
     SAVE_BOOL_PROP(disableAudio);

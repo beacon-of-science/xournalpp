@@ -31,6 +31,7 @@
 #include "model/Text.h"
 #include "model/XojPage.h"
 #include "pdf/base/XojPdfDocument.h"
+#include "translate/AcpCliClient.h"
 #include "translate/DocumentContextExtractor.h"
 #include "translate/LocalAcademicStore.h"
 #include "translate/Win32DpapiSecret.h"
@@ -701,6 +702,8 @@ void AcademicTranslatePopover::prepareForShutdown() {
     this->syncingUi = true;
     this->aiSpeedPresetBox = nullptr;
     this->aiProviderCombo = nullptr;
+    this->aiBaseRowLabel = nullptr;
+    this->aiCliLoginBtn = nullptr;
     stopCardRevealAnim();
     if (this->tabSegTickId != 0) {
         if (this->modeSegBox && GTK_IS_WIDGET(this->modeSegBox) && !gtk_widget_in_destruction(this->modeSegBox)) {
@@ -720,6 +723,7 @@ void AcademicTranslatePopover::prepareForShutdown() {
     }
     this->engine.cancel();
     this->ocrEngine.cancel();
+    AcademicTranslate::AcpCliClient::instance().shutdown();
     AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     disconnectScrollListeners();
     if (this->card && GTK_IS_WIDGET(this->card) && !gtk_widget_in_destruction(this->card)) {
@@ -1964,7 +1968,7 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     }
     gtk_box_pack_start(GTK_BOX(this->aiWelcomeBox), wItemsBox, FALSE, FALSE, 0);
 
-    GtkWidget* wSubHint = gtk_label_new("支持硅基流动、DeepSeek、通义千问、Gemini 或本地 Ollama，密钥仅保存在本机。");
+    GtkWidget* wSubHint = gtk_label_new("支持本地豆包 CLI（免 Key）、硅基流动、DeepSeek、通义千问、Gemini 或本地 Ollama。");
     gtk_label_set_xalign(GTK_LABEL(wSubHint), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(wSubHint), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(wSubHint), "ai-cfg-hint");
@@ -2033,27 +2037,55 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          const char* id = gtk_combo_box_get_active_id(cb);
                          if (!id) return;
                          const auto& p = AcademicTranslate::findAiProviderPreset(id);
-                         gtk_entry_set_placeholder_text(GTK_ENTRY(self->aiBaseEntry), p.defaultBaseUrl);
-                         gtk_entry_set_placeholder_text(GTK_ENTRY(self->aiTextModelEntry), p.defaultTextModel);
-                         gtk_entry_set_placeholder_text(
-                                 GTK_ENTRY(self->aiVisionModelEntry),
-                                 p.supportsVision ? p.defaultVisionModel : "此预设仅支持纯文本");
-                         gtk_widget_set_sensitive(self->aiKeyEntry, p.requiresKey || std::string(p.id) == "custom_openai");
-                         gtk_widget_set_sensitive(self->aiKeyToggleBtn,
-                                                  p.requiresKey || std::string(p.id) == "custom_openai");
-                         if (!p.requiresKey && std::string(p.id) == "ollama") {
-                             gtk_label_set_text(GTK_LABEL(self->aiKeyHintLabel),
-                                                "本地 Ollama 端口免填 Key，需本机已启动 Ollama 服务。");
-                             gtk_widget_show(self->aiKeyHintLabel);
-                         } else if (!p.supportsVision) {
-                             gtk_label_set_text(GTK_LABEL(self->aiKeyHintLabel),
-                                                "提示：DeepSeek 官方接口暂不支持看图；框选公式建议选硅基流动。");
-                             gtk_widget_show(self->aiKeyHintLabel);
-                         } else {
-                             gtk_label_set_text(GTK_LABEL(self->aiKeyHintLabel),
-                                                "密钥采用 Windows DPAPI 本机加密保存，绝不明文落盘。");
-                             gtk_widget_show(self->aiKeyHintLabel);
+                         const std::string newId = p.id ? p.id : "";
+                         if (self->lastShownAiProvider != newId) {
+                             const bool wasCli = (self->lastShownAiProvider == "local_acp");
+                             const bool nowCli = (newId == "local_acp");
+                             if (!self->lastShownAiProvider.empty()) {
+                                 const std::string curBase =
+                                         self->aiBaseEntry ? gtk_entry_get_text(GTK_ENTRY(self->aiBaseEntry)) : "";
+                                 const std::string curText =
+                                         self->aiTextModelEntry
+                                                 ? gtk_entry_get_text(GTK_ENTRY(self->aiTextModelEntry))
+                                                 : "";
+                                 const std::string curVision =
+                                         self->aiVisionModelEntry
+                                                 ? gtk_entry_get_text(GTK_ENTRY(self->aiVisionModelEntry))
+                                                 : "";
+                                 if (wasCli) {
+                                     self->draftCliCommand = curBase;
+                                     self->draftCliTextModel = curText;
+                                     self->draftCliVisionModel = curVision;
+                                 } else {
+                                     self->draftHttpBase = curBase;
+                                     self->draftHttpTextModel = curText;
+                                     self->draftHttpVisionModel = curVision;
+                                 }
+                             }
+                             if (wasCli != nowCli) {
+                                 self->syncingUi = true;
+                                 if (self->aiBaseEntry) {
+                                     gtk_entry_set_text(
+                                             GTK_ENTRY(self->aiBaseEntry),
+                                             nowCli ? self->draftCliCommand.c_str() : self->draftHttpBase.c_str());
+                                 }
+                                 if (self->aiTextModelEntry) {
+                                     gtk_entry_set_text(
+                                             GTK_ENTRY(self->aiTextModelEntry),
+                                             nowCli ? self->draftCliTextModel.c_str()
+                                                    : self->draftHttpTextModel.c_str());
+                                 }
+                                 if (self->aiVisionModelEntry) {
+                                     gtk_entry_set_text(
+                                             GTK_ENTRY(self->aiVisionModelEntry),
+                                             nowCli ? self->draftCliVisionModel.c_str()
+                                                    : self->draftHttpVisionModel.c_str());
+                                 }
+                                 self->syncingUi = false;
+                             }
+                             self->lastShownAiProvider = newId;
                          }
+                         self->applyAiProviderConfigUi(p);
                          if (std::string(p.id) == "custom_openai") {
                              self->aiAdvancedOpen = true;
                              gtk_widget_show(self->aiAdvancedBox);
@@ -2138,7 +2170,7 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     gtk_box_pack_start(GTK_BOX(this->aiConfigBox), this->aiAdvancedToggleBtn, FALSE, FALSE, 0);
 
     this->aiAdvancedBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(4, refWin));
-    auto makeAdvRow = [&](const char* lblText, GtkWidget*& entryOut, const char* placeholder) {
+    auto makeAdvRow = [&](const char* lblText, GtkWidget*& entryOut, const char* placeholder) -> GtkWidget* {
         GtkWidget* r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5, refWin));
         GtkWidget* l = gtk_label_new(lblText);
         gtk_label_set_xalign(GTK_LABEL(l), 0.0f);
@@ -2150,8 +2182,14 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
         gtk_box_pack_start(GTK_BOX(r), l, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(r), entryOut, TRUE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(this->aiAdvancedBox), r, FALSE, FALSE, 0);
+        return l;
     };
-    makeAdvRow("API 地址", this->aiBaseEntry, "留空使用预设默认地址");
+    this->aiBaseRowLabel = makeAdvRow("API 地址", this->aiBaseEntry, "留空使用预设默认地址");
+    g_signal_connect(this->aiBaseRowLabel, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         static_cast<AcademicTranslatePopover*>(sp)->aiBaseRowLabel = nullptr;
+                     }),
+                     this);
     makeAdvRow("文本模型", this->aiTextModelEntry, "留空使用预设默认文本模型");
     makeAdvRow("视觉模型", this->aiVisionModelEntry, "留空使用预设默认视觉模型");
     gtk_widget_show_all(this->aiAdvancedBox);
@@ -2169,6 +2207,46 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          static_cast<AcademicTranslatePopover*>(sp)->testAiConnectionNow();
                      }),
                      this);
+
+    this->aiCliLoginBtn = gtk_button_new_with_label("扫码登录");
+    gtk_button_set_relief(GTK_BUTTON(this->aiCliLoginBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->aiCliLoginBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->aiCliLoginBtn), "ai-chip-btn");
+    gtk_widget_set_tooltip_text(this->aiCliLoginBtn, "打开终端启动豆包 CLI 扫码登录");
+    g_signal_connect(this->aiCliLoginBtn, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         static_cast<AcademicTranslatePopover*>(sp)->aiCliLoginBtn = nullptr;
+                     }),
+                     this);
+    g_signal_connect(this->aiCliLoginBtn, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         const std::string customCmd =
+                                 self->aiBaseEntry ? gtk_entry_get_text(GTK_ENTRY(self->aiBaseEntry)) : "";
+                         std::string err;
+                         const bool ok = AcademicTranslate::AcpCliClient::launchInteractiveLogin(customCmd, err);
+                         if (self->aiTestStatusLabel) {
+                             GtkStyleContext* sc = gtk_widget_get_style_context(self->aiTestStatusLabel);
+                             if (ok) {
+                                 gtk_style_context_remove_class(sc, "status-err");
+                                 gtk_style_context_add_class(sc, "status-ok");
+                                 gtk_label_set_text(GTK_LABEL(self->aiTestStatusLabel),
+                                                    "已打开终端窗口，请用豆包 App 扫码登录后点击「测试连接」。");
+                                 gtk_widget_set_tooltip_text(self->aiTestStatusLabel, nullptr);
+                             } else {
+                                 gtk_style_context_remove_class(sc, "status-ok");
+                                 gtk_style_context_add_class(sc, "status-err");
+                                 const std::string msg = err.empty() ? "无法启动扫码登录终端。" : err;
+                                 gtk_label_set_text(GTK_LABEL(self->aiTestStatusLabel), msg.c_str());
+                                 gtk_widget_set_tooltip_text(self->aiTestStatusLabel, msg.c_str());
+                             }
+                             gtk_widget_show(self->aiTestStatusLabel);
+                         }
+                         self->updateOverlayPlacement();
+                     }),
+                     this);
+    gtk_widget_set_no_show_all(this->aiCliLoginBtn, TRUE);
+    gtk_widget_hide(this->aiCliLoginBtn);
 
     this->aiTestStatusLabel = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(this->aiTestStatusLabel), 0.0f);
@@ -2199,11 +2277,15 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                      this);
 
     gtk_box_pack_start(GTK_BOX(cfgActRow), this->aiTestBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(cfgActRow), this->aiCliLoginBtn, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(cfgActRow), this->aiSaveCfgBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiConfigBox), cfgActRow, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->aiConfigBox), this->aiTestStatusLabel, FALSE, FALSE, 0);
 
     gtk_widget_show_all(this->aiConfigBox);
+    if (this->aiCliLoginBtn) {
+        gtk_widget_hide(this->aiCliLoginBtn);
+    }
     gtk_widget_set_no_show_all(this->aiTestStatusLabel, TRUE);
     gtk_widget_hide(this->aiTestStatusLabel);
     gtk_stack_add_named(GTK_STACK(this->aiSubViewStack), this->aiConfigBox, "config");
@@ -3108,20 +3190,98 @@ void AcademicTranslatePopover::applyPanelModeUi(bool allowTransition) {
     updateOverlayPlacement();
 }
 
+void AcademicTranslatePopover::applyAiProviderConfigUi(const AcademicTranslate::AiProviderPreset& p) {
+    const std::string pid = p.id ? p.id : "";
+    const bool isLocalAcp = (pid == "local_acp");
+    const bool keySens = !isLocalAcp && (p.requiresKey || pid == "custom_openai");
+
+    if (this->aiKeyEntry) {
+        gtk_widget_set_sensitive(this->aiKeyEntry, keySens);
+    }
+    if (this->aiKeyToggleBtn) {
+        gtk_widget_set_sensitive(this->aiKeyToggleBtn, keySens);
+    }
+
+    if (isLocalAcp) {
+        if (this->aiKeyHintLabel) {
+            gtk_label_set_text(
+                    GTK_LABEL(this->aiKeyHintLabel),
+                    "免填 API Key · 自动调用本机已登录的豆包 CLI（或兼容 ACP v1 的本地 CLI），直接消耗账号额度。");
+            gtk_widget_show(this->aiKeyHintLabel);
+        }
+        if (this->aiBaseRowLabel) {
+            gtk_label_set_text(GTK_LABEL(this->aiBaseRowLabel), "CLI 路径");
+        }
+        if (this->aiBaseEntry) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiBaseEntry),
+                                           "留空自动探测本机 doubao CLI；可填自定义 ACP 命令");
+        }
+        if (this->aiTextModelEntry) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiTextModelEntry),
+                                           "留空自动路由（快槽 DeepSeek Flash / 推理 DeepSeek Pro）");
+        }
+        if (this->aiVisionModelEntry) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiVisionModelEntry),
+                                           "留空自动路由（Qwen 4 Max 多模态）");
+        }
+        if (this->aiCliLoginBtn) {
+            gtk_widget_show(this->aiCliLoginBtn);
+        }
+    } else {
+        if (this->aiBaseRowLabel) {
+            gtk_label_set_text(GTK_LABEL(this->aiBaseRowLabel), "API 地址");
+        }
+        if (this->aiBaseEntry) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiBaseEntry), p.defaultBaseUrl);
+        }
+        if (this->aiTextModelEntry) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiTextModelEntry), p.defaultTextModel);
+        }
+        if (this->aiVisionModelEntry) {
+            gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiVisionModelEntry),
+                                           p.supportsVision ? p.defaultVisionModel : "此预设仅支持纯文本");
+        }
+        if (this->aiKeyHintLabel) {
+            if (!p.requiresKey && pid == "ollama") {
+                gtk_label_set_text(GTK_LABEL(this->aiKeyHintLabel),
+                                   "本地 Ollama 端口免填 Key，需本机已启动 Ollama 服务。");
+            } else if (!p.supportsVision) {
+                gtk_label_set_text(GTK_LABEL(this->aiKeyHintLabel),
+                                   "提示：DeepSeek 官方接口暂不支持看图；框选公式建议选硅基流动。");
+            } else {
+                gtk_label_set_text(GTK_LABEL(this->aiKeyHintLabel),
+                                   "密钥采用 Windows DPAPI 本机加密保存，绝不明文落盘。");
+            }
+            gtk_widget_show(this->aiKeyHintLabel);
+        }
+        if (this->aiCliLoginBtn) {
+            gtk_widget_hide(this->aiCliLoginBtn);
+        }
+    }
+}
+
 void AcademicTranslatePopover::syncAiConfigUiFromSettings() {
     if (!this->control || !this->control->getSettings()) return;
     const auto& cfg = this->control->getSettings()->getTranslateConfig();
     const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
 
     this->syncingUi = true;
+    this->draftHttpBase = cfg.aiApiBase;
+    this->draftHttpTextModel = cfg.aiTextModel;
+    this->draftHttpVisionModel = cfg.aiVisionModel;
+    this->draftCliCommand = cfg.aiCliCommand;
+    this->draftCliTextModel = cfg.aiCliTextModel;
+    this->draftCliVisionModel = cfg.aiCliVisionModel;
+    this->lastShownAiProvider = preset.id ? preset.id : "";
+    const bool isLocalAcp = (this->lastShownAiProvider == "local_acp");
+
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(this->aiProviderCombo), preset.id);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiBaseEntry), preset.defaultBaseUrl);
-    gtk_entry_set_text(GTK_ENTRY(this->aiBaseEntry), cfg.aiApiBase.c_str());
-    gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiTextModelEntry), preset.defaultTextModel);
-    gtk_entry_set_text(GTK_ENTRY(this->aiTextModelEntry), cfg.aiTextModel.c_str());
-    gtk_entry_set_placeholder_text(GTK_ENTRY(this->aiVisionModelEntry),
-                                   preset.supportsVision ? preset.defaultVisionModel : "此预设仅支持纯文本");
-    gtk_entry_set_text(GTK_ENTRY(this->aiVisionModelEntry), cfg.aiVisionModel.c_str());
+    gtk_entry_set_text(GTK_ENTRY(this->aiBaseEntry),
+                       isLocalAcp ? this->draftCliCommand.c_str() : this->draftHttpBase.c_str());
+    gtk_entry_set_text(GTK_ENTRY(this->aiTextModelEntry),
+                       isLocalAcp ? this->draftCliTextModel.c_str() : this->draftHttpTextModel.c_str());
+    gtk_entry_set_text(GTK_ENTRY(this->aiVisionModelEntry),
+                       isLocalAcp ? this->draftCliVisionModel.c_str() : this->draftHttpVisionModel.c_str());
 
     std::string plainKey;
     if (!cfg.aiApiKeyEnc.empty() && TranslateCrypto::decryptSecret(cfg.aiApiKeyEnc, plainKey)) {
@@ -3134,16 +3294,7 @@ void AcademicTranslatePopover::syncAiConfigUiFromSettings() {
             gtk_widget_hide(this->aiTestStatusLabel);
         }
     }
-    const bool keySens = preset.requiresKey || std::string(preset.id) == "custom_openai";
-    gtk_widget_set_sensitive(this->aiKeyEntry, keySens);
-    gtk_widget_set_sensitive(this->aiKeyToggleBtn, keySens);
-    if (!preset.requiresKey && std::string(preset.id) == "ollama") {
-        gtk_label_set_text(GTK_LABEL(this->aiKeyHintLabel), "本地 Ollama 端口免填 Key，需本机已启动 Ollama 服务。");
-    } else if (!preset.supportsVision) {
-        gtk_label_set_text(GTK_LABEL(this->aiKeyHintLabel), "提示：DeepSeek 官方接口暂不支持看图；框选公式建议选硅基流动。");
-    } else {
-        gtk_label_set_text(GTK_LABEL(this->aiKeyHintLabel), "密钥采用 Windows DPAPI 本机加密保存，绝不明文落盘。");
-    }
+    applyAiProviderConfigUi(preset);
     if (std::string(preset.id) == "custom_openai") {
         this->aiAdvancedOpen = true;
     }
@@ -3164,13 +3315,46 @@ void AcademicTranslatePopover::refreshAiSpeedPresetsForProvider(const std::strin
     }
     clearContainerChildren(this->aiSpeedPresetBox);
     struct SpeedPresetDef {
-        const char* label;
-        const char* textModel;
-        const char* visionModel;
-        const char* tip;
+        std::string label;
+        std::string textModel;
+        std::string visionModel;
+        std::string tip;
     };
     std::vector<SpeedPresetDef> defs;
-    if (providerId == "siliconflow") {
+    if (providerId == "local_acp") {
+        const auto cachedModels = AcademicTranslate::AcpCliClient::instance().getCachedModels();
+        auto matchModelName = [&cachedModels](const std::vector<const char*>& keywords,
+                                              const char* fallback) -> std::string {
+            for (const auto& m: cachedModels) {
+                const std::string& candidate = !m.name.empty() ? m.name : m.id;
+                if (candidate.empty()) continue;
+                std::string lower;
+                lower.reserve(candidate.size());
+                for (unsigned char c: candidate) {
+                    lower.push_back(static_cast<char>(std::tolower(c)));
+                }
+                bool allMatch = true;
+                for (const char* kw: keywords) {
+                    if (lower.find(kw) == std::string::npos) {
+                        allMatch = false;
+                        break;
+                    }
+                }
+                if (allMatch) {
+                    return candidate;
+                }
+            }
+            return fallback;
+        };
+        const std::string flashModel = matchModelName({"deepseek", "flash"}, "DeepSeek V4.1 Flash");
+        const std::string proModel = matchModelName({"deepseek", "pro"}, "DeepSeek V4 Pro");
+        const std::string visionModel = matchModelName({"qwen", "max"}, "Qwen 4 Max");
+        defs = {
+                {"⚖ 智能自动", "", "", "按任务三槽自动分流，推荐（点「保存配置」生效）"},
+                {"⚡ 极速省流", flashModel, visionModel, "极速响应并节省额度（点「保存配置」生效）"},
+                {"🧠 深度满血", proModel, visionModel, "更强复杂推理与分析（点「保存配置」生效）"},
+        };
+    } else if (providerId == "siliconflow") {
         defs = {
                 {"⚡ 极速秒回", "Qwen/Qwen2.5-72B-Instruct", "Qwen/Qwen2.5-VL-7B-Instruct",
                  "低延迟高吞吐日常问答与极速 OCR（点「保存配置」生效）"},
@@ -3200,10 +3384,10 @@ void AcademicTranslatePopover::refreshAiSpeedPresetsForProvider(const std::strin
     gtk_box_pack_start(GTK_BOX(this->aiSpeedPresetBox), lbl, FALSE, FALSE, 0);
     gtk_widget_show(lbl);
     for (const auto& d: defs) {
-        GtkWidget* b = gtk_button_new_with_label(d.label);
+        GtkWidget* b = gtk_button_new_with_label(d.label.c_str());
         gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(b, FALSE);
-        gtk_widget_set_tooltip_text(b, d.tip);
+        gtk_widget_set_tooltip_text(b, d.tip.c_str());
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "ai-chip-btn");
         struct PresetClickCtx {
             AcademicTranslatePopover* self;
@@ -3231,7 +3415,8 @@ void AcademicTranslatePopover::refreshAiSpeedPresetsForProvider(const std::strin
                         GtkStyleContext* sc = gtk_widget_get_style_context(c->self->aiTestStatusLabel);
                         gtk_style_context_remove_class(sc, "status-err");
                         gtk_style_context_add_class(sc, "status-ok");
-                        const std::string msg = "已填入「" + c->label + "」预设（" + c->textModel +
+                        const std::string detail = c->textModel.empty() ? "自动三槽路由" : c->textModel;
+                        const std::string msg = "已填入「" + c->label + "」预设（" + detail +
                                                 "），点击「保存配置」生效。";
                         gtk_label_set_text(GTK_LABEL(c->self->aiTestStatusLabel), msg.c_str());
                         gtk_widget_show(c->self->aiTestStatusLabel);
@@ -3254,9 +3439,28 @@ void AcademicTranslatePopover::saveAiConfigFromUi() {
     if (const char* pid = gtk_combo_box_get_active_id(GTK_COMBO_BOX(this->aiProviderCombo))) {
         cfg.aiProvider = pid;
     }
-    cfg.aiApiBase = gtk_entry_get_text(GTK_ENTRY(this->aiBaseEntry));
-    cfg.aiTextModel = gtk_entry_get_text(GTK_ENTRY(this->aiTextModelEntry));
-    cfg.aiVisionModel = gtk_entry_get_text(GTK_ENTRY(this->aiVisionModelEntry));
+    const bool isLocalAcp = (cfg.aiProvider == "local_acp");
+    const std::string curBase = this->aiBaseEntry ? gtk_entry_get_text(GTK_ENTRY(this->aiBaseEntry)) : "";
+    const std::string curText =
+            this->aiTextModelEntry ? gtk_entry_get_text(GTK_ENTRY(this->aiTextModelEntry)) : "";
+    const std::string curVision =
+            this->aiVisionModelEntry ? gtk_entry_get_text(GTK_ENTRY(this->aiVisionModelEntry)) : "";
+    if (isLocalAcp) {
+        this->draftCliCommand = curBase;
+        this->draftCliTextModel = curText;
+        this->draftCliVisionModel = curVision;
+        cfg.aiCliCommand = curBase;
+        cfg.aiCliTextModel = curText;
+        cfg.aiCliVisionModel = curVision;
+    } else {
+        this->draftHttpBase = curBase;
+        this->draftHttpTextModel = curText;
+        this->draftHttpVisionModel = curVision;
+        cfg.aiApiBase = curBase;
+        cfg.aiTextModel = curText;
+        cfg.aiVisionModel = curVision;
+    }
+    this->lastShownAiProvider = cfg.aiProvider;
     const std::string rawKey = gtk_entry_get_text(GTK_ENTRY(this->aiKeyEntry));
     if (rawKey.empty()) {
         cfg.aiApiKeyEnc.clear();

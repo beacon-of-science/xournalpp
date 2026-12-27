@@ -120,6 +120,7 @@ private:
     void updateOverlayPlacement();
     void syncModeAndTogglesFromSettings();
     void syncAiConfigUiFromSettings();
+    void applyAiProviderConfigUi(const AcademicTranslate::AiProviderPreset& preset);
     void saveAiConfigFromUi();
     void updateAiProviderChip();
     void refreshAiContextUi();
@@ -198,6 +199,13 @@ private:
     bool aiEditingConfig = false;
     bool aiAdvancedOpen = false;
     bool aiKeyVisible = false;
+    std::string lastShownAiProvider;
+    std::string draftHttpBase;
+    std::string draftHttpTextModel;
+    std::string draftHttpVisionModel;
+    std::string draftCliCommand;
+    std::string draftCliTextModel;
+    std::string draftCliVisionModel;
     bool aiHasActiveContextCard = false;
     bool aiAutoScrollPinned = true;
     bool suppressTranscriptScrollSignal = false;
@@ -329,10 +337,12 @@ private:
     GtkWidget* aiSpeedPresetBox = nullptr;
     GtkWidget* aiAdvancedToggleBtn = nullptr;
     GtkWidget* aiAdvancedBox = nullptr;
+    GtkWidget* aiBaseRowLabel = nullptr;
     GtkWidget* aiBaseEntry = nullptr;
     GtkWidget* aiTextModelEntry = nullptr;
     GtkWidget* aiVisionModelEntry = nullptr;
     GtkWidget* aiTestBtn = nullptr;
+    GtkWidget* aiCliLoginBtn = nullptr;
     GtkWidget* aiTestStatusLabel = nullptr;
     GtkWidget* aiSaveCfgBtn = nullptr;
 

@@ -1063,7 +1063,9 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
             madeTextSelection = !selection->getSelectedText().empty();
             if (madeTextSelection) {
                 const auto& tcfg = control->getSettings()->getTranslateConfig();
-                if (tcfg.autoTranslateOnSelect && control->getWindow()->isReaderMode()) {
+                // Suppress automatic translation on selection for local_acp to avoid bursting CLI account rate limits.
+                const bool suppressAutoCli = (tcfg.provider == "local_acp");
+                if (!suppressAutoCli && tcfg.autoTranslateOnSelect && control->getWindow()->isReaderMode()) {
                     pdfToolbox->hide();
                     auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
                     auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();

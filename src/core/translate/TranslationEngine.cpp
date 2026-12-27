@@ -16,6 +16,7 @@
 
 #include <glib.h>
 
+#include "AcpCliClient.h"
 #include "LocalAcademicStore.h"
 #include "Win32DpapiSecret.h"
 
@@ -45,6 +46,7 @@ const std::vector<ProviderPreset> kPresets = {
         {"youdao", "有道智云 API", "https://openapi.youdao.com/api", "", "", true, false, true},
         {"ollama", "本地 Ollama", "http://127.0.0.1:11434/v1/chat/completions", "qwen2.5:7b", "qwen2.5vl:7b", false,
          true, false},
+        {"local_acp", "本地 CLI 智能体 (ACP · 免 Key)", "", "", "", false, true, false},
         {"custom_openai", "自定义 OpenAI", "https://api.deepseek.com/chat/completions", "deepseek-chat", "", false,
          true, false},
 };
@@ -53,6 +55,7 @@ const std::vector<AiProviderPreset> kAiPresets = {
         {"siliconflow", "硅基流动（推荐 · 单 Key 双模型）", "硅基流动",
          "https://api.siliconflow.cn/v1/chat/completions", "deepseek-ai/DeepSeek-V3",
          "Qwen/Qwen3-VL-32B-Instruct", true, true},
+        {"local_acp", "本地 CLI 智能体（豆包 ACP · 免 Key）", "本地 CLI", "", "", "", true, false},
         {"gemini", "Google Gemini", "Gemini",
          "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-2.5-flash",
          "gemini-2.5-flash", true, true},
@@ -570,15 +573,6 @@ std::string youdaoErrorExplain(const std::string& code) {
     return "有道智云返回错误码：" + code;
 }
 
-#ifdef _WIN32
-using RegisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
-using UnregisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
-
-struct SecretStringGuard {
-    std::string& value;
-    ~SecretStringGuard() { TranslateCrypto::secureZero(value); }
-};
-
 void closeHttpTokenOnce(const std::shared_ptr<HttpCancelToken>& tok) {
     if (!tok) {
         return;
@@ -596,6 +590,70 @@ void closeHttpTokenOnce(const std::shared_ptr<HttpCancelToken>& tok) {
         fn();
     }
 }
+
+std::string normalizeAcpCliCommand(const std::string& raw) {
+    size_t start = 0;
+    size_t end = raw.size();
+    while (start < end && std::isspace(static_cast<unsigned char>(raw[start]))) {
+        ++start;
+    }
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+        --end;
+    }
+    std::string trimmed = raw.substr(start, end - start);
+    if (trimmed.empty()) {
+        return {};
+    }
+    std::string lowerPrefix = trimmed.substr(0, std::min<size_t>(trimmed.size(), 8));
+    std::transform(lowerPrefix.begin(), lowerPrefix.end(), lowerPrefix.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lowerPrefix.rfind("http://", 0) == 0 || lowerPrefix.rfind("https://", 0) == 0) {
+        return {};
+    }
+    return trimmed;
+}
+
+std::function<void(std::function<void()>)> makeAcpCancelBridge(const std::shared_ptr<HttpCancelToken>& tok) {
+    return [tok](std::function<void()> fn) {
+        bool invokeNow = false;
+        {
+            std::lock_guard<std::mutex> lk(tok->mu);
+            if (tok->closed) {
+                invokeNow = true;
+            } else {
+                tok->cancelFn = std::move(fn);
+            }
+        }
+        if (invokeNow && fn) {
+            fn();
+        }
+    };
+}
+
+using UnregisterCancelTokenFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
+
+struct AcpTokenUnregisterGuard {
+    std::shared_ptr<HttpCancelToken> tok;
+    const UnregisterCancelTokenFn& unregisterFn;
+    ~AcpTokenUnregisterGuard() {
+        if (unregisterFn) {
+            unregisterFn(tok);
+        }
+        if (tok) {
+            std::lock_guard<std::mutex> lk(tok->mu);
+            tok->cancelFn = nullptr;
+        }
+    }
+};
+
+#ifdef _WIN32
+using RegisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
+using UnregisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
+
+struct SecretStringGuard {
+    std::string& value;
+    ~SecretStringGuard() { TranslateCrypto::secureZero(value); }
+};
 
 std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
@@ -1550,17 +1608,15 @@ void TranslationEngine::cancel() {
         return;
     }
     this->state->activeGen.fetch_add(1);
-#ifdef _WIN32
     std::shared_ptr<HttpCancelToken> toClose;
     {
         std::lock_guard<std::mutex> lk(this->state->handleMu);
         toClose = std::exchange(this->state->activeHttpToken, nullptr);
     }
     if (toClose) {
-        // Forcefully abort blocking WinHttpReadData exactly once
+        // Forcefully abort blocking WinHTTP / local ACP request exactly once
         closeHttpTokenOnce(toClose);
     }
-#endif
     std::lock_guard<std::mutex> uiLk(this->state->uiMu);
     this->state->pendingReasoningDelta.clear();
     this->state->pendingDelta.clear();
@@ -1736,7 +1792,6 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         const auto& preset = findProviderPreset(req.config.provider);
         const std::string provider = preset.id;
         auto isCancelled = [&]() { return st->activeGen.load() != gen; };
-#ifdef _WIN32
         auto setHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
             if (!tok) return;
             bool closeNow = false;
@@ -1759,7 +1814,6 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 st->activeHttpToken.reset();
             }
         };
-#endif
 
         const bool isVisionReq = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
         const std::string domainId =
@@ -1915,6 +1969,67 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             emitDone(st, gen, fb, false, "离线词块释义");
             return;
 #endif
+        }
+
+        // 0.8 Cross-platform local ACP CLI agent (e.g. Doubao CLI) — zero API key required
+        if (provider == "local_acp") {
+            const bool useVision = isVisionReq;
+            AcpPromptRequest acpReq;
+            acpReq.customCliCommand = normalizeAcpCliCommand(req.config.translateCliCommand);
+            acpReq.explicitModel = useVision ? req.config.visionModel : req.config.textModel;
+            acpReq.tier = useVision ? AcpRouteTier::VisionFast : AcpRouteTier::FastText;
+            acpReq.systemPrompt = buildAcademicSystemPrompt(req, effectiveTarget);
+            acpReq.userPrompt =
+                    useVision ? "请识别并解析这张学术 PDF 截图中的公式/内容。" : buildAcademicUserContent(req);
+            acpReq.imageBase64 = useVision ? req.visionPngBase64 : "";
+            acpReq.timeoutMs = useVision ? 45000 : 90000;
+
+            auto tok = std::make_shared<HttpCancelToken>();
+            setHandle(tok);
+            AcpTokenUnregisterGuard tokGuard{tok, unsetHandle};
+
+            std::string resolvedLabel;
+            AcpStreamCallbacks cbs;
+            cbs.onModelResolved = [&](const std::string& badge) {
+                if (!badge.empty()) {
+                    resolvedLabel = badge;
+                    emitSourceInfo(st, gen, "本地 CLI · " + badge);
+                }
+            };
+            cbs.onTextDelta = [&](const std::string& delta) {
+                if (!delta.empty()) {
+                    emitDelta(st, gen, delta);
+                }
+            };
+
+            std::string outFull;
+            std::string outResolvedModel;
+            std::string outErr;
+            bool outNeedsCfg = false;
+            const bool ok = AcpCliClient::instance().runPrompt(acpReq, cbs, isCancelled, makeAcpCancelBridge(tok),
+                                                               outFull, outResolvedModel, outErr, outNeedsCfg);
+            if (isCancelled()) {
+                return;
+            }
+            if (!ok) {
+                emitError(st, gen, outErr.empty() ? "本地 CLI 调用失败，请检查配置与登录状态。" : outErr, outNeedsCfg);
+                return;
+            }
+            if (outFull.empty()) {
+                emitError(st, gen, "本地 CLI 未返回有效译文。", false);
+                return;
+            }
+            const std::string finalModel = !outResolvedModel.empty() ? outResolvedModel : resolvedLabel;
+            const std::string badge =
+                    !finalModel.empty() ? ("本地 CLI · " + finalModel) : std::string(preset.displayName);
+            if (!isVisionReq && req.config.enableLocalCache) {
+                LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, badge, domainId, outFull);
+            }
+            const bool usedCtx = req.config.includePaperContext &&
+                                 (!req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty() ||
+                                  !req.context.glossary.empty());
+            emitDone(st, gen, outFull, usedCtx, badge);
+            return;
         }
 
 #ifndef _WIN32
@@ -2381,10 +2496,6 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
 
     auto st = this->state;
     spawnWorker([st, gen, req = std::move(req)]() mutable {
-#ifndef _WIN32
-        emitError(st, gen, "当前构建环境暂未启用 WinHTTP/libcurl 网络传输。", false);
-        return;
-#else
         const auto& preset = findAiProviderPreset(req.config.aiProvider);
         auto isCancelled = [&]() { return st->activeGen.load() != gen; };
         auto setHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
@@ -2409,6 +2520,257 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                 st->activeHttpToken.reset();
             }
         };
+
+        // Cross-platform local ACP CLI agent (e.g. Doubao CLI) — zero API key required
+        if (std::string(preset.id) == "local_acp") {
+            const std::string cliCmd = normalizeAcpCliCommand(req.config.aiCliCommand);
+
+            if (req.taskKind == AiTaskKind::ConnectionTest) {
+                const AcpCliStatus acpStatus = AcpCliClient::instance().probeStatus(cliCmd, true);
+                if (isCancelled()) return;
+                if (!acpStatus.binaryFound || !acpStatus.loggedIn) {
+                    std::string err = acpStatus.statusMessage;
+                    if (err.empty()) {
+                        err = !acpStatus.binaryFound
+                                      ? "未检测到本机 doubao CLI，请先安装或在「CLI 路径」填写自定义 ACP 命令。"
+                                      : "本地 CLI 尚未登录，请点击「扫码登录」后再测试连接。";
+                    }
+                    emitError(st, gen, err, true);
+                    return;
+                }
+                const auto slotOrAuto = [](const std::string& s) -> std::string { return s.empty() ? "自动" : s; };
+                std::ostringstream okMsg;
+                okMsg << "✓ 本地 CLI 已就绪（" << (acpStatus.versionText.empty() ? "ACP" : acpStatus.versionText)
+                      << " · " << acpStatus.models.size() << " 个模型）\n快槽："
+                      << slotOrAuto(acpStatus.resolvedFastModel) << " · 推理："
+                      << slotOrAuto(acpStatus.resolvedProModel) << " · 视觉："
+                      << slotOrAuto(acpStatus.resolvedVisionModel);
+                emitDone(st, gen, okMsg.str(), false, preset.shortLabel);
+                return;
+            }
+
+            size_t lastUserTurnIdx = std::string::npos;
+            for (size_t i = 0; i < req.history.size(); ++i) {
+                if (req.history[i].role != "assistant") {
+                    lastUserTurnIdx = i;
+                }
+            }
+            bool currentTurnHasImage =
+                    (lastUserTurnIdx != std::string::npos && !req.history[lastUserTurnIdx].imagePngBase64.empty());
+
+            // Two-stage Map-Reduce pipeline for long-document deep summary via local ACP
+            if (req.taskKind == AiTaskKind::DocDeepSummary && req.deepChunks.size() >= 2) {
+                const size_t totalChunks = req.deepChunks.size();
+                const size_t totalPages = req.docTotalPages;
+                size_t cumAnalyzed = 0;
+                std::vector<std::string> chunkNotes;
+                chunkNotes.reserve(totalChunks);
+
+                const std::string mapSys =
+                        "你是严谨的学术文献研读助手。请严格依据本段原文（`=== [P.x] ===`），用 3～5 条精炼中文要点总结核心论点、方法/公式与结论。每条要点末尾务必附上原文真实出现的 `[P.x]` 页码锚点，严禁编造未出现的页码。";
+
+                for (size_t ci = 0; ci < totalChunks; ++ci) {
+                    if (isCancelled()) return;
+                    const auto& ch = req.deepChunks[ci];
+                    cumAnalyzed += ch.analyzedPages;
+                    emitSourceInfo(st, gen,
+                                   "深度导读：正在研读第 " + std::to_string(ci + 1) + "/" +
+                                           std::to_string(totalChunks) + " 部分（P." + std::to_string(ch.startPage1) +
+                                           "–" + std::to_string(ch.endPage1) + "，累计 " + std::to_string(cumAnalyzed) +
+                                           "/" + std::to_string(totalPages) + " 页）…");
+
+                    AcpPromptRequest mapReq;
+                    mapReq.customCliCommand = cliCmd;
+                    mapReq.explicitModel = req.config.aiCliTextModel;
+                    mapReq.tier = AcpRouteTier::FastText;
+                    mapReq.systemPrompt = mapSys;
+                    mapReq.userPrompt = ch.text;
+                    mapReq.timeoutMs = 90000;
+
+                    auto mapTok = std::make_shared<HttpCancelToken>();
+                    setHandle(mapTok);
+                    AcpTokenUnregisterGuard mapGuard{mapTok, unsetHandle};
+
+                    std::string note;
+                    std::string mapResolvedModel;
+                    std::string mapErr;
+                    bool mapNeedsCfg = false;
+                    const bool mapOk = AcpCliClient::instance().runPrompt(
+                            mapReq, AcpStreamCallbacks{}, isCancelled, makeAcpCancelBridge(mapTok), note,
+                            mapResolvedModel, mapErr, mapNeedsCfg);
+                    if (isCancelled()) return;
+                    if (!mapOk) {
+                        emitError(st, gen,
+                                  "深度导读第 " + std::to_string(ci + 1) + " 部分失败：" +
+                                          (mapErr.empty() ? "本地 CLI 调用异常。" : mapErr),
+                                  mapNeedsCfg);
+                        return;
+                    }
+                    if (note.empty()) {
+                        emitError(st, gen, "深度导读第 " + std::to_string(ci + 1) + " 部分未返回有效摘要内容。", false);
+                        return;
+                    }
+                    chunkNotes.push_back("### " + ch.title + "（P." + std::to_string(ch.startPage1) + "–" +
+                                         std::to_string(ch.endPage1) + "，已分析 " + std::to_string(ch.analyzedPages) +
+                                         " 页）\n" + note);
+                }
+
+                if (isCancelled()) return;
+                emitSourceInfo(st, gen,
+                               "深度导读：正在生成全篇综合报告（已覆盖 " + std::to_string(cumAnalyzed) + "/" +
+                                       std::to_string(totalPages) + " 页）…");
+
+                std::ostringstream reduceUser;
+                reduceUser << "文档总页数：" << totalPages << "，累计实际精读页数：" << cumAnalyzed << "\n";
+                if (!req.paperOverview.empty()) {
+                    reduceUser << "=== 目录结构 ===\n" << utf8SafeTruncate(req.paperOverview, 3000) << "\n\n";
+                }
+                reduceUser << "以下为全部章节的分段研读笔记，请整合成结构清晰的全篇深度导读：\n\n";
+                for (const auto& n: chunkNotes) {
+                    reduceUser << n << "\n\n";
+                }
+                req.history.clear();
+                req.history.push_back({"user", reduceUser.str(), {}, {}});
+                lastUserTurnIdx = 0;
+                currentTurnHasImage = false;
+                req.docAnalyzedPages = cumAnalyzed;
+            }
+
+            const bool isVisionOcr = (req.taskKind == AiTaskKind::VisionOcr);
+            AcpRouteTier tier = AcpRouteTier::ProReasoning;
+            int timeoutMs = 120000;
+            std::string explicitModel = req.config.aiCliTextModel;
+            if (isVisionOcr) {
+                tier = AcpRouteTier::VisionFast;
+                timeoutMs = 35000;
+                explicitModel = req.config.aiCliVisionModel;
+            } else if (req.taskKind == AiTaskKind::VisionAsk || req.taskKind == AiTaskKind::ScannedDocVisionSummary ||
+                       currentTurnHasImage) {
+                tier = AcpRouteTier::VisionDeep;
+                timeoutMs = 120000;
+                explicitModel = req.config.aiCliVisionModel;
+            } else if (req.taskKind == AiTaskKind::SelectionExplain) {
+                tier = AcpRouteTier::FastText;
+                timeoutMs = 90000;
+                explicitModel = req.config.aiCliTextModel;
+            }
+
+            const std::string sysPrompt = buildAiSystemPrompt(
+                    req.taskKind, isVisionOcr ? "" : req.paperOverview, isVisionOcr ? "" : req.contextSnippet);
+
+            std::string userPrompt;
+            if (isVisionOcr) {
+                // Strict OCR privacy boundary: never attach paperOverview, contextSnippet, or prior turns
+                if (lastUserTurnIdx != std::string::npos && !req.history[lastUserTurnIdx].text.empty()) {
+                    userPrompt = req.history[lastUserTurnIdx].text;
+                } else {
+                    userPrompt = "请严格识别截图中的全部文字并直接输出正文。";
+                }
+            } else {
+                size_t histStartIdx = req.history.size() > 12 ? (req.history.size() - 12) : 0;
+                while (histStartIdx < req.history.size() && req.history[histStartIdx].role == "assistant") {
+                    ++histStartIdx;
+                }
+                const size_t turnCount = req.history.size() > histStartIdx ? (req.history.size() - histStartIdx) : 0;
+                std::ostringstream histOss;
+                for (size_t i = histStartIdx; i < req.history.size(); ++i) {
+                    const auto& turn = req.history[i];
+                    const bool isAssistant = (turn.role == "assistant");
+                    std::string content;
+                    if (!isAssistant && !turn.imagePngBase64.empty() && (!currentTurnHasImage || i != lastUserTurnIdx)) {
+                        content = "[历史选区截图]\n" + turn.text;
+                    } else if (!isAssistant && i < lastUserTurnIdx && turn.text.size() > 1200) {
+                        const std::string tag =
+                                !turn.displayText.empty() ? turn.displayText : std::string("历史文档分析");
+                        content = "[已完成请求] " + tag + "\n摘录：" + utf8SafeTruncate(turn.text, 600) + " …";
+                    } else {
+                        content = turn.text;
+                    }
+                    if (turnCount == 1 && !isAssistant) {
+                        histOss << content;
+                    } else {
+                        if (i > histStartIdx) {
+                            histOss << "\n\n";
+                        }
+                        histOss << (isAssistant ? "【助手】\n" : "【用户】\n") << content;
+                    }
+                }
+                userPrompt = histOss.str();
+            }
+
+            AcpPromptRequest acpReq;
+            acpReq.customCliCommand = cliCmd;
+            acpReq.explicitModel = explicitModel;
+            acpReq.tier = tier;
+            acpReq.systemPrompt = sysPrompt;
+            acpReq.userPrompt = userPrompt;
+            acpReq.imageBase64 = currentTurnHasImage ? req.history[lastUserTurnIdx].imagePngBase64 : "";
+            acpReq.timeoutMs = timeoutMs;
+
+            const std::string coverageSuffix =
+                    (req.docTotalPages > 0 &&
+                     (req.taskKind == AiTaskKind::DocSummary || req.taskKind == AiTaskKind::DocDeepSummary))
+                            ? (" · 已覆盖 " + std::to_string(req.docAnalyzedPages) + "/" +
+                               std::to_string(req.docTotalPages) + " 页")
+                            : "";
+
+            auto tok = std::make_shared<HttpCancelToken>();
+            setHandle(tok);
+            AcpTokenUnregisterGuard tokGuard{tok, unsetHandle};
+
+            std::string resolvedLabel;
+            bool notifiedThinking = false;
+            bool gotText = false;
+            AcpStreamCallbacks cbs;
+            cbs.onModelResolved = [&](const std::string& badge) {
+                if (!badge.empty()) {
+                    resolvedLabel = badge;
+                    emitSourceInfo(st, gen, "本地 CLI · " + badge);
+                }
+            };
+            cbs.onReasoningDelta = [&](const std::string& thoughtDelta) {
+                if (thoughtDelta.empty() || gotText) {
+                    return;
+                }
+                if (!notifiedThinking) {
+                    notifiedThinking = true;
+                    emitSourceInfo(st, gen, "💭 思考推理中…");
+                }
+                emitReasoningDelta(st, gen, thoughtDelta);
+            };
+            cbs.onTextDelta = [&](const std::string& textDelta) {
+                if (!textDelta.empty()) {
+                    gotText = true;
+                    emitDelta(st, gen, textDelta);
+                }
+            };
+
+            std::string fullText;
+            std::string outResolvedModel;
+            std::string outErr;
+            bool outNeedsCfg = false;
+            const bool ok = AcpCliClient::instance().runPrompt(acpReq, cbs, isCancelled, makeAcpCancelBridge(tok),
+                                                               fullText, outResolvedModel, outErr, outNeedsCfg);
+            if (isCancelled()) return;
+            if (!ok) {
+                emitError(st, gen, outErr.empty() ? "本地 CLI 调用失败。" : outErr, outNeedsCfg);
+                return;
+            }
+            if (fullText.empty()) {
+                emitError(st, gen, "未收到有效 AI 回复，请检查本地 CLI 状态与模型配置。", false);
+                return;
+            }
+            const std::string finalModel =
+                    !outResolvedModel.empty() ? outResolvedModel : (!resolvedLabel.empty() ? resolvedLabel : "ACP");
+            const std::string activeBadge = "本地 CLI · " + finalModel + coverageSuffix;
+            emitDone(st, gen, fullText, true, activeBadge);
+            return;
+        }
+
+#ifndef _WIN32
+        emitError(st, gen, "当前构建环境暂未启用 WinHTTP/libcurl 网络传输。", false);
+        return;
+#else
 
         std::string apiKey;
         SecretStringGuard keyGuard{apiKey};
