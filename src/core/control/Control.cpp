@@ -2046,6 +2046,7 @@ void Control::openFileWithoutSavingTheCurrentDocument(fs::path filepath, bool at
                             } else {
                                 std::error_code rmErr;
                                 fs::remove(autosavePath, rmErr);
+                                fs::remove(fs::path{autosavePath} += ".bg.pdf", rmErr);
                                 proceedOpen();
                             }
                         });
@@ -2814,37 +2815,34 @@ void Control::saveImpl(bool saveAs, std::function<void(bool)> callback) {
     fs::path filepath = this->doc->getFilepath();
     this->doc->unlock_shared();
 
-    auto doSave = [ctrl = this, cb = std::move(callback)]() {
+    auto doSave = [ctrl = this, cb = std::move(callback)](fs::path targetPath = {}) {
         // clear selection before saving
         ctrl->clearSelectionEndText();
 
-        auto* job = new SaveJob(ctrl, std::move(cb));
+        auto* job = new SaveJob(ctrl, std::move(cb), std::move(targetPath));
         ctrl->scheduler->addJob(job, JOB_PRIORITY_URGENT);
         job->unref();
     };
 
     if (saveAs || filepath.empty()) {
-        // No need to backup the old saved file, as there is none
-        this->doc->lock_shared();
-        this->doc->setCreateBackupOnSave(false);
-        auto suggestedPath = this->doc->createSaveFoldername(this->settings->getLastSavePath());
-        if (!filepath.empty()) {
-            fs::path name = filepath.filename();
-            Util::clearExtensions(name, ".pdf");
-            suggestedPath /= name;
-        } else {
-            suggestedPath /= this->doc->createSaveFilename(Document::PDF, this->settings->getDefaultSaveName(),
-                                                           this->settings->getDefaultPdfExportName());
+        fs::path suggestedPath;
+        {
+            std::shared_lock<Document> lock(*this->doc);
+            suggestedPath = this->doc->createSaveFoldername(this->settings->getLastSavePath());
+            if (!filepath.empty()) {
+                fs::path name = filepath.filename();
+                Util::clearExtensions(name, ".pdf");
+                suggestedPath /= name;
+            } else {
+                suggestedPath /= this->doc->createSaveFilename(Document::PDF, this->settings->getDefaultSaveName(),
+                                                               this->settings->getDefaultPdfExportName());
+            }
         }
-        this->doc->unlock_shared();
         xoj::SaveExportDialog::showSaveFileDialog(getGtkWindow(), settings, std::move(suggestedPath),
                                                   [doSave = std::move(doSave), ctrl = this](std::optional<fs::path> p) {
                                                       if (p && !p->empty()) {
                                                           ctrl->settings->setLastSavePath(p->parent_path());
-                                                          ctrl->doc->lock();
-                                                          ctrl->doc->setFilepath(std::move(p.value()));
-                                                          ctrl->doc->unlock();
-                                                          doSave();
+                                                          doSave(std::move(p.value()));
                                                       }
                                                   });
     } else {

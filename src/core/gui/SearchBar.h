@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -100,4 +101,7 @@ private:
     size_t occurrences = 0;
     bool caseSensitive = false;
     bool searchActive = false;
+
+    std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
+    std::vector<guint> focusRetrySourceIds;
 };

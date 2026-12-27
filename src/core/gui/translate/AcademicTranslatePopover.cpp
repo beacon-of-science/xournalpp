@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <ctime>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <set>
+#include <shared_mutex>
 #include <sstream>
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -14,6 +17,7 @@
 #include "control/Control.h"
 #include "control/ScrollHandler.h"
 #include "control/settings/Settings.h"
+#include "control/tools/EditSelection.h"
 #include "gui/DpiScale.h"
 #include "gui/MainWindow.h"
 #include "gui/PageView.h"
@@ -33,6 +37,7 @@
 #include "undo/InsertUndoAction.h"
 #include "undo/StickyNoteUndoAction.h"
 #include "undo/UndoRedoHandler.h"
+#include "view/DocumentView.h"
 
 namespace {
 
@@ -659,6 +664,7 @@ void AcademicTranslatePopover::prepareForShutdown() {
         this->lookupDebounceId = 0;
     }
     this->engine.cancel();
+    this->ocrEngine.cancel();
     AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     disconnectScrollListeners();
     if (this->card && GTK_IS_WIDGET(this->card) && !gtk_widget_in_destruction(this->card)) {
@@ -724,6 +730,12 @@ void AcademicTranslatePopover::animateFloatingCardShow() {
             this->card,
             +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
                 auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                if (self->pinnedRight) {
+                    self->cardRevealProgress = 1.0;
+                    self->cardAnimTickId = 0;
+                    gtk_widget_set_opacity(w, 1.0);
+                    return G_SOURCE_REMOVE;
+                }
                 const double ms = static_cast<double>(g_get_monotonic_time() - self->cardAnimStartUs) / 1000.0;
                 const double rawT = std::clamp(ms / 130.0, 0.0, 1.0);
                 const double inv = 1.0 - rawT;
@@ -762,6 +774,12 @@ void AcademicTranslatePopover::animateFloatingCardHide() {
             this->card,
             +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
                 auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                if (self->pinnedRight) {
+                    self->cardRevealProgress = 1.0;
+                    self->cardAnimTickId = 0;
+                    gtk_widget_set_opacity(w, 1.0);
+                    return G_SOURCE_REMOVE;
+                }
                 const double ms = static_cast<double>(g_get_monotonic_time() - self->cardAnimStartUs) / 1000.0;
                 const double rawT = std::clamp(ms / 100.0, 0.0, 1.0);
                 const double inv = 1.0 - rawT;
@@ -2278,9 +2296,14 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                      G_CALLBACK(+[](GtkButton*, gpointer sp) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
                          std::string pendingImg = self->aiPendingImageB64;
-                         self->sendAiUserPrompt(
-                                 "请忠实提取截图中的全部印刷与手写文字，保持原始段落换行，不要添加任何开场白或多余解释。",
-                                 AcademicTranslate::AiTaskKind::VisionOcr, pendingImg, "OCR 提取文字");
+                         std::string fallbackTxt = self->currentRawText;
+                         const size_t pIdx = self->currentPageIdx;
+                         const size_t pdfNr = self->currentPdfPageNr;
+                         const XojPdfRectangle rect = self->currentAnchorRect;
+                         self->aiPendingImageB64.clear();
+                         self->updateAiThumbPixbuf("");
+                         self->refreshAiContextUi();
+                         self->startIndependentOcr(pIdx, pdfNr, pendingImg, fallbackTxt, rect);
                      }),
                      this),
             TRUE, TRUE, 0);
@@ -2328,6 +2351,196 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     gtk_box_pack_start(GTK_BOX(this->aiContextBox), this->aiVisionPreviewBox, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->aiContextBox, FALSE, FALSE, 0);
+
+    // 2.5 Independent OCR result card (never clears or interrupts ongoing AI multi-turn chat)
+    this->ocrCardBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(5, refWin));
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrCardBox), "ai-sel-quote-box");
+
+    GtkWidget* ocrHdrRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4, refWin));
+    GtkWidget* ocrTitleLbl = gtk_label_new("⛶ OCR 提取结果");
+    gtk_label_set_xalign(GTK_LABEL(ocrTitleLbl), 0.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(ocrTitleLbl), "ai-user-badge");
+    gtk_box_pack_start(GTK_BOX(ocrHdrRow), ocrTitleLbl, FALSE, FALSE, 0);
+
+    this->ocrStatusLabel = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(this->ocrStatusLabel), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(this->ocrStatusLabel), PANGO_ELLIPSIZE_END);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrStatusLabel), "translate-source-meta");
+    gtk_box_pack_start(GTK_BOX(ocrHdrRow), this->ocrStatusLabel, TRUE, TRUE, 0);
+
+    this->ocrReflowBtn = gtk_button_new_with_label("整理断行");
+    gtk_button_set_relief(GTK_BUTTON(this->ocrReflowBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->ocrReflowBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->ocrReflowBtn, "按需合并 PDF 跨行断句，或切回保留原始换行");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrReflowBtn), "translate-footer-btn");
+    auto onOcrReflow = +[](GtkButton*, gpointer sp) {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        if (self->ocrRawText.empty()) return;
+        self->ocrShowingCleaned = !self->ocrShowingCleaned;
+        self->ocrResultText = self->ocrShowingCleaned
+                                      ? AcademicTranslate::cleanAcademicText(self->ocrRawText).cleanedText
+                                      : self->ocrRawText;
+        self->refreshOcrCardUi();
+    };
+    g_signal_connect(this->ocrReflowBtn, "clicked", G_CALLBACK(onOcrReflow), this);
+    gtk_box_pack_end(GTK_BOX(ocrHdrRow), this->ocrReflowBtn, FALSE, FALSE, 0);
+
+    GtkWidget* ocrCloseBtn = gtk_button_new_with_label("×");
+    gtk_button_set_relief(GTK_BUTTON(ocrCloseBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(GTK_WIDGET(ocrCloseBtn), FALSE);
+    gtk_widget_set_tooltip_text(ocrCloseBtn, "关闭 OCR 结果卡片（不影响下方 AI 对话）");
+    gtk_style_context_add_class(gtk_widget_get_style_context(ocrCloseBtn), "translate-footer-btn");
+    auto onOcrClose = +[](GtkButton*, gpointer sp) {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        self->ocrEngine.cancel();
+        self->ocrActive = false;
+        self->ocrRunning = false;
+        self->ocrSourcePage.reset();
+        self->ocrPendingImageB64.clear();
+        self->ocrStatusTooltip.clear();
+        self->applyPanelModeUi();
+        self->refreshOcrCardUi();
+        self->updateOverlayPlacement();
+    };
+    g_signal_connect(ocrCloseBtn, "clicked", G_CALLBACK(onOcrClose), this);
+    gtk_box_pack_end(GTK_BOX(ocrHdrRow), ocrCloseBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->ocrCardBox), ocrHdrRow, FALSE, FALSE, 0);
+
+    GtkWidget* ocrScroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ocrScroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(ocrScroll), StudioDpi::dp(58, refWin));
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ocrScroll), StudioDpi::dp(150, refWin));
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(ocrScroll), TRUE);
+    this->ocrResultView = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(this->ocrResultView), FALSE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(this->ocrResultView), GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(this->ocrResultView), FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrResultView), "ai-transcript-view");
+    this->ocrResultBuffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(this->ocrResultView));
+    gtk_container_add(GTK_CONTAINER(ocrScroll), this->ocrResultView);
+    gtk_box_pack_start(GTK_BOX(this->ocrCardBox), ocrScroll, FALSE, FALSE, 0);
+
+    GtkWidget* ocrBtnRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4, refWin));
+    this->ocrCopyBtn = gtk_button_new_with_label("复制");
+    gtk_button_set_relief(GTK_BUTTON(this->ocrCopyBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->ocrCopyBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrCopyBtn), "translate-footer-btn");
+    auto onOcrCopy = +[](GtkButton*, gpointer sp) {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        if (!self->ocrResultText.empty()) {
+            gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), self->ocrResultText.c_str(),
+                                   static_cast<gint>(self->ocrResultText.size()));
+            self->ocrStatusText = "已复制 OCR 文本";
+            self->refreshOcrCardUi();
+        }
+    };
+    g_signal_connect(this->ocrCopyBtn, "clicked", G_CALLBACK(onOcrCopy), this);
+    gtk_box_pack_start(GTK_BOX(ocrBtnRow), this->ocrCopyBtn, FALSE, FALSE, 0);
+
+    this->ocrSendToAiBtn = gtk_button_new_with_label("发往 AI 追问");
+    gtk_button_set_relief(GTK_BUTTON(this->ocrSendToAiBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->ocrSendToAiBtn, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrSendToAiBtn), "translate-footer-btn");
+    auto onOcrSendToAi = +[](GtkButton*, gpointer sp) {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        if (self->aiStreaming || self->ocrResultText.empty()) {
+            return;
+        }
+        const std::string body = self->ocrResultText;
+        self->currentPageIdx = self->ocrPageIdx;
+        self->currentPdfPageNr = self->ocrPdfPageNr;
+        self->currentAnchorRect = self->ocrAnchorRect;
+        self->currentRawText = body;
+        self->currentCleanedText = AcademicTranslate::cleanAcademicText(body).cleanedText;
+        self->aiContextSnippet.clear();
+        self->aiPendingImageB64.clear();
+        self->updateAiThumbPixbuf("");
+        self->refreshAiContextUi();
+        self->sendAiUserPrompt("请解析以下提取出的文字内容：\n" + body,
+                               AcademicTranslate::AiTaskKind::SelectionExplain, {}, "解析 OCR 提取内容");
+    };
+    g_signal_connect(this->ocrSendToAiBtn, "clicked", G_CALLBACK(onOcrSendToAi), this);
+    gtk_box_pack_start(GTK_BOX(ocrBtnRow), this->ocrSendToAiBtn, FALSE, FALSE, 0);
+
+    this->ocrCloudBtn = gtk_button_new_with_label("云端重识");
+    gtk_button_set_relief(GTK_BUTTON(this->ocrCloudBtn), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->ocrCloudBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->ocrCloudBtn, "当 PDF 内嵌公式或文字层有乱码时，改用云端视觉模型重新识别");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrCloudBtn), "translate-footer-btn");
+    auto onOcrCloudRetry = +[](GtkButton*, gpointer sp) {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        if (self->ocrRunning) return;
+        Document* doc = self->control ? self->control->getDocument() : nullptr;
+        PageRef livePage;
+        size_t liveIdx = npos;
+        size_t livePdfNr = npos;
+        if (doc) {
+            std::shared_lock<Document> docLock(*doc);
+            livePage = self->ocrSourcePage.lock();
+            if (livePage) {
+                liveIdx = doc->indexOf(livePage);
+                if (liveIdx != npos) {
+                    livePdfNr = livePage->getPdfPageNr();
+                }
+            }
+        }
+        if (!livePage || liveIdx == npos) {
+            self->ocrPendingImageB64.clear();
+            self->ocrStatusText = "原选区所在页面已删除或已变更，请重新框选识别。";
+            self->ocrStatusTooltip = self->ocrStatusText;
+            self->refreshOcrCardUi();
+            return;
+        }
+        self->ocrPageIdx = liveIdx;
+        self->ocrPdfPageNr = livePdfNr;
+        std::string b64 = self->renderOcrRegionPng(livePage, self->ocrAnchorRect);
+        if (b64.empty()) {
+            self->ocrStatusText = "选区截图失败，请重新框选后再试。";
+            self->ocrStatusTooltip = self->ocrStatusText;
+            self->refreshOcrCardUi();
+            return;
+        }
+        self->startIndependentOcr(liveIdx, livePdfNr, b64, self->ocrRawText, self->ocrAnchorRect);
+    };
+    g_signal_connect(this->ocrCloudBtn, "clicked", G_CALLBACK(onOcrCloudRetry), this);
+    gtk_box_pack_start(GTK_BOX(ocrBtnRow), this->ocrCloudBtn, FALSE, FALSE, 0);
+
+    this->ocrInsertBtn = gtk_button_new_with_label("插入画布");
+    gtk_widget_set_can_focus(this->ocrInsertBtn, FALSE);
+    gtk_widget_set_tooltip_text(this->ocrInsertBtn, "按测算包围盒与背景亮度插入当前页并自动选中（Ctrl+Z 可撤销）");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->ocrInsertBtn), "translate-primary-btn");
+    auto onOcrInsert = +[](GtkButton*, gpointer sp) {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        if (self->ocrResultText.empty()) {
+            return;
+        }
+        Document* doc = self->control ? self->control->getDocument() : nullptr;
+        size_t targetIdx = npos;
+        if (doc) {
+            std::shared_lock<Document> docLock(*doc);
+            if (PageRef livePage = self->ocrSourcePage.lock()) {
+                targetIdx = doc->indexOf(livePage);
+            }
+        }
+        if (targetIdx == npos) {
+            self->ocrStatusText = "原选区所在页面已删除或已变更，无法插入画布。";
+            self->ocrStatusTooltip = self->ocrStatusText;
+            self->refreshOcrCardUi();
+            if (self->mainWindow) {
+                self->mainWindow->showQuickToolToast("原选区所在页面已删除，无法插入文本框", Color{0xFFF59E0BU}, false);
+            }
+            return;
+        }
+        self->insertTextToCanvas(self->ocrResultText, targetIdx, self->ocrAnchorRect, true, &self->ocrSourcePage);
+    };
+    g_signal_connect(this->ocrInsertBtn, "clicked", G_CALLBACK(onOcrInsert), this);
+    gtk_box_pack_end(GTK_BOX(ocrBtnRow), this->ocrInsertBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->ocrCardBox), ocrBtnRow, FALSE, FALSE, 0);
+
+    gtk_widget_show_all(this->ocrCardBox);
+    gtk_widget_set_no_show_all(this->ocrCardBox, TRUE);
+    gtk_widget_hide(this->ocrCardBox);
+    gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->ocrCardBox, FALSE, FALSE, 0);
 
     // 3. Status line (model / streaming state)
     this->aiStatusLabel = gtk_label_new("");
@@ -2610,7 +2823,8 @@ void AcademicTranslatePopover::applyPanelModeUi() {
     if (isAi) {
         const bool hasKey = hasUsableAiConfig(nullptr);
         const bool showConfig = this->aiConfigOpen;
-        const bool showWelcome = !showConfig && !hasKey && this->aiHistory.empty() && !this->aiStreaming;
+        const bool showWelcome =
+                !showConfig && !hasKey && this->aiHistory.empty() && !this->aiStreaming && !this->ocrActive;
         const bool hideBody = showConfig || showWelcome;
         const bool hasTurns = !this->aiHistory.empty() || this->aiStreaming;
         const bool showTranscript = !hideBody && (this->pinnedRight || hasTurns);
@@ -2622,6 +2836,7 @@ void AcademicTranslatePopover::applyPanelModeUi() {
                                              showConfig ? "config" : (showWelcome ? "welcome" : "chat"));
         }
         if (this->aiContextBox) gtk_widget_set_visible(this->aiContextBox, !hideBody);
+        if (this->ocrCardBox) gtk_widget_set_visible(this->ocrCardBox, !showConfig && this->ocrActive);
         if (this->aiTranscriptScroll) gtk_widget_set_visible(this->aiTranscriptScroll, showTranscript);
         if (this->aiPageJumpBox) {
             gtk_widget_set_visible(this->aiPageJumpBox, !hideBody && !this->aiLastResponseText.empty() &&
@@ -3284,7 +3499,8 @@ void AcademicTranslatePopover::refreshAiStreamingControls() {
         gtk_widget_set_tooltip_text(this->dockedAiStatusLabel, this->aiSourceBadge.c_str());
     }
     const bool hasKey = hasUsableAiConfig(nullptr);
-    const bool hideBody = this->aiConfigOpen || (!hasKey && this->aiHistory.empty() && !this->aiStreaming);
+    const bool hideBody =
+            this->aiConfigOpen || (!hasKey && this->aiHistory.empty() && !this->aiStreaming && !this->ocrActive);
     const bool hasTurns = !this->aiHistory.empty() || this->aiStreaming;
     if (this->aiTranscriptScroll && this->panelMode == PanelMode::AiAssistant && !hideBody) {
         gtk_widget_set_visible(this->aiTranscriptScroll, this->pinnedRight || hasTurns);
@@ -3293,6 +3509,9 @@ void AcademicTranslatePopover::refreshAiStreamingControls() {
         gtk_widget_set_visible(this->aiFooterBox, !this->aiStreaming && !this->aiHistory.empty());
     }
     refreshAiContextUi();
+    if (this->ocrActive) {
+        refreshOcrCardUi();
+    }
     const bool hasResp = !this->aiLastResponseText.empty();
     if (this->aiCopyBtn) gtk_widget_set_sensitive(this->aiCopyBtn, hasResp);
     if (this->aiInsertCanvasBtn) gtk_widget_set_sensitive(this->aiInsertCanvasBtn, hasResp);
@@ -3453,11 +3672,24 @@ void AcademicTranslatePopover::ensureDocumentSessionSynced() {
 
     // Cancel any in-flight HTTP request belonging to the previous document immediately
     this->engine.cancel();
+    this->ocrEngine.cancel();
     cancelAiStreamFormatTimer();
     this->aiStreaming = false;
     this->aiStreamBufferPrimed = false;
     this->lastAiStreamFormatUs = 0;
     this->aiStreamingDraft.clear();
+    this->ocrActive = false;
+    this->ocrRunning = false;
+    this->ocrShowingCleaned = false;
+    this->ocrSourcePage.reset();
+    this->ocrRawText.clear();
+    this->ocrResultText.clear();
+    this->ocrStreamingDraft.clear();
+    this->ocrStatusText.clear();
+    this->ocrPendingImageB64.clear();
+    this->lastInsertedCanvasPageIdx = static_cast<size_t>(-1);
+    this->consecutiveInsertCount = 0;
+    ++this->ocrRequestEpoch;
     ++this->docSwitchEpoch;
 
     // Persist completed session for named documents only (capped at 6 recent docs)
@@ -3621,8 +3853,11 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
     AcademicTranslate::AiChatRequest req;
     req.config = this->control->getSettings()->getTranslateConfig();
     req.taskKind = taskKind;
-    req.paperOverview = this->aiContextOverview;
-    req.contextSnippet = this->aiContextSnippet;
+    // Privacy minimization: VisionOcr must never transmit off-box document overview or context snippets.
+    if (taskKind != AcademicTranslate::AiTaskKind::VisionOcr) {
+        req.paperOverview = this->aiContextOverview;
+        req.contextSnippet = this->aiContextSnippet;
+    }
     req.history = this->aiHistory;
 
     std::weak_ptr<bool> weakAlive = this->aliveToken;
@@ -4392,68 +4627,459 @@ void AcademicTranslatePopover::showAiForSelection(size_t pageIdx, size_t pdfPage
     }
 }
 
+void AcademicTranslatePopover::refreshOcrCardUi() {
+    if (this->ocrCardBox) {
+        gtk_widget_set_visible(this->ocrCardBox, this->panelMode == PanelMode::AiAssistant && !this->aiConfigOpen &&
+                                                         this->ocrActive);
+    }
+    if (this->ocrStatusLabel) {
+        gtk_label_set_text(GTK_LABEL(this->ocrStatusLabel), this->ocrStatusText.c_str());
+        gtk_widget_set_tooltip_text(this->ocrStatusLabel,
+                                    this->ocrStatusTooltip.empty() ? nullptr : this->ocrStatusTooltip.c_str());
+    }
+    if (this->ocrResultBuffer) {
+        const std::string& shown = this->ocrRunning && !this->ocrStreamingDraft.empty()
+                                           ? this->ocrStreamingDraft
+                                           : (!this->ocrResultText.empty() ? this->ocrResultText : this->ocrRawText);
+        gtk_text_buffer_set_text(this->ocrResultBuffer, shown.c_str(), static_cast<gint>(shown.size()));
+    }
+    bool hasVisionCap = false;
+    if (hasUsableAiConfig(nullptr) && this->control && this->control->getSettings()) {
+        const auto cfg = this->control->getSettings()->getTranslateConfig();
+        const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+        hasVisionCap = preset.supportsVision || !cfg.aiVisionModel.empty();
+    }
+    const bool hasText = !this->ocrResultText.empty() && !this->ocrRunning;
+    if (this->ocrCopyBtn) gtk_widget_set_sensitive(this->ocrCopyBtn, hasText);
+    if (this->ocrInsertBtn) gtk_widget_set_sensitive(this->ocrInsertBtn, hasText);
+    if (this->ocrSendToAiBtn) gtk_widget_set_sensitive(this->ocrSendToAiBtn, hasText && !this->aiStreaming);
+    if (this->ocrCloudBtn) {
+        const bool canRetryCloud =
+                !this->ocrRunning && hasVisionCap &&
+                (!this->ocrPendingImageB64.empty() ||
+                 (this->ocrAnchorRect.x2 > this->ocrAnchorRect.x1 && this->ocrAnchorRect.y2 > this->ocrAnchorRect.y1));
+        gtk_widget_set_visible(this->ocrCloudBtn, hasVisionCap);
+        gtk_widget_set_sensitive(this->ocrCloudBtn, canRetryCloud);
+    }
+    if (this->ocrReflowBtn) {
+        const bool canReflow = !this->ocrRawText.empty() && !this->ocrRunning;
+        gtk_widget_set_sensitive(this->ocrReflowBtn, canReflow);
+        gtk_button_set_label(GTK_BUTTON(this->ocrReflowBtn), this->ocrShowingCleaned ? "原换行" : "整理断行");
+    }
+}
+
+std::string AcademicTranslatePopover::renderOcrRegionPng(const PageRef& targetPage,
+                                                         const XojPdfRectangle& anchorRect) const {
+    if (!this->control || !this->control->getDocument() || !targetPage) {
+        return {};
+    }
+    Document* doc = this->control->getDocument();
+    std::string pngBytes;
+    {
+        std::shared_lock<Document> docLock(*doc);
+        if (doc->indexOf(targetPage) == npos) {
+            return {};
+        }
+        const double pageW = std::max(10.0, targetPage->getWidth());
+        const double pageH = std::max(10.0, targetPage->getHeight());
+        const double rx1 = std::clamp(std::min(anchorRect.x1, anchorRect.x2), 0.0, pageW);
+        const double ry1 = std::clamp(std::min(anchorRect.y1, anchorRect.y2), 0.0, pageH);
+        const double rx2 = std::clamp(std::max(anchorRect.x1, anchorRect.x2), 0.0, pageW);
+        const double ry2 = std::clamp(std::max(anchorRect.y1, anchorRect.y2), 0.0, pageH);
+        const double selW = rx2 - rx1;
+        const double selH = ry2 - ry1;
+        if (selW < 2.0 || selH < 2.0) {
+            return {};
+        }
+        const size_t pdfPageNr = targetPage->getPdfPageNr();
+        auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
+        const double maxDim = std::max({selW, selH, 1.0});
+        const double effScale = std::min(2.0, 1280.0 / maxDim);
+        const int cropPxW = std::max(1, static_cast<int>(std::ceil(selW * effScale)));
+        const int cropPxH = std::max(1, static_cast<int>(std::ceil(selH * effScale)));
+        const int imgW = std::clamp(cropPxW, 24, 1280);
+        const int imgH = std::clamp(cropPxH, 24, 1280);
+        const double padOffX = std::max(0.0, (imgW - selW * effScale) * 0.5);
+        const double padOffY = std::max(0.0, (imgH - selH * effScale) * 0.5);
+        cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+        if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+            cairo_t* cr = cairo_create(surf);
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_paint(cr);
+            cairo_save(cr);
+            cairo_translate(cr, padOffX, padOffY);
+            cairo_scale(cr, effScale, effScale);
+            cairo_translate(cr, -rx1, -ry1);
+            cairo_rectangle(cr, rx1, ry1, selW, selH);
+            cairo_clip(cr);
+            if (pdfPg) {
+                pdfPg->render(cr);
+            }
+            DocumentView localView;
+            xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
+                                                xoj::view::SHOW_RULING_BACKGROUND,
+                                                xoj::view::DONT_FORCE_BACKGROUND_COLOR,
+                                                xoj::view::USE_DOCUMENT_VISIBILITY};
+            localView.drawPage(targetPage, cr, true, noPdf);
+            cairo_restore(cr);
+            cairo_destroy(cr);
+
+            cairo_surface_write_to_png_stream(
+                    surf,
+                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                        return CAIRO_STATUS_SUCCESS;
+                    },
+                    &pngBytes);
+        }
+        cairo_surface_destroy(surf);
+    }
+    return pngBytes.empty() ? std::string{} : TranslateCrypto::base64Encode(pngBytes);
+}
+
+void AcademicTranslatePopover::startIndependentOcr(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
+                                                   const std::string& fallbackText,
+                                                   const XojPdfRectangle& anchorRect) {
+    this->ocrEngine.cancel();
+    ++this->ocrRequestEpoch;
+    const uint64_t ocrEpoch = this->ocrRequestEpoch;
+    const uint64_t docEpoch = this->docSwitchEpoch;
+    const std::string docKey = this->activeDocSessionKey;
+
+    this->ocrActive = true;
+    this->ocrRunning = false;
+    this->ocrShowingCleaned = false;
+    this->ocrPageIdx = pageIdx;
+    this->ocrPdfPageNr = pdfPageNr;
+    if (this->control && this->control->getDocument()) {
+        Document* doc = this->control->getDocument();
+        std::shared_lock<Document> docLock(*doc);
+        auto locked = this->ocrSourcePage.lock();
+        if (locked && doc->indexOf(locked) == pageIdx) {
+            this->ocrPdfPageNr = locked->getPdfPageNr();
+        } else if (pageIdx < doc->getPageCount()) {
+            PageRef page = doc->getPage(pageIdx);
+            this->ocrSourcePage = page;
+            if (page) {
+                this->ocrPdfPageNr = page->getPdfPageNr();
+            }
+        } else {
+            this->ocrSourcePage.reset();
+        }
+    } else {
+        this->ocrSourcePage.reset();
+    }
+    this->ocrAnchorRect = anchorRect;
+    this->ocrRawText = fallbackText;
+    this->ocrResultText.clear();
+    this->ocrStreamingDraft.clear();
+    this->ocrStatusTooltip.clear();
+    this->ocrPendingImageB64 = pngBase64;
+    applyPanelModeUi();
+
+    const bool hasKey = hasUsableAiConfig(nullptr);
+    bool hasVisionCap = false;
+    if (hasKey && this->control && this->control->getSettings()) {
+        const auto cfg = this->control->getSettings()->getTranslateConfig();
+        const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+        hasVisionCap = preset.supportsVision || !cfg.aiVisionModel.empty();
+    }
+
+    if (hasVisionCap && !pngBase64.empty()) {
+        this->ocrRunning = true;
+        if (!fallbackText.empty()) {
+            this->ocrResultText = fallbackText;
+            this->ocrStatusText = "云端视觉识别中（暂显 PDF 底层文字）…";
+        } else {
+            this->ocrStatusText = "正在识别截图文字…";
+        }
+        refreshOcrCardUi();
+        updateOverlayPlacement();
+
+        AcademicTranslate::AiChatRequest req;
+        req.config = this->control->getSettings()->getTranslateConfig();
+        req.taskKind = AcademicTranslate::AiTaskKind::VisionOcr;
+        // Strict privacy boundary: send ONLY the cropped image and OCR instruction (no overview/history/context).
+        req.paperOverview.clear();
+        req.contextSnippet.clear();
+        req.history.push_back(
+                {"user",
+                 "请忠实提取截图中的全部印刷与手写文字，保持原始段落换行，不要添加任何开场白或多余解释。",
+                 "OCR 提取文字", pngBase64});
+
+        std::weak_ptr<bool> weakAlive = this->aliveToken;
+        AcademicTranslate::TranslationCallbackBundle cbs;
+        cbs.onDelta = [this, weakAlive, ocrEpoch, docEpoch, docKey](const std::string& delta) {
+            auto alive = weakAlive.lock();
+            if (!alive || !*alive) return;
+            if (this->ocrRequestEpoch != ocrEpoch || this->docSwitchEpoch != docEpoch ||
+                this->activeDocSessionKey != docKey) {
+                return;
+            }
+            this->ocrStreamingDraft.append(delta);
+            this->ocrStatusText = "正在输出…";
+            refreshOcrCardUi();
+        };
+        cbs.onDone = [this, weakAlive, ocrEpoch, docEpoch, docKey](const std::string& full, bool) {
+            auto alive = weakAlive.lock();
+            if (!alive || !*alive) return;
+            if (this->ocrRequestEpoch != ocrEpoch || this->docSwitchEpoch != docEpoch ||
+                this->activeDocSessionKey != docKey) {
+                return;
+            }
+            this->ocrRunning = false;
+            this->ocrRawText = full;
+            this->ocrResultText = full;
+            this->ocrStreamingDraft.clear();
+            this->ocrPendingImageB64.clear();
+            this->ocrStatusText = "识别完成（独立于 AI 对话）";
+            this->ocrStatusTooltip.clear();
+            refreshOcrCardUi();
+            updateOverlayPlacement();
+        };
+        cbs.onError = [this, weakAlive, ocrEpoch, docEpoch, docKey](const std::string& err, bool) {
+            auto alive = weakAlive.lock();
+            if (!alive || !*alive) return;
+            if (this->ocrRequestEpoch != ocrEpoch || this->docSwitchEpoch != docEpoch ||
+                this->activeDocSessionKey != docKey) {
+                return;
+            }
+            this->ocrRunning = false;
+            this->ocrStreamingDraft.clear();
+            if (!this->ocrRawText.empty()) {
+                this->ocrResultText = this->ocrRawText;
+                this->ocrStatusText = "云端 OCR 失败（" + err + "），已保留 PDF 文字层";
+                this->ocrStatusTooltip = err;
+            } else {
+                this->ocrResultText.clear();
+                this->ocrStatusText = err;
+                this->ocrStatusTooltip = err;
+            }
+            refreshOcrCardUi();
+            updateOverlayPlacement();
+        };
+        this->ocrEngine.startAiChat(std::move(req), std::move(cbs));
+        return;
+    }
+
+    // Local PDF text-layer instant path (0 ms): preserve original line breaks by default.
+    if (!fallbackText.empty()) {
+        this->ocrPendingImageB64.clear();
+        this->ocrResultText = fallbackText;
+        this->ocrStatusText = hasVisionCap
+                                      ? "已秒提 PDF 原生文字（若有公式乱码可点「云端重识」）"
+                                      : (hasKey && !hasVisionCap
+                                                 ? "当前模型不支持视觉，已直提 PDF 原生文字"
+                                                 : "已直提 PDF 原生文字（配视觉模型可识别手写）");
+        refreshOcrCardUi();
+        updateOverlayPlacement();
+        return;
+    }
+
+    this->ocrResultText.clear();
+    this->ocrStatusText = pngBase64.empty()
+                                  ? "选区截图失败，请重新框选后再试。"
+                                  : (hasKey && !hasVisionCap
+                                             ? "无文字层且当前模型不支持视觉，请切换支持图片的模型。"
+                                             : "无文字层，请先配置视觉大模型（硅基流动 / Gemini / 通义千问）。");
+    this->ocrStatusTooltip = this->ocrStatusText;
+    refreshOcrCardUi();
+    if (hasVisionCap && pngBase64.empty() && this->mainWindow) {
+        this->mainWindow->showQuickToolToast("选区截图失败，请重新框选", Color{0xFFDC2626U}, false);
+    }
+    updateOverlayPlacement();
+}
+
 void AcademicTranslatePopover::insertTextToCanvas(const std::string& bodyText) {
+    insertTextToCanvas(bodyText, this->currentPageIdx, this->currentAnchorRect, true);
+}
+
+void AcademicTranslatePopover::insertTextToCanvas(const std::string& bodyText, size_t targetPageIdx,
+                                                  const XojPdfRectangle& anchorRect, bool useTargetAnchor,
+                                                  const std::weak_ptr<XojPage>* requiredSourcePage) {
     if (bodyText.empty() || !this->control || !this->control->getDocument()) {
         return;
     }
     Document* doc = this->control->getDocument();
     const size_t curPageIdx = this->control->getCurrentPageNo();
 
-    doc->lock();
-    const size_t pc = doc->getPageCount();
-    const size_t idx = (pc == 0) ? 0 : std::min(curPageIdx, pc - 1);
-    PageRef page = (pc > 0) ? doc->getPage(idx) : nullptr;
-    if (!page) {
-        doc->unlock();
-        return;
-    }
-    Layer* layer = page->getSelectedLayer();
-    if (!layer || layer->isLocked() || !page->isLayerVisible(page->getSelectedLayerId())) {
-        doc->unlock();
-        if (this->mainWindow) {
-            this->mainWindow->showQuickToolToast("当前图层已锁定或隐藏，无法插入文本框", Color{0xFFF59E0BU}, false);
+    PageRef page;
+    Layer* layer = nullptr;
+    Text* rawPtr = nullptr;
+    size_t idx = 0;
+    bool overflowedPage = false;
+
+    {
+        std::unique_lock<Document> docLock(*doc);
+        if (requiredSourcePage != nullptr) {
+            PageRef reqPage = requiredSourcePage->lock();
+            const size_t reqIdx = reqPage ? doc->indexOf(reqPage) : npos;
+            if (!reqPage || reqIdx == npos) {
+                docLock.unlock();
+                this->ocrStatusText = "原选区所在页面已删除或已变更，无法插入画布。";
+                this->ocrStatusTooltip = this->ocrStatusText;
+                refreshOcrCardUi();
+                if (this->mainWindow) {
+                    this->mainWindow->showQuickToolToast("原选区所在页面已删除，无法插入文本框", Color{0xFFF59E0BU},
+                                                         false);
+                }
+                return;
+            }
+            idx = reqIdx;
+            page = reqPage;
+            targetPageIdx = reqIdx;
+        } else {
+            const size_t pc = doc->getPageCount();
+            idx = (pc == 0) ? 0 : std::min(curPageIdx, pc - 1);
+            page = (pc > 0) ? doc->getPage(idx) : nullptr;
+            if (!page) {
+                return;
+            }
         }
-        return;
-    }
-
-    auto textElem = std::make_unique<Text>();
-    XojFont font = this->control->getSettings() ? this->control->getSettings()->getFont() : XojFont{};
-    if (font.getSize() < 8.0) {
-        font.setSize(12.0);
-    }
-    textElem->setFont(font);
-    Color textColor{0xFF1F2937U};
-    if (!page->getBackgroundType().isPdfPage()) {
-        const Color bg = page->getBackgroundColor();
-        const double lum = 0.299 * static_cast<double>(bg.red) + 0.587 * static_cast<double>(bg.green) +
-                           0.114 * static_cast<double>(bg.blue);
-        if (lum < 110.0) {
-            textColor = Color{0xFFF1F5F9U};
+        layer = page->getSelectedLayer();
+        if (!layer || layer->isLocked() || !page->isLayerVisible(page->getSelectedLayerId())) {
+            docLock.unlock();
+            if (this->mainWindow) {
+                this->mainWindow->showQuickToolToast("当前图层已锁定或隐藏，无法插入文本框", Color{0xFFF59E0BU}, false);
+            }
+            return;
         }
+
+        auto textElem = std::make_unique<Text>();
+        XojFont font = this->control->getSettings() ? this->control->getSettings()->getFont() : XojFont{};
+        if (font.getSize() < 8.0) {
+            font.setSize(12.0);
+        }
+        textElem->setFont(font);
+        textElem->setText(bodyText);
+
+        const double pw = std::max(100.0, page->getWidth());
+        const double ph = std::max(100.0, page->getHeight());
+        constexpr double kMargin = 16.0;
+        constexpr double kGap = 12.0;
+        const double maxWrapW = std::clamp(pw - 2.0 * kMargin, 120.0, 460.0);
+
+        // Measure true rendered text extents via getBoundingBox() (createPangoLayout() alone does not set text).
+        textElem->setWrap(Text::NO_WRAP);
+        auto bb = textElem->getBoundingBox();
+        if (bb.width > maxWrapW) {
+            textElem->setWrap(maxWrapW);
+            bb = textElem->getBoundingBox();
+        }
+        const double boxW = std::max(24.0, std::min(pw - 2.0 * kMargin, bb.width));
+        overflowedPage = (bb.height > ph - 2.0 * kMargin);
+        const double boxH = std::max(18.0, std::min(ph - 2.0 * kMargin, bb.height));
+
+        const bool samePageAnchor = useTargetAnchor && (idx == targetPageIdx) && (anchorRect.x2 > anchorRect.x1);
+        double tx = std::clamp(pw * 0.14, kMargin, std::max(kMargin, pw - boxW - kMargin));
+        double ty = overflowedPage ? kMargin : std::clamp(ph * 0.22, kMargin, std::max(kMargin, ph - boxH - kMargin));
+        if (samePageAnchor && !overflowedPage) {
+            const double maxX = std::max(kMargin, pw - boxW - kMargin);
+            const double maxY = std::max(kMargin, ph - boxH - kMargin);
+            const bool fitsBelow = (anchorRect.y2 + kGap + boxH <= ph - kMargin);
+            const bool fitsAbove = (anchorRect.y1 - kGap - boxH >= kMargin);
+            const bool fitsRight = (anchorRect.x2 + kGap + boxW <= pw - kMargin);
+            const bool fitsLeft = (anchorRect.x1 - kGap - boxW >= kMargin);
+            if (fitsBelow) {
+                tx = std::clamp(anchorRect.x1, kMargin, maxX);
+                ty = std::clamp(anchorRect.y2 + kGap, kMargin, maxY);
+            } else if (fitsAbove) {
+                tx = std::clamp(anchorRect.x1, kMargin, maxX);
+                ty = std::clamp(anchorRect.y1 - kGap - boxH, kMargin, maxY);
+            } else if (fitsRight) {
+                tx = std::clamp(anchorRect.x2 + kGap, kMargin, maxX);
+                ty = std::clamp(anchorRect.y1, kMargin, maxY);
+            } else if (fitsLeft) {
+                tx = std::clamp(anchorRect.x1 - kGap - boxW, kMargin, maxX);
+                ty = std::clamp(anchorRect.y1, kMargin, maxY);
+            } else {
+                tx = std::clamp(anchorRect.x1, kMargin, maxX);
+                ty = std::clamp(anchorRect.y2 + kGap, kMargin, maxY);
+            }
+        } else if (samePageAnchor && overflowedPage) {
+            tx = std::clamp(anchorRect.x1, kMargin, std::max(kMargin, pw - boxW - kMargin));
+        }
+
+        // Stair-step offset consecutive insertions at the same landing position to avoid overlapping copies.
+        if (this->lastInsertedCanvasPageIdx == idx && std::abs(this->lastInsertedCanvasX - tx) < 1.0 &&
+            std::abs(this->lastInsertedCanvasY - ty) < 1.0) {
+            ++this->consecutiveInsertCount;
+            const double step = static_cast<double>(this->consecutiveInsertCount % 6) * 16.0;
+            tx = std::clamp(tx + step, kMargin, std::max(kMargin, pw - boxW - kMargin));
+            ty = std::clamp(ty + step, kMargin, std::max(kMargin, ph - boxH - kMargin));
+        } else {
+            this->lastInsertedCanvasPageIdx = idx;
+            this->lastInsertedCanvasX = tx;
+            this->lastInsertedCanvasY = ty;
+            this->consecutiveInsertCount = 0;
+        }
+
+        // Sample local background luminance (including PDF pages) so inserted text stays legible on dark pages.
+        double lum = 255.0;
+        if (page->getBackgroundType().isPdfPage()) {
+            const size_t pdfPageNr = page->getPdfPageNr();
+            if (pdfPageNr != npos) {
+                if (auto pdfPg = doc->getPdfPage(pdfPageNr)) {
+                    constexpr int kSampleSz = 24;
+                    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, kSampleSz, kSampleSz);
+                    if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+                        cairo_t* cr = cairo_create(surf);
+                        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                        cairo_paint(cr);
+                        const double sw = std::max(16.0, boxW);
+                        const double sh = std::max(16.0, boxH);
+                        cairo_scale(cr, static_cast<double>(kSampleSz) / sw, static_cast<double>(kSampleSz) / sh);
+                        cairo_translate(cr, -tx, -ty);
+                        pdfPg->render(cr);
+                        cairo_destroy(cr);
+                        cairo_surface_flush(surf);
+                        const unsigned char* data = cairo_image_surface_get_data(surf);
+                        const int stride = cairo_image_surface_get_stride(surf);
+                        double sumLum = 0.0;
+                        for (int y = 0; y < kSampleSz; ++y) {
+                            const uint32_t* row = reinterpret_cast<const uint32_t*>(data + y * stride);
+                            for (int x = 0; x < kSampleSz; ++x) {
+                                const uint32_t px = row[x];
+                                const double r = static_cast<double>((px >> 16U) & 0xFFU);
+                                const double g = static_cast<double>((px >> 8U) & 0xFFU);
+                                const double b = static_cast<double>(px & 0xFFU);
+                                sumLum += 0.299 * r + 0.587 * g + 0.114 * b;
+                            }
+                        }
+                        lum = sumLum / static_cast<double>(kSampleSz * kSampleSz);
+                    }
+                    cairo_surface_destroy(surf);
+                }
+            }
+        } else {
+            const Color bg = page->getBackgroundColor();
+            lum = 0.299 * static_cast<double>(bg.red) + 0.587 * static_cast<double>(bg.green) +
+                  0.114 * static_cast<double>(bg.blue);
+        }
+        textElem->setColor(lum < 120.0 ? Color{0xFFF1F5F9U} : Color{0xFF1F2937U});
+        textElem->move(tx, ty);
+
+        rawPtr = textElem.get();
+        layer->addElement(std::move(textElem));
     }
-    textElem->setColor(textColor);
-    textElem->setText(bodyText);
-
-    const double pw = std::max(100.0, page->getWidth());
-    const double ph = std::max(100.0, page->getHeight());
-    const bool samePageAnchor = (idx == this->currentPageIdx && this->currentAnchorRect.x2 > this->currentAnchorRect.x1);
-    double tx = samePageAnchor ? std::clamp(this->currentAnchorRect.x1, 24.0, std::max(24.0, pw - 220.0))
-                               : std::max(36.0, pw * 0.14);
-    double ty = (samePageAnchor && this->currentAnchorRect.y2 > 8.0)
-                        ? std::clamp(this->currentAnchorRect.y2 + 12.0, 24.0, std::max(24.0, ph - 80.0))
-                        : std::max(48.0, ph * 0.22);
-    textElem->move(tx, ty);
-
-    Text* rawPtr = textElem.get();
-    layer->addElement(std::move(textElem));
-    doc->unlock();
 
     if (auto* undo = this->control->getUndoRedoHandler()) {
         undo->addUndoAction(std::make_unique<InsertUndoAction>(page, layer, rawPtr));
     }
     page->fireElementChanged(rawPtr);
+
+    if (this->mainWindow && this->mainWindow->getXournal()) {
+        if (XojPageView* view = this->mainWindow->getXournal()->getViewFor(idx)) {
+            if (auto sel = SelectionFactory::createFromElementOnActiveLayer(this->control, page, view, rawPtr)) {
+                this->mainWindow->getXournal()->setSelection(sel.release());
+            }
+        }
+    }
     if (this->mainWindow) {
-        this->mainWindow->showQuickToolToast("已作为可编辑文本框插入当前页 (Ctrl+Z 可撤销)", Color{0xFF295FCFU}, false);
+        this->mainWindow->showQuickToolToast(
+                overflowedPage ? "文本较长已顶格插入并选中，可缩放字号或拆分 (Ctrl+Z 可撤销)"
+                               : "已作为可编辑文本框插入当前页并选中 (Ctrl+Z 可撤销)",
+                overflowedPage ? Color{0xFFF59E0BU} : Color{0xFF295FCFU}, false);
     }
 }
 
@@ -4465,13 +5091,31 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
     this->panelMode = PanelMode::AiAssistant;
     this->lastWasLookupOnly = false;
     this->hasManualPos = false;
+    this->anchorWidgetX = widgetX;
+    this->anchorWidgetY = widgetY;
+    this->visible = true;
+    this->lockedPlacementSide = 0;
+
+    if (autoOcr) {
+        // Independent OCR path: NEVER call getOrExtractOverview(), NEVER reset/cancel ongoing AI chat!
+        this->aiConfigOpen = false;
+        this->aiEditingConfig = false;
+        this->ocrActive = true;
+        if (!this->userPrefersFloatingAi) {
+            setDockedMode(true, false);
+        } else if (this->card) {
+            animateFloatingCardShow();
+        }
+        applyPanelModeUi();
+        startIndependentOcr(pageIdx, pdfPageNr, pngBase64, fallbackText, anchorRect);
+        return;
+    }
+
     this->currentPageIdx = pageIdx;
     this->currentPdfPageNr = pdfPageNr;
     this->currentAnchorRect = anchorRect;
     this->currentRawText = fallbackText;
     this->currentCleanedText = AcademicTranslate::cleanAcademicText(fallbackText).cleanedText;
-    this->anchorWidgetX = widgetX;
-    this->anchorWidgetY = widgetY;
     this->aiPendingImageB64 = pngBase64;
     updateAiThumbPixbuf(pngBase64);
     if (this->control && this->control->getDocument()) {
@@ -4484,8 +5128,6 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
     this->aiConfigOpen = false;
     this->aiEditingConfig = false;
     const bool hasKey = hasUsableAiConfig(nullptr);
-    this->visible = true;
-    this->lockedPlacementSide = 0;
     recordAnalyzedPage1(pageIdx + 1);
     if (!this->userPrefersFloatingAi) {
         setDockedMode(true, false);
@@ -4493,55 +5135,6 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
         animateFloatingCardShow();
     }
     applyPanelModeUi();
-
-    if (autoOcr) {
-        bool hasVisionCap = false;
-        if (hasKey && this->control && this->control->getSettings()) {
-            const auto cfg = this->control->getSettings()->getTranslateConfig();
-            const auto& preset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
-            hasVisionCap = preset.supportsVision || !cfg.aiVisionModel.empty();
-        }
-        if (hasVisionCap && !pngBase64.empty()) {
-            sendAiUserPrompt(
-                    "请忠实提取截图中的全部印刷与手写文字，保持原始段落换行，不要添加任何开场白或多余解释。",
-                    AcademicTranslate::AiTaskKind::VisionOcr, pngBase64, "OCR 提取文字");
-        } else if (!this->currentCleanedText.empty()) {
-            // Smart fallback: instantly surface embedded PDF text layer when vision OCR isn't usable.
-            this->aiPendingImageB64.clear();
-            updateAiThumbPixbuf("");
-            this->aiHistory.push_back({"user", "OCR 提取文字", "OCR 提取文字", {}});
-            this->aiHistory.push_back({"assistant", this->currentCleanedText, {}, {}});
-            this->aiLastResponseText = this->currentCleanedText;
-            this->aiStatusText = hasKey && !hasVisionCap
-                                         ? "当前模型不支持视觉识别，已直提 PDF 原生文字层"
-                                         : "已直提 PDF 原生文字层（配置视觉模型可识别扫描图与手写）";
-            refreshAiStreamingControls();
-            applyPanelModeUi();
-            renderFormattedAiTranscript(this->aiTranscriptBuffer, false);
-            if (this->dockedAiBuffer) {
-                renderFormattedAiTranscript(this->dockedAiBuffer, false);
-            }
-        } else {
-            this->aiConfigOpen = !(hasVisionCap && pngBase64.empty());
-            applyPanelModeUi();
-            if (this->aiTestStatusLabel) {
-                GtkStyleContext* sc = gtk_widget_get_style_context(this->aiTestStatusLabel);
-                gtk_style_context_remove_class(sc, "status-ok");
-                gtk_style_context_add_class(sc, "status-err");
-                const char* msg = pngBase64.empty()
-                                          ? "选区截图失败，请重新框选后再试。"
-                                          : (hasKey && !hasVisionCap
-                                                     ? "该区域无可提取 PDF 文字层，且当前模型不支持视觉识别，请切换至支持图片的模型（硅基流动 / Gemini / 通义千问）。"
-                                                     : "该区域无可提取 PDF 文字层，请配置视觉大模型（硅基流动 / Gemini / 通义千问）以启用图片与手写 OCR。");
-                gtk_label_set_text(GTK_LABEL(this->aiTestStatusLabel), msg);
-                gtk_widget_show(this->aiTestStatusLabel);
-            }
-            if (hasVisionCap && pngBase64.empty() && this->mainWindow) {
-                this->mainWindow->showQuickToolToast("选区截图失败，请重新框选", Color{0xFFDC2626U}, false);
-            }
-        }
-        return;
-    }
 
     if (autoSendDefault && hasKey && !pngBase64.empty()) {
         sendAiUserPrompt("请识别并解析截图中的公式、图表或手写演算内容。", AcademicTranslate::AiTaskKind::VisionAsk,
@@ -4602,6 +5195,10 @@ void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
 
     GtkStyleContext* cardSc = gtk_widget_get_style_context(this->card);
     if (dock) {
+        stopCardRevealAnim();
+        this->cardRevealProgress = 1.0;
+        gtk_widget_set_opacity(this->card, 1.0);
+        gtk_widget_show(this->card);
         gtk_style_context_add_class(cardSc, "docked-right-drawer");
         if (this->aiTranscriptScroll) {
             gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), FALSE);
@@ -4645,6 +5242,9 @@ void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
             gtk_widget_set_vexpand(this->resultScroll, FALSE);
         }
         if (reopenFloating && this->visible) {
+            stopCardRevealAnim();
+            this->cardRevealProgress = 1.0;
+            gtk_widget_set_opacity(this->card, 1.0);
             applyPanelModeUi();
             gtk_widget_show(this->card);
             updateOverlayPlacement();

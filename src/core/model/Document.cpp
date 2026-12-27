@@ -95,6 +95,7 @@ void Document::clearDocument(bool destroy) {
     this->pdfFilepath = fs::path{};
     this->cleanBasePdfData.clear();
     this->originalPdfData.clear();
+    this->origToDiskPdfPageMap.clear();
 }
 
 /**
@@ -117,6 +118,12 @@ auto Document::getCleanBasePdfData() const -> const std::string& { return this->
 void Document::setOriginalPdfData(std::string data) { this->originalPdfData = std::move(data); }
 
 auto Document::getOriginalPdfData() const -> const std::string& { return this->originalPdfData; }
+
+void Document::setOrigToDiskPdfPageMap(std::vector<size_t> map) { this->origToDiskPdfPageMap = std::move(map); }
+
+auto Document::getOrigToDiskPdfPageMap() const -> const std::vector<size_t>& { return this->origToDiskPdfPageMap; }
+
+void Document::clearOrigToDiskPdfPageMap() { this->origToDiskPdfPageMap.clear(); }
 
 auto Document::createSaveFoldername(const fs::path& lastSavePath) const -> fs::path {
     if (!filepath.empty()) {
@@ -372,6 +379,7 @@ auto Document::readPdf(const fs::path& filename, bool initPages, bool attachToDo
 
     this->pdfFilepath = filename;
     this->attachPdf = attachToDocument;
+    this->origToDiskPdfPageMap.clear();
     lastError = "";
 
     if (initPages) {
@@ -398,7 +406,10 @@ auto Document::readPdf(const fs::path& filename, bool initPages, bool attachToDo
     return true;
 }
 
-void Document::resetPdf() { pdfDocument.reset(); }
+void Document::resetPdf() {
+    pdfDocument.reset();
+    this->origToDiskPdfPageMap.clear();
+}
 
 void Document::setPageSize(PageRef p, double width, double height) { p->setSize(width, height); }
 
@@ -474,6 +485,7 @@ auto Document::operator=(const Document& doc) -> Document& {
     this->filepath = doc.filepath;
     this->cleanBasePdfData = doc.cleanBasePdfData;
     this->originalPdfData = doc.originalPdfData;
+    this->origToDiskPdfPageMap = doc.origToDiskPdfPageMap;
     this->pages = doc.pages;
     this->attachPdf = doc.attachPdf;
     this->pathStorageMode = doc.pathStorageMode;

@@ -47,13 +47,37 @@ GtkWidget* StylePopoverFactory::createPopover() const {
         std::array<GtkWidget*, 5> szBtns{};
         std::array<GtkWidget*, 4> stabBtns{};
         std::array<GtkWidget*, 4> curveBtns{};
+        std::array<GtkWidget*, Settings::FAVORITE_PEN_COUNT> favBtns{};
         std::array<GtkWidget*, Settings::FAVORITE_PEN_COUNT> favDots{};
+        int pendingSaveSlot = -1;
+        gint64 pendingSaveUs = 0;
+
+        void syncFavSlots() {
+            if (!ctrl) return;
+            MainWindow* mw = ctrl->getWindow();
+            if (!mw) return;
+            mw->syncFavoritePenSelection();
+            const int activeSlot = mw->getActiveFavoritePenSlot();
+            for (size_t j = 0; j < Settings::FAVORITE_PEN_COUNT; ++j) {
+                if (favBtns[j]) {
+                    GtkStyleContext* sc = gtk_widget_get_style_context(favBtns[j]);
+                    if (static_cast<int>(j) == activeSlot) {
+                        gtk_style_context_add_class(sc, "active");
+                    } else {
+                        gtk_style_context_remove_class(sc, "active");
+                    }
+                }
+                if (favDots[j]) {
+                    gtk_widget_queue_draw(favDots[j]);
+                }
+            }
+        }
     };
     PenCtx* ctx = this->control ? new PenCtx{this->control} : nullptr;
 
-    // Favorite pen quick slots (left-click to apply, right-click to save current pen into slot)
+    // Favorite pen quick slots (left-click to apply, double right-click to overwrite safely without nested popovers)
     if (ctx) {
-        GtkWidget* favLbl = gtk_label_new("收藏笔槽（数字键 1–4 切换，右键存入当前）");
+        GtkWidget* favLbl = gtk_label_new("收藏笔槽（数字键 1–4 切换，右键两次存入）");
         gtk_label_set_xalign(GTK_LABEL(favLbl), 0.0f);
         gtk_style_context_add_class(gtk_widget_get_style_context(favLbl), "hl-opacity-sub");
         gtk_box_pack_start(GTK_BOX(root), favLbl, FALSE, FALSE, 0);
@@ -65,6 +89,8 @@ GtkWidget* StylePopoverFactory::createPopover() const {
             gtk_button_set_relief(GTK_BUTTON(fb), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(fb, FALSE);
             gtk_style_context_add_class(gtk_widget_get_style_context(fb), "hl-opacity-chip");
+            gtk_style_context_add_class(gtk_widget_get_style_context(fb), "fav-pen-slot");
+            ctx->favBtns[i] = fb;
             GtkWidget* inner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
             gtk_widget_set_halign(inner, GTK_ALIGN_CENTER);
             GtkWidget* dot = gtk_drawing_area_new();
@@ -99,32 +125,42 @@ GtkWidget* StylePopoverFactory::createPopover() const {
             gtk_box_pack_start(GTK_BOX(inner), dot, FALSE, FALSE, 0);
             gtk_box_pack_start(GTK_BOX(inner), gtk_label_new(slotTxt), FALSE, FALSE, 0);
             gtk_container_add(GTK_CONTAINER(fb), inner);
-            gtk_widget_set_tooltip_text(fb, "左键应用收藏笔，右键将当前钢笔存入此槽");
+            gtk_widget_set_tooltip_text(fb, "左键应用收藏笔 · 2.5秒内连续右键两次存入当前钢笔");
             g_object_set_data(G_OBJECT(fb), "fav-slot-idx", GINT_TO_POINTER(static_cast<int>(i)));
 
             auto onFavClick = +[](GtkButton* b, gpointer p) {
                 auto* c = static_cast<PenCtx*>(p);
                 const size_t slot = static_cast<size_t>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "fav-slot-idx")));
                 if (!c || !c->ctrl) return;
+                c->pendingSaveSlot = -1;
                 if (MainWindow* mw = c->ctrl->getWindow()) {
                     mw->applyFavoritePenSlot(slot);
-                    return;
+                    c->syncFavSlots();
                 }
             };
             auto onFavPress = +[](GtkWidget* w, GdkEventButton* ev, gpointer p) -> gboolean {
                 if (!ev || ev->button != 3) return FALSE;
                 auto* c = static_cast<PenCtx*>(p);
-                const size_t slot = static_cast<size_t>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fav-slot-idx")));
-                if (!c || !c->ctrl) return TRUE;
+                const int slotIdx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "fav-slot-idx"));
+                if (!c || !c->ctrl || slotIdx < 0) return TRUE;
+                const size_t slot = static_cast<size_t>(slotIdx);
                 if (MainWindow* mw = c->ctrl->getWindow()) {
-                    mw->saveCurrentToFavoritePenSlot(slot);
-                    if (c->favDots[slot]) {
-                        gtk_widget_queue_draw(c->favDots[slot]);
+                    const gint64 nowUs = g_get_monotonic_time();
+                    // Two-step right-click confirm prevents accidental overwrites without risking nested GtkPopover UAF.
+                    if (c->pendingSaveSlot == slotIdx && (nowUs - c->pendingSaveUs) <= 2500000) {
+                        c->pendingSaveSlot = -1;
+                        mw->saveCurrentToFavoritePenSlot(slot);
+                        c->syncFavSlots();
+                        const auto preset = c->ctrl->getSettings()
+                                                    ? c->ctrl->getSettings()->getFavoritePen(slot)
+                                                    : Settings::FavoritePenPreset{};
+                        mw->showQuickToolToast("已存入收藏笔槽 " + std::to_string(slot + 1), Color(preset.color), false);
+                    } else {
+                        c->pendingSaveSlot = slotIdx;
+                        c->pendingSaveUs = nowUs;
+                        mw->showQuickToolToast("再次右键确认将当前钢笔存入槽位 " + std::to_string(slot + 1),
+                                               Color{0xFFF59E0BU}, false);
                     }
-                    const auto preset = c->ctrl->getSettings()
-                                                ? c->ctrl->getSettings()->getFavoritePen(slot)
-                                                : Settings::FavoritePenPreset{};
-                    mw->showQuickToolToast("已存入收藏笔槽 " + std::to_string(slot + 1), Color(preset.color), false);
                 }
                 return TRUE;
             };
@@ -218,6 +254,7 @@ GtkWidget* StylePopoverFactory::createPopover() const {
                                      if (kSizes[j].first == sz) gtk_style_context_add_class(sc, "hl-chip-active");
                                      else gtk_style_context_remove_class(sc, "hl-chip-active");
                                  }
+                                 c->syncFavSlots();
                              }),
                              ctx);
             gtk_box_pack_start(GTK_BOX(szRow), sb, TRUE, TRUE, 0);
@@ -265,6 +302,7 @@ GtkWidget* StylePopoverFactory::createPopover() const {
                                      if (j == idx) gtk_style_context_add_class(sc, "hl-chip-active");
                                      else gtk_style_context_remove_class(sc, "hl-chip-active");
                                  }
+                                 c->syncFavSlots();
                              }),
                              ctx);
             gtk_box_pack_start(GTK_BOX(stabRow), b, TRUE, TRUE, 0);
@@ -302,6 +340,7 @@ GtkWidget* StylePopoverFactory::createPopover() const {
                     if (j == idx) gtk_style_context_add_class(sc, "hl-chip-active");
                     else gtk_style_context_remove_class(sc, "hl-chip-active");
                 }
+                c->syncFavSlots();
             };
             g_signal_connect(cb, "clicked", G_CALLBACK(onCurveClick), ctx);
             gtk_box_pack_start(GTK_BOX(curveRow), cb, TRUE, TRUE, 0);
@@ -335,11 +374,8 @@ GtkWidget* StylePopoverFactory::createPopover() const {
                 if (kCurves[j].first == curCurve) gtk_style_context_add_class(sc, "hl-chip-active");
                 else gtk_style_context_remove_class(sc, "hl-chip-active");
             }
-            for (size_t j = 0; j < Settings::FAVORITE_PEN_COUNT; ++j) {
-                if (c->favDots[j]) {
-                    gtk_widget_queue_draw(c->favDots[j]);
-                }
-            }
+            c->pendingSaveSlot = -1;
+            c->syncFavSlots();
         };
         g_signal_connect(popover, "show", G_CALLBACK(onPopoverShow), ctx);
         g_signal_connect_data(popover, "destroy",

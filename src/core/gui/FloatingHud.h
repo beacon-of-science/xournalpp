@@ -48,6 +48,7 @@ public:
     void setModeIsDock(bool isDock);
     void connectScrollAdjustments(GtkAdjustment* hadj, GtkAdjustment* vadj);
     void refreshForDpiAndWidth(int viewportWidth = -1);
+    void updateResponsiveWidthOnly(int viewportWidth);
     void setRightOverlayInsetPx(int insetPx);
     void notifySaveState(bool isSaved, bool hasDiskPath, bool animateCheck = false);
     void syncPaperThemeVisuals();

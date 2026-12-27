@@ -97,7 +97,7 @@ struct TranslationCallbackBundle {
 
 struct HttpCancelToken {
     std::mutex mu;
-    void* handle = nullptr;  // HINTERNET (void* keeps header Windows-free)
+    std::function<void()> cancelFn;
     bool closed = false;
 };
 

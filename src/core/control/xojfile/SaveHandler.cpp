@@ -1,8 +1,14 @@
 #include "SaveHandler.h"
 
-#include <cinttypes>   // for PRIx32
-#include <cstdint>     // for uint32_t
-#include <cstdio>      // for sprintf, size_t
+#include <atomic>        // for atomic
+#include <cinttypes>     // for PRIx32
+#include <cstdint>       // for uint32_t
+#include <cstdio>        // for sprintf, size_t
+#include <fstream>       // for ofstream, ifstream
+#include <set>           // for set
+#include <shared_mutex>  // for shared_lock
+#include <sstream>       // for stringstream
+#include <string_view>   // for string_view
 
 #include <cairo.h>                  // for cairo_surface_t
 #include <gdk-pixbuf/gdk-pixbuf.h>  // for gdk_pixbuf_save
@@ -37,10 +43,237 @@
 #include "util/OutputStream.h"                 // for GzOutputStream, Output...
 #include "util/PathUtil.h"                     // for clearExtensions, normalizeAssetPath
 #include "util/PlaceholderString.h"            // for PlaceholderString
+#include "util/Util.h"                         // for npos
 #include "util/i18n.h"                         // for FS, _F
 
 #include "config.h"  // for FILE_FORMAT_VERSION
 #include "filesystem.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef ABSOLUTE
+#undef ABSOLUTE
+#endif
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+std::string toUtf8Str(const fs::path& p) {
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+fs::path pathFromUtf8(const std::string& s) {
+    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+bool isSafeSingleFilename(const fs::path& fn) {
+    return !fn.empty() && !fn.is_absolute() && !fn.has_parent_path() && fn != "." && fn != "..";
+}
+
+enum class PathProbe { Exists, NotFound, Error };
+
+PathProbe probePath(const fs::path& p, std::string& outErr) {
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(p, ec);
+    if (st.type() == fs::file_type::not_found) {
+        return PathProbe::NotFound;
+    }
+    if (ec) {
+        outErr = ec.message();
+        return PathProbe::Error;
+    }
+    if (fs::exists(st)) {
+        return PathProbe::Exists;
+    }
+    outErr = "Unknown file status";
+    return PathProbe::Error;
+}
+
+bool isAllDigits(std::string_view sv) {
+    if (sv.empty()) return false;
+    for (char c: sv) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+bool isPositiveDigits(std::string_view sv) {
+    if (sv.empty() || sv[0] < '1' || sv[0] > '9') return false;
+    return isAllDigits(sv);
+}
+
+bool isValidTmpTag(std::string_view tag) {
+    constexpr std::string_view prefix = ".xopptmp.";
+    if (!tag.starts_with(prefix)) return false;
+    const std::string_view rest = tag.substr(prefix.size());
+    const size_t dot = rest.find('.');
+    if (dot == std::string_view::npos) return false;
+    if (rest.find('.', dot + 1) != std::string_view::npos) return false;
+    return isAllDigits(rest.substr(0, dot)) && isAllDigits(rest.substr(dot + 1));
+}
+
+bool isAllowedFinalName(const std::string& fn, const std::string& targetName) {
+    if (targetName.empty() || !isSafeSingleFilename(pathFromUtf8(fn))) {
+        return false;
+    }
+    if (fn == targetName) {
+        return true;
+    }
+    if (fn == targetName + ".bg.pdf") {
+        return true;
+    }
+    const std::string pngPrefix = targetName + ".bg_";
+    constexpr std::string_view pngSuffix = ".png";
+    if (fn.size() > pngPrefix.size() + pngSuffix.size() && fn.starts_with(pngPrefix) && fn.ends_with(pngSuffix)) {
+        const std::string_view numPart(fn.data() + pngPrefix.size(), fn.size() - pngPrefix.size() - pngSuffix.size());
+        return isPositiveDigits(numPart);
+    }
+    return false;
+}
+
+bool isAllowedBackupPair(const std::string& finalFn, const std::string& bakFn, const std::string& targetName) {
+    if (!isAllowedFinalName(finalFn, targetName) || !isSafeSingleFilename(pathFromUtf8(bakFn))) {
+        return false;
+    }
+    constexpr std::string_view bakSuffix = ".bak";
+    if (bakFn.size() <= finalFn.size() + bakSuffix.size() || !bakFn.starts_with(finalFn) ||
+        !bakFn.ends_with(bakSuffix)) {
+        return false;
+    }
+    const std::string_view mid(bakFn.data() + finalFn.size(), bakFn.size() - finalFn.size() - bakSuffix.size());
+    return isValidTmpTag(mid);
+}
+
+bool isAllowedCleanupTempName(const std::string& fn, const std::string& targetName) {
+    if (targetName.empty() || !isSafeSingleFilename(pathFromUtf8(fn))) {
+        return false;
+    }
+    constexpr std::string_view restoreSuffix = ".restoretmp";
+    std::string_view baseView(fn);
+    if (baseView.ends_with(restoreSuffix)) {
+        baseView.remove_suffix(restoreSuffix.size());
+        const size_t pos = baseView.find(".xopptmp.", targetName.size());
+        if (pos == std::string_view::npos) return false;
+        const std::string finalPart(baseView.substr(0, pos));
+        const std::string bakPart(baseView);
+        return isAllowedBackupPair(finalPart, bakPart, targetName);
+    }
+    const size_t pos = baseView.find(".xopptmp.", targetName.size());
+    if (pos == std::string_view::npos) return false;
+    const std::string finalPart(baseView.substr(0, pos));
+    return isAllowedFinalName(finalPart, targetName) && isValidTmpTag(baseView.substr(pos));
+}
+
+bool atomicReplaceFile(const fs::path& src, const fs::path& dst, std::string& outErr) {
+#ifdef _WIN32
+    if (MoveFileExW(src.wstring().c_str(), dst.wstring().c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return true;
+    }
+    outErr = "Win32 MoveFileExW failed with error " + std::to_string(GetLastError());
+    return false;
+#else
+    try {
+        if (Util::safeRenameFile(src, dst)) {
+            return true;
+        }
+        outErr = "Failed to replace target file with temporary save file.";
+        return false;
+    } catch (const fs::filesystem_error& fe) {
+        outErr = fe.what();
+        return false;
+    }
+#endif
+}
+
+bool createNonDestructiveBackup(const fs::path& src, const fs::path& bak, std::string& outErr) {
+    std::error_code rmEc;
+    fs::remove(bak, rmEc);
+#ifdef _WIN32
+    if (CreateHardLinkW(bak.wstring().c_str(), src.wstring().c_str(), nullptr)) {
+        return true;
+    }
+    if (CopyFileW(src.wstring().c_str(), bak.wstring().c_str(), FALSE)) {
+        return true;
+    }
+    outErr = "Failed to create backup copy (Win32 error " + std::to_string(GetLastError()) + ")";
+    return false;
+#else
+    std::error_code linkEc;
+    fs::create_hard_link(src, bak, linkEc);
+    if (!linkEc) {
+        return true;
+    }
+    std::error_code copyEc;
+    fs::copy_file(src, bak, fs::copy_options::overwrite_existing, copyEc);
+    if (!copyEc) {
+        return true;
+    }
+    outErr = copyEc.message();
+    return false;
+#endif
+}
+
+bool writeBytesToFileAtomic(const fs::path& targetPath, const std::string& bytes, std::string& outErr) {
+    fs::path tmpPath = targetPath;
+    tmpPath += "~";
+    try {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            outErr = "Failed to open temporary file for writing.";
+            return false;
+        }
+        if (!bytes.empty()) {
+            ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+        if (ofs.fail()) {
+            ofs.close();
+            std::error_code ec;
+            fs::remove(tmpPath, ec);
+            outErr = "Failed while writing temporary file.";
+            return false;
+        }
+        ofs.close();
+        if (ofs.fail()) {
+            std::error_code ec;
+            fs::remove(tmpPath, ec);
+            outErr = "Failed while closing temporary file.";
+            return false;
+        }
+#ifdef _WIN32
+        if (!MoveFileExW(tmpPath.wstring().c_str(), targetPath.wstring().c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const DWORD errCode = GetLastError();
+            std::error_code ec;
+            fs::remove(tmpPath, ec);
+            outErr = "MoveFileExW failed with error " + std::to_string(errCode);
+            return false;
+        }
+#else
+        if (!Util::safeRenameFile(tmpPath, targetPath)) {
+            std::error_code ec;
+            fs::remove(tmpPath, ec);
+            outErr = "Failed to rename temporary file into place.";
+            return false;
+        }
+#endif
+        return true;
+    } catch (const std::exception& e) {
+        std::error_code ec;
+        fs::remove(tmpPath, ec);
+        outErr = e.what();
+        return false;
+    }
+}
+}  // namespace
 
 
 static constexpr auto& TAG_NAMES = xoj::xml_tags::NAMES;
@@ -59,6 +292,37 @@ void SaveHandler::prepareSave(const Document* doc, const fs::path& target) {
 
     this->firstPdfPageVisited = false;
     this->attachBgId = 1;
+    this->autoPdfPageNrOverrides.clear();
+    this->forceAttachFullBasePdf = false;
+    this->usedAttachedPdfInXml = false;
+    this->needWriteAttachedPdf = false;
+    this->pendingAttachedPdfBytes.clear();
+
+    if (!this->ignoreDocDiskPdfPageMap && this->pdfPageNrOverrides == nullptr && !doc->isAttachPdf()) {
+        const auto& diskMap = doc->getOrigToDiskPdfPageMap();
+        if (!diskMap.empty()) {
+            bool allPresentOnDisk = true;
+            std::vector<size_t> mapped(doc->getPageCount(), npos);
+            for (size_t i = 0; i < doc->getPageCount(); i++) {
+                PageRef p = doc->getPage(i);
+                if (p->getBackgroundType().isPdfPage()) {
+                    const size_t origNr = p->getPdfPageNr();
+                    if (origNr != npos && origNr < diskMap.size() && diskMap[origNr] != npos) {
+                        mapped[i] = diskMap[origNr];
+                    } else {
+                        allPresentOnDisk = false;
+                        break;
+                    }
+                }
+            }
+            if (allPresentOnDisk) {
+                this->autoPdfPageNrOverrides = std::move(mapped);
+            } else {
+                this->forceAttachFullBasePdf = true;
+                this->pendingAttachedPdfBytes = doc->getCleanBasePdfData();
+            }
+        }
+    }
 
     root.reset(new XmlNode(TAG_NAMES[TagType::XOURNAL]));
 
@@ -87,6 +351,592 @@ void SaveHandler::setAutosaveMetadata(const fs::path& sourcePath, size_t sourceP
     this->autosaveSourcePath = sourcePath;
     this->autosaveSourcePages = sourcePageCount;
     this->autosaveSourceMtime = sourceMtimeSec;
+}
+
+void SaveHandler::setPdfPageNrOverrides(const std::vector<size_t>* overrides) {
+    this->pdfPageNrOverrides = overrides;
+}
+
+void SaveHandler::setDeferAttachments(bool defer) { this->deferAttachments = defer; }
+
+void SaveHandler::setAllowSkipExistingAttachedPdf(bool allowSkip) { this->allowSkipExistingAttachedPdf = allowSkip; }
+
+void SaveHandler::setIgnoreDocDiskPdfPageMap(bool ignore) { this->ignoreDocDiskPdfPageMap = ignore; }
+
+bool SaveHandler::isUsingAttachedPdf() const { return this->usedAttachedPdfInXml; }
+
+bool SaveHandler::stageAttachments(Document* doc, const fs::path& target, const std::string& tmpSuffix,
+                                   std::vector<StagedAttachment>& outStaged) {
+    outStaged.clear();
+
+    if (this->needWriteAttachedPdf) {
+        const fs::path finalPdf = (fs::path{target} += ".") += "bg.pdf";
+        std::error_code exEc;
+        const bool skipExisting = this->allowSkipExistingAttachedPdf && fs::exists(finalPdf, exEc) && !exEc;
+        if (!skipExisting) {
+            const fs::path stagedPdf = fs::path{finalPdf} += tmpSuffix;
+            if (!this->pendingAttachedPdfBytes.empty()) {
+                try {
+                    std::ofstream ofs(stagedPdf, std::ios::binary | std::ios::trunc);
+                    if (!ofs.is_open()) {
+                        this->errorMessage = FS(_F("Could not write background \"{1}\", {2}") % finalPdf.u8string() %
+                                                std::string("failed to open temp file"));
+                        return false;
+                    }
+                    ofs.write(this->pendingAttachedPdfBytes.data(),
+                              static_cast<std::streamsize>(this->pendingAttachedPdfBytes.size()));
+                    ofs.close();
+                    if (ofs.fail()) {
+                        std::error_code rmEc;
+                        fs::remove(stagedPdf, rmEc);
+                        this->errorMessage = FS(_F("Could not write background \"{1}\", {2}") % finalPdf.u8string() %
+                                                std::string("write failed"));
+                        return false;
+                    }
+                } catch (const std::exception& e) {
+                    std::error_code rmEc;
+                    fs::remove(stagedPdf, rmEc);
+                    this->errorMessage = FS(_F("Could not write background \"{1}\", {2}") % finalPdf.u8string() %
+                                            std::string(e.what()));
+                    return false;
+                }
+            } else {
+                GError* error = nullptr;
+                {
+                    std::shared_lock<Document> docLock(*doc);
+                    doc->getPdfDocument().save(stagedPdf, &error);
+                }
+                if (error) {
+                    std::error_code rmEc;
+                    fs::remove(stagedPdf, rmEc);
+                    if (!this->errorMessage.empty()) {
+                        this->errorMessage += "\n";
+                    }
+                    this->errorMessage +=
+                            FS(_F("Could not write background \"{1}\", {2}") % finalPdf.u8string() % error->message);
+                    g_error_free(error);
+                    return false;
+                }
+            }
+            outStaged.push_back(StagedAttachment{finalPdf, stagedPdf, {}, false, false, false});
+        }
+    }
+
+    for (const auto& info: this->backgroundImages) {
+        if (info.newPath) {
+            const fs::path finalImg = (fs::path{target} += ".") += info.newPath.value();
+            const fs::path stagedImg = fs::path{finalImg} += tmpSuffix;
+            GError* gerr = nullptr;
+            if (!gdk_pixbuf_save(const_cast<GdkPixbuf*>(info.image.getPixbuf()), Util::toGFilename(stagedImg).c_str(),
+                                 "png", &gerr, nullptr)) {
+                std::error_code rmEc;
+                fs::remove(stagedImg, rmEc);
+                std::string reason = gerr && gerr->message ? gerr->message : "gdk_pixbuf_save failed";
+                if (gerr) {
+                    g_error_free(gerr);
+                }
+                if (!this->errorMessage.empty()) {
+                    this->errorMessage += "\n";
+                }
+                this->errorMessage += FS(_F("Could not write background \"{1}\", {2}") % finalImg.u8string() % reason);
+                return false;
+            }
+            outStaged.push_back(StagedAttachment{finalImg, stagedImg, {}, false, false, false});
+        }
+    }
+
+    return true;
+}
+
+bool SaveHandler::recoverPendingTransaction(const fs::path& target, std::string* outError) {
+    if (target.empty()) {
+        return true;
+    }
+    const fs::path journalPath = fs::path{target} += ".xopptx";
+    std::string jProbeErr;
+    const PathProbe jProbe = probePath(journalPath, jProbeErr);
+    if (jProbe == PathProbe::NotFound) {
+        return true;
+    }
+    if (jProbe == PathProbe::Error) {
+        if (outError) {
+            *outError = "Failed to query save transaction journal \"" + journalPath.string() + "\": " + jProbeErr;
+        }
+        return false;
+    }
+
+    std::string content;
+    try {
+        std::ifstream ifs(journalPath, std::ios::binary);
+        if (!ifs.is_open()) {
+            if (outError) {
+                *outError = "Corrupted or unreadable save transaction journal: " + journalPath.string();
+            }
+            return false;
+        }
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        if (ifs.bad()) {
+            if (outError) {
+                *outError = "Failed while reading save transaction journal: " + journalPath.string();
+            }
+            return false;
+        }
+        content = oss.str();
+    } catch (const std::exception& e) {
+        if (outError) {
+            *outError = std::string("Failed to read save transaction journal: ") + e.what();
+        }
+        return false;
+    }
+
+    // Phase A: Parse and strictly validate the ENTIRE journal in memory before performing any filesystem mutation.
+    const std::string targetName = toUtf8Str(target.filename());
+    std::vector<std::string> cleanupList;
+    std::vector<std::string> removeList;
+    std::vector<std::pair<std::string, std::string>> restoreList;
+    std::set<std::string> seenFinals;
+
+    std::istringstream iss(content);
+    std::string header;
+    if (!std::getline(iss, header)) {
+        if (outError) {
+            *outError = "Corrupted or empty save transaction journal: " + journalPath.string();
+        }
+        return false;
+    }
+    if (!header.empty() && header.back() == '\r') {
+        header.pop_back();
+    }
+    if (header != "XOPPTX1") {
+        if (outError) {
+            *outError = "Unrecognized save transaction journal format: " + journalPath.string();
+        }
+        return false;
+    }
+
+    bool sawEndMarker = false;
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+        if (sawEndMarker) {
+            if (outError) {
+                *outError = "Unexpected trailing data after END_XOPPTX1 in journal: " + journalPath.string();
+            }
+            return false;
+        }
+        if (line == "END_XOPPTX1") {
+            sawEndMarker = true;
+            continue;
+        }
+        const size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) {
+            if (outError) {
+                *outError = "Malformed journal entry in " + journalPath.string();
+            }
+            return false;
+        }
+        const std::string op = line.substr(0, t1);
+        if (op == "CLEANUP") {
+            const std::string fn = line.substr(t1 + 1);
+            if (!isAllowedCleanupTempName(fn, targetName)) {
+                if (outError) {
+                    *outError = "Rejected out-of-scope CLEANUP entry in journal: " + journalPath.string();
+                }
+                return false;
+            }
+            cleanupList.push_back(fn);
+        } else if (op == "REMOVE") {
+            const std::string fn = line.substr(t1 + 1);
+            if (!isAllowedFinalName(fn, targetName) || !seenFinals.insert(fn).second) {
+                if (outError) {
+                    *outError = "Rejected invalid or duplicate REMOVE entry in journal: " + journalPath.string();
+                }
+                return false;
+            }
+            removeList.push_back(fn);
+        } else if (op == "RESTORE") {
+            const size_t t2 = line.find('\t', t1 + 1);
+            if (t2 == std::string::npos) {
+                if (outError) {
+                    *outError = "Malformed RESTORE entry in journal: " + journalPath.string();
+                }
+                return false;
+            }
+            const std::string finalFn = line.substr(t1 + 1, t2 - t1 - 1);
+            const std::string bakFn = line.substr(t2 + 1);
+            if (!isAllowedBackupPair(finalFn, bakFn, targetName) || !seenFinals.insert(finalFn).second) {
+                if (outError) {
+                    *outError = "Rejected invalid or conflicting RESTORE entry in journal: " + journalPath.string();
+                }
+                return false;
+            }
+            restoreList.emplace_back(finalFn, bakFn);
+        } else {
+            if (outError) {
+                *outError = "Unknown journal op \"" + op + "\" in " + journalPath.string();
+            }
+            return false;
+        }
+    }
+
+    if (!sawEndMarker || (removeList.empty() && restoreList.empty())) {
+        if (outError) {
+            *outError = "Truncated or incomplete save transaction journal: " + journalPath.string();
+        }
+        return false;
+    }
+
+    // Phase B: Pre-verify EVERY backup exists and is accessible before touching any file.
+    // Never treat a missing/inaccessible backup as "already restored".
+    const fs::path dir = target.parent_path();
+    for (const auto& [finalFn, bakFn]: restoreList) {
+        (void)finalFn;
+        const fs::path bakP = dir / pathFromUtf8(bakFn);
+        std::string bErr;
+        if (probePath(bakP, bErr) != PathProbe::Exists) {
+            if (outError) {
+                *outError = "Cannot complete save rollback because backup file is missing or inaccessible: " +
+                            bakP.string() + (bErr.empty() ? "" : " (" + bErr + ")");
+            }
+            return false;
+        }
+    }
+
+    // Phase C: Non-destructive idempotent replay (keep all .bak files until journal removal is confirmed).
+    bool allSucceeded = true;
+    std::vector<std::string> preservedBackups;
+
+    for (const auto& fn: cleanupList) {
+        const fs::path p = dir / pathFromUtf8(fn);
+        std::string pErr;
+        const PathProbe pr = probePath(p, pErr);
+        if (pr == PathProbe::Error) {
+            allSucceeded = false;
+            preservedBackups.push_back("query failed for temp " + p.string() + " (" + pErr + ")");
+        } else if (pr == PathProbe::Exists) {
+            std::error_code rmEc;
+            fs::remove(p, rmEc);
+            std::string afterErr;
+            if (probePath(p, afterErr) != PathProbe::NotFound) {
+                allSucceeded = false;
+                preservedBackups.push_back("failed to remove temp " + p.string());
+            }
+        }
+    }
+
+    for (const auto& fn: removeList) {
+        const fs::path p = dir / pathFromUtf8(fn);
+        std::string pErr;
+        const PathProbe pr = probePath(p, pErr);
+        if (pr == PathProbe::Error) {
+            allSucceeded = false;
+            preservedBackups.push_back("query failed for partial file " + p.string() + " (" + pErr + ")");
+        } else if (pr == PathProbe::Exists) {
+            std::error_code rmEc;
+            fs::remove(p, rmEc);
+            std::string afterErr;
+            if (probePath(p, afterErr) != PathProbe::NotFound) {
+                allSucceeded = false;
+                preservedBackups.push_back("failed to remove partial file " + p.string());
+            }
+        }
+    }
+
+    for (const auto& [finalFn, bakFn]: restoreList) {
+        const fs::path finalP = dir / pathFromUtf8(finalFn);
+        const fs::path bakP = dir / pathFromUtf8(bakFn);
+        const fs::path restoreTmp = fs::path{bakP} += ".restoretmp";
+        std::string cpErr;
+        if (!createNonDestructiveBackup(bakP, restoreTmp, cpErr)) {
+            allSucceeded = false;
+            preservedBackups.push_back(bakP.string() + " -> " + finalP.string() + " (stage failed: " + cpErr + ")");
+            continue;
+        }
+        std::string repErr;
+        if (!atomicReplaceFile(restoreTmp, finalP, repErr)) {
+            std::error_code rmEc;
+            fs::remove(restoreTmp, rmEc);
+            allSucceeded = false;
+            preservedBackups.push_back(bakP.string() + " -> " + finalP.string() + " (" + repErr + ")");
+        }
+    }
+
+    if (!allSucceeded) {
+        if (outError) {
+            std::string joined;
+            for (size_t i = 0; i < preservedBackups.size(); ++i) {
+                if (i > 0) joined += "; ";
+                joined += preservedBackups[i];
+            }
+            *outError = joined;
+        }
+        return false;
+    }
+
+    // Commit point: delete journal and confirm NotFound BEFORE deleting any backup files.
+    std::error_code rmJournalEc;
+    fs::remove(journalPath, rmJournalEc);
+    std::string jAfterErr;
+    if (rmJournalEc || probePath(journalPath, jAfterErr) != PathProbe::NotFound) {
+        if (outError) {
+            *outError = "Failed to remove completed journal \"" + journalPath.string() + "\": " +
+                        (rmJournalEc ? rmJournalEc.message() : jAfterErr);
+        }
+        return false;
+    }
+
+    for (const auto& [finalFn, bakFn]: restoreList) {
+        (void)finalFn;
+        std::error_code rmEc;
+        fs::remove(dir / pathFromUtf8(bakFn), rmEc);
+    }
+    return true;
+}
+
+bool SaveHandler::commitAtomicSaveTransaction(Document* doc, const fs::path& target, ProgressListener* listener,
+                                              std::string& outError) {
+    std::string pendingErr;
+    if (!SaveHandler::recoverPendingTransaction(target, &pendingErr)) {
+        outError = "Cannot overwrite target while a previous interrupted save backup requires recovery: " + pendingErr;
+        return false;
+    }
+
+    static std::atomic<uint64_t> tmpSeq{0};
+#ifdef _WIN32
+    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+    const std::string tmpSuffix =
+            ".xopptmp." + std::to_string(pid) + "." + std::to_string(tmpSeq.fetch_add(1, std::memory_order_relaxed));
+    const fs::path tmpTarget = fs::path{target} += tmpSuffix;
+    const fs::path journalPath = fs::path{target} += ".xopptx";
+
+    std::vector<StagedAttachment> stagedAttachments;
+    struct BackupEntry {
+        fs::path finalPath;
+        fs::path backupPath;
+        bool isObsoleteOnly = false;
+        bool backupCreated = false;
+    };
+    std::vector<BackupEntry> obsoleteAttachments;
+
+    auto cleanupStagedFiles = [&]() {
+        std::error_code rmEc;
+        fs::remove(tmpTarget, rmEc);
+        for (const auto& att: stagedAttachments) {
+            if (!att.committed) {
+                fs::remove(att.stagedTempPath, rmEc);
+            }
+        }
+    };
+
+    // Phase 1: Stage main XML file and all attachments into same-directory temp files.
+    // Existing live files remain untouched at their final paths throughout staging.
+    std::string writeErr;
+    {
+        GzOutputStream gzOut(tmpTarget);
+        if (!gzOut.getLastError().empty()) {
+            writeErr = gzOut.getLastError();
+        } else {
+            this->saveTo(&gzOut, target, listener);
+            gzOut.close();
+            if (!gzOut.getLastError().empty()) {
+                writeErr = gzOut.getLastError();
+            } else if (!this->getErrorMessage().empty()) {
+                writeErr = this->getErrorMessage();
+            }
+        }
+    }
+    if (writeErr.empty() && !this->stageAttachments(doc, target, tmpSuffix, stagedAttachments)) {
+        writeErr = this->getErrorMessage().empty() ? "Failed to stage document background attachments."
+                                                   : this->getErrorMessage();
+    }
+    if (!writeErr.empty()) {
+        cleanupStagedFiles();
+        outError = writeErr;
+        return false;
+    }
+
+    // Collect obsolete attachments to delete ONLY after the new snapshot is atomically committed.
+    std::string obsProbeErr;
+    if (!this->isUsingAttachedPdf()) {
+        const fs::path oldBgPdf = (fs::path{target} += ".") += "bg.pdf";
+        const PathProbe p = probePath(oldBgPdf, obsProbeErr);
+        if (p == PathProbe::Error) {
+            cleanupStagedFiles();
+            outError = "Failed to query existing attachment \"" + oldBgPdf.string() + "\": " + obsProbeErr;
+            return false;
+        }
+        if (p == PathProbe::Exists) {
+            obsoleteAttachments.push_back(BackupEntry{oldBgPdf, fs::path{oldBgPdf} += (tmpSuffix + ".bak"), true, false});
+        }
+    }
+    for (int k = this->attachBgId; k < this->attachBgId + 64; ++k) {
+        const fs::path oldPng = (fs::path{target} += ".bg_") += (std::to_string(k) + ".png");
+        const PathProbe p = probePath(oldPng, obsProbeErr);
+        if (p == PathProbe::Error) {
+            cleanupStagedFiles();
+            outError = "Failed to query existing attachment \"" + oldPng.string() + "\": " + obsProbeErr;
+            return false;
+        }
+        if (p == PathProbe::Exists) {
+            obsoleteAttachments.push_back(BackupEntry{oldPng, fs::path{oldPng} += (tmpSuffix + ".bak"), true, false});
+        } else {
+            break;
+        }
+    }
+
+    // Phase 2: Create non-destructive in-place backups (hard link with copy fallback).
+    // Use three-state probePath so I/O errors abort BEFORE writing journal (never emit REMOVE on query error).
+    std::string mainProbeErr;
+    const PathProbe mainProbe = probePath(target, mainProbeErr);
+    if (mainProbe == PathProbe::Error) {
+        cleanupStagedFiles();
+        outError = "Failed to query target file \"" + target.string() + "\": " + mainProbeErr;
+        return false;
+    }
+    const bool mainHadExisting = (mainProbe == PathProbe::Exists);
+    const fs::path mainBackupPath = fs::path{target} += (tmpSuffix + ".bak");
+    bool mainBackupCreated = false;
+
+    auto removeAllBackups = [&]() {
+        std::error_code rmEc;
+        for (const auto& att: stagedAttachments) {
+            if (att.backupMoved) {
+                fs::remove(att.backupPath, rmEc);
+            }
+        }
+        for (const auto& obs: obsoleteAttachments) {
+            if (obs.backupCreated) {
+                fs::remove(obs.backupPath, rmEc);
+            }
+        }
+        if (mainBackupCreated) {
+            fs::remove(mainBackupPath, rmEc);
+        }
+    };
+
+    std::string backupErr;
+    for (auto& att: stagedAttachments) {
+        std::string attProbeErr;
+        const PathProbe attProbe = probePath(att.finalPath, attProbeErr);
+        if (attProbe == PathProbe::Error) {
+            backupErr = "failed to query attachment \"" + att.finalPath.string() + "\": " + attProbeErr;
+            break;
+        }
+        if (attProbe == PathProbe::Exists) {
+            att.hadExisting = true;
+            att.backupPath = fs::path{att.finalPath} += (tmpSuffix + ".bak");
+            if (!createNonDestructiveBackup(att.finalPath, att.backupPath, backupErr)) {
+                break;
+            }
+            att.backupMoved = true;
+        }
+    }
+    if (backupErr.empty()) {
+        for (auto& obs: obsoleteAttachments) {
+            if (!createNonDestructiveBackup(obs.finalPath, obs.backupPath, backupErr)) {
+                break;
+            }
+            obs.backupCreated = true;
+        }
+    }
+    if (backupErr.empty() && mainHadExisting) {
+        if (!createNonDestructiveBackup(target, mainBackupPath, backupErr)) {
+            backupErr = "failed to backup target: " + backupErr;
+        } else {
+            mainBackupCreated = true;
+        }
+    }
+    if (!backupErr.empty()) {
+        cleanupStagedFiles();
+        removeAllBackups();
+        outError = backupErr;
+        return false;
+    }
+
+    // Phase 2.5: Atomically write rollback journal BEFORE modifying any live file.
+    std::string journalContent = "XOPPTX1\n";
+    journalContent += "CLEANUP\t" + toUtf8Str(tmpTarget.filename()) + "\n";
+    for (const auto& att: stagedAttachments) {
+        journalContent += "CLEANUP\t" + toUtf8Str(att.stagedTempPath.filename()) + "\n";
+    }
+    for (const auto& att: stagedAttachments) {
+        if (att.hadExisting && att.backupMoved) {
+            journalContent += "RESTORE\t" + toUtf8Str(att.finalPath.filename()) + "\t" +
+                              toUtf8Str(att.backupPath.filename()) + "\n";
+        } else {
+            journalContent += "REMOVE\t" + toUtf8Str(att.finalPath.filename()) + "\n";
+        }
+    }
+    for (const auto& obs: obsoleteAttachments) {
+        if (obs.backupCreated) {
+            journalContent += "RESTORE\t" + toUtf8Str(obs.finalPath.filename()) + "\t" +
+                              toUtf8Str(obs.backupPath.filename()) + "\n";
+        }
+    }
+    if (mainHadExisting && mainBackupCreated) {
+        journalContent += "RESTORE\t" + toUtf8Str(target.filename()) + "\t" +
+                          toUtf8Str(mainBackupPath.filename()) + "\n";
+    } else {
+        journalContent += "REMOVE\t" + toUtf8Str(target.filename()) + "\n";
+    }
+    journalContent += "END_XOPPTX1\n";
+
+    std::string journalErr;
+    if (!writeBytesToFileAtomic(journalPath, journalContent, journalErr)) {
+        cleanupStagedFiles();
+        removeAllBackups();
+        outError = "Failed to write save transaction journal: " + journalErr;
+        return false;
+    }
+
+    // Phase 3: Commit replacements atomically in place; on any failure replay the journal without deleting failed backups.
+    std::string replaceErr;
+    bool replacedOk = true;
+    for (auto& att: stagedAttachments) {
+        if (!atomicReplaceFile(att.stagedTempPath, att.finalPath, replaceErr)) {
+            replacedOk = false;
+            break;
+        }
+        att.committed = true;
+    }
+    if (replacedOk) {
+        replacedOk = atomicReplaceFile(tmpTarget, target, replaceErr);
+    }
+    if (!replacedOk) {
+        std::string rbErr;
+        const bool rbOk = SaveHandler::recoverPendingTransaction(target, &rbErr);
+        if (!rbOk) {
+            outError = replaceErr + " (rollback incomplete; backup preserved: " + rbErr + ")";
+        } else {
+            outError = replaceErr;
+        }
+        return false;
+    }
+
+    // Phase 4: Single-point commit — journal removal MUST succeed and be verified NotFound before returning true.
+    std::error_code rmJournalEc;
+    fs::remove(journalPath, rmJournalEc);
+    std::string jAfterErr;
+    if (rmJournalEc || probePath(journalPath, jAfterErr) != PathProbe::NotFound) {
+        outError = "Failed to finalize save commit point (could not remove transaction journal \"" +
+                   journalPath.string() + "\"): " + (rmJournalEc ? rmJournalEc.message() : jAfterErr);
+        return false;
+    }
+    for (const auto& obs: obsoleteAttachments) {
+        std::error_code rmEc;
+        fs::remove(obs.finalPath, rmEc);
+    }
+    removeAllBackups();
+    return true;
 }
 
 void SaveHandler::writeHeader() {
@@ -355,26 +1205,70 @@ void SaveHandler::visitPage(XmlNode* root, ConstPageRef p, const Document* doc, 
         if (!firstPdfPageVisited) {
             firstPdfPageVisited = true;
 
-            if (doc->isAttachPdf()) {
+            if (doc->isAttachPdf() || this->forceAttachFullBasePdf) {
+                this->usedAttachedPdfInXml = true;
                 background->setAttrib(xoj::xml_attrs::DOMAIN_STR, Domain::NAMES[Domain::ATTACH]);
-                auto filepath = doc->getFilepath();
-                Util::clearExtensions(filepath);
-                filepath += ".xopp.bg.pdf";
+                const fs::path filepath = (fs::path{target} += ".") += "bg.pdf";
                 background->setAttrib(xoj::xml_attrs::FILENAME_STR, "bg.pdf");
 
-                GError* error = nullptr;
-                if (!exists(filepath)) {
-                    doc->getPdfDocument().save(filepath, &error);
-                }
-
-                if (error) {
-                    if (!this->errorMessage.empty()) {
-                        this->errorMessage += "\n";
+                if (this->deferAttachments) {
+                    this->needWriteAttachedPdf = true;
+                } else {
+                    std::error_code exEc;
+                    const bool skipExisting =
+                            this->allowSkipExistingAttachedPdf && fs::exists(filepath, exEc) && !exEc;
+                    if (!skipExisting) {
+                        if (!this->pendingAttachedPdfBytes.empty()) {
+                            std::string writeErr;
+                            if (!writeBytesToFileAtomic(filepath, this->pendingAttachedPdfBytes, writeErr)) {
+                                if (!this->errorMessage.empty()) {
+                                    this->errorMessage += "\n";
+                                }
+                                this->errorMessage += FS(_F("Could not write background \"{1}\", {2}") %
+                                                         filepath.u8string() % writeErr);
+                            }
+                        } else {
+                            const fs::path tmpPdf = fs::path{filepath} += "~";
+                            GError* error = nullptr;
+                            doc->getPdfDocument().save(tmpPdf, &error);
+                            if (error) {
+                                std::error_code rmEc;
+                                fs::remove(tmpPdf, rmEc);
+                                if (!this->errorMessage.empty()) {
+                                    this->errorMessage += "\n";
+                                }
+                                this->errorMessage += FS(_F("Could not write background \"{1}\", {2}") %
+                                                         filepath.u8string() % error->message);
+                                g_error_free(error);
+                            } else {
+#ifdef _WIN32
+                                if (!MoveFileExW(tmpPdf.wstring().c_str(), filepath.wstring().c_str(),
+                                                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                                    const DWORD errCode = GetLastError();
+                                    std::error_code rmEc;
+                                    fs::remove(tmpPdf, rmEc);
+                                    if (!this->errorMessage.empty()) {
+                                        this->errorMessage += "\n";
+                                    }
+                                    this->errorMessage +=
+                                            FS(_F("Could not write background \"{1}\", {2}") % filepath.u8string() %
+                                               (std::string("MoveFileExW error ") + std::to_string(errCode)));
+                                }
+#else
+                                if (!Util::safeRenameFile(tmpPdf, filepath)) {
+                                    std::error_code rmEc;
+                                    fs::remove(tmpPdf, rmEc);
+                                    if (!this->errorMessage.empty()) {
+                                        this->errorMessage += "\n";
+                                    }
+                                    this->errorMessage +=
+                                            FS(_F("Could not write background \"{1}\", {2}") % filepath.u8string() %
+                                               std::string("rename failed"));
+                                }
+#endif
+                            }
+                        }
                     }
-                    this->errorMessage +=
-                            FS(_F("Could not write background \"{1}\", {2}") % filepath.u8string() % error->message);
-
-                    g_error_free(error);
                 }
             } else {
                 // "absolute" just means path. For backward compatibility, it is hard to change the word
@@ -384,7 +1278,16 @@ void SaveHandler::visitPage(XmlNode* root, ConstPageRef p, const Document* doc, 
                 background->setAttrib(xoj::xml_attrs::FILENAME_STR, normalizedPath.c_str());
             }
         }
-        background->setAttrib(xoj::xml_attrs::PAGE_NUMBER_STR, p->getPdfPageNr() + 1);
+        const std::vector<size_t>* activeOverrides =
+                this->pdfPageNrOverrides ? this->pdfPageNrOverrides
+                                         : (!this->autoPdfPageNrOverrides.empty() ? &this->autoPdfPageNrOverrides
+                                                                                  : nullptr);
+        const size_t pdfPageNr =
+                (activeOverrides && id >= 0 && static_cast<size_t>(id) < activeOverrides->size() &&
+                 (*activeOverrides)[static_cast<size_t>(id)] != npos) ?
+                        (*activeOverrides)[static_cast<size_t>(id)] :
+                        p->getPdfPageNr();
+        background->setAttrib(xoj::xml_attrs::PAGE_NUMBER_STR, pdfPageNr + 1);
     } else if (p->getBackgroundType().isImagePage()) {
         background->setAttrib(xoj::xml_attrs::TYPE_STR, BackgroundType::NAMES[BackgroundType::PIXMAP]);
 
@@ -561,6 +1464,10 @@ void SaveHandler::saveTo(const fs::path& filepath, ProgressListener* listener) {
 void SaveHandler::saveTo(OutputStream* out, const fs::path& filepath, ProgressListener* listener) {
     out->write("<?xml version=\"1.0\" standalone=\"no\"?>\n");
     root->writeOut(out, listener);
+
+    if (this->deferAttachments) {
+        return;
+    }
 
     for (const auto& info: backgroundImages) {
         if (info.newPath) {

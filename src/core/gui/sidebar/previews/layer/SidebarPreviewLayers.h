@@ -71,6 +71,13 @@ public:
      */
     void layerOpacityChanged();
 
+    /**
+     * Drive all active layer accordion reveal animations from one shared layout tick.
+     */
+    void scheduleRevealLayoutTick(bool revealTarget);
+
+    LayerController* getLayerController() const { return lc; }
+
 public:
     // DocumentListener interface (only the part which is not handled by SidebarPreviewBase)
     void pageSizeChanged(size_t page) override;
@@ -86,6 +93,9 @@ private:
      * render as stacked
      */
     bool stacked;
+
+    guint sharedRevealTickId = 0;
+    gint64 sharedRevealStartUs = 0;
 
     IconNameHelper iconNameHelper;
 };

@@ -1,6 +1,8 @@
 #include "SearchBar.h"
 
 #include <algorithm>
+#include <memory>
+#include <shared_mutex>
 #include <string>
 
 #include <gdk/gdk.h>         // for GdkEventKey, GDK_SHIFT_MASK
@@ -261,6 +263,15 @@ SearchBar::SearchBar(Control* control): control(control) {
 }
 
 SearchBar::~SearchBar() {
+    if (this->aliveToken) {
+        *this->aliveToken = false;
+    }
+    for (guint id: this->focusRetrySourceIds) {
+        if (id != 0) {
+            g_source_remove(id);
+        }
+    }
+    this->focusRetrySourceIds.clear();
     cancelPendingScan();
     if (this->resultsVAdj) {
         if (this->resultsVAdjHandlerId != 0 &&
@@ -445,10 +456,42 @@ void SearchBar::updateMatchSummaryLabel() {
     if (this->allHits.empty()) {
         if (stateCtx) gtk_style_context_add_class(stateCtx, "search-no-match");
         if (entryCtx) gtk_style_context_add_class(entryCtx, "search-no-match");
-        const bool isScannedNoText = (this->scanTotalPages > 0 && !this->docHasAnyPdfText);
-        const char* emptyMsg = isScannedNoText
-                                       ? "无可检索文字层（扫描件）"
-                                       : "未找到匹配";
+        bool currentPageNoText = false;
+        if (this->control && this->control->getDocument()) {
+            const size_t curIdx = this->control->getCurrentPageNo();
+            Document* doc = this->control->getDocument();
+            std::shared_lock<Document> docLock(*doc);
+            if (curIdx < doc->getPageCount()) {
+                PageRef pg = doc->getPage(curIdx);
+                bool hasText = false;
+                if (pg) {
+                    if (curIdx < this->pageTextLoaded.size() && this->pageTextLoaded[curIdx]) {
+                        hasText = hasNonWhitespace(this->pageTextCache[curIdx]);
+                    } else if (pg->getPdfPageNr() != npos) {
+                        if (auto pdfPg = doc->getPdfPage(pg->getPdfPageNr())) {
+                            hasText = hasNonWhitespace(pdfPg->getFullPageText());
+                        }
+                    }
+                    if (!hasText) {
+                        for (const Layer* layer: pg->getLayersView()) {
+                            if (!layer->isVisible()) continue;
+                            for (const auto& el: layer->getElementsView()) {
+                                if (el->getType() == ELEMENT_TEXT &&
+                                    hasNonWhitespace(static_cast<const Text*>(el)->getText())) {
+                                    hasText = true;
+                                    break;
+                                }
+                            }
+                            if (hasText) break;
+                        }
+                    }
+                }
+                currentPageNoText = !hasText;
+            }
+        }
+        const bool isScannedNoText =
+                (this->scanTotalPages > 0 && !this->docHasAnyPdfText) || currentPageNoText;
+        const char* emptyMsg = isScannedNoText ? "当前页/文档无文字层（扫描件）" : "未找到匹配";
         if (lbSearchState) gtk_label_set_text(GTK_LABEL(lbSearchState), emptyMsg);
         if (this->ocrHintBtn) gtk_widget_set_visible(this->ocrHintBtn, isScannedNoText);
         return;
@@ -733,38 +776,48 @@ void SearchBar::showSearchBar(bool show) {
             gtk_widget_grab_focus(searchTextField);
             gtk_editable_set_position(GTK_EDITABLE(searchTextField), -1);
             struct FocusRetryCtx {
+                SearchBar* self;
+                std::weak_ptr<bool> alive;
                 MainWindow* win;
                 GtkWidget* revealer;
                 GtkWidget* entry;
+                guint sourceId = 0;
             };
             auto scheduleRetry = [&](guint delayMs) {
-                auto* ctx = new FocusRetryCtx{win, revealer, searchTextField};
+                auto* ctx = new FocusRetryCtx{this, this->aliveToken, win, revealer, searchTextField, 0};
                 if (ctx->revealer) {
                     g_object_ref(ctx->revealer);
                 }
                 g_object_ref(ctx->entry);
                 auto cb = +[](gpointer p) -> gboolean {
                     auto* c = static_cast<FocusRetryCtx*>(p);
-                    const bool stillOpen = !c->revealer || gtk_revealer_get_reveal_child(GTK_REVEALER(c->revealer));
-                    if (stillOpen && gtk_widget_get_mapped(c->entry) && gtk_widget_get_visible(c->entry)) {
-                        c->win->syncImeForFocus(true, c->entry);
-                        if (!gtk_widget_has_focus(c->entry)) {
-                            gtk_widget_grab_focus(c->entry);
-                            gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
+                    if (auto alive = c->alive.lock(); alive && *alive && c->self) {
+                        auto& ids = c->self->focusRetrySourceIds;
+                        ids.erase(std::remove(ids.begin(), ids.end(), c->sourceId), ids.end());
+                        const bool stillOpen = !c->revealer || gtk_revealer_get_reveal_child(GTK_REVEALER(c->revealer));
+                        if (stillOpen && c->win && !c->win->isDestroyingWindow() &&
+                            gtk_widget_get_mapped(c->entry) && gtk_widget_get_visible(c->entry)) {
+                            c->win->syncImeForFocus(true, c->entry);
+                            if (!gtk_widget_has_focus(c->entry)) {
+                                gtk_widget_grab_focus(c->entry);
+                                gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
+                            }
                         }
                     }
+                    return G_SOURCE_REMOVE;
+                };
+                auto destroyCb = +[](gpointer p) {
+                    auto* c = static_cast<FocusRetryCtx*>(p);
                     if (c->revealer) {
                         g_object_unref(c->revealer);
                     }
                     g_object_unref(c->entry);
                     delete c;
-                    return G_SOURCE_REMOVE;
                 };
-                if (delayMs == 0) {
-                    g_idle_add(cb, ctx);
-                } else {
-                    g_timeout_add(delayMs, cb, ctx);
-                }
+                guint id = (delayMs == 0) ? g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, cb, ctx, destroyCb)
+                                          : g_timeout_add_full(G_PRIORITY_DEFAULT, delayMs, cb, ctx, destroyCb);
+                ctx->sourceId = id;
+                this->focusRetrySourceIds.push_back(id);
             };
             scheduleRetry(0);
             scheduleRetry(35);

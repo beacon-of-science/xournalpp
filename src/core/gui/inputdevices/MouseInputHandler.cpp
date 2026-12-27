@@ -90,6 +90,10 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
             this->smartPanLastAbs = event.absolute;
             if (!this->smartPanMoved && event.absolute.distance(this->smartPanStartAbs) > 2.5) {
                 this->smartPanMoved = true;
+                if (MainWindow* win = xournal->view->getControl() ? xournal->view->getControl()->getWindow() : nullptr;
+                    win && win->isSpacePanHeld()) {
+                    win->markSpacePanDragged();
+                }
             }
             if (xournal->layout && (std::abs(delta.x) > 0.05 || std::abs(delta.y) > 0.05)) {
                 xournal->layout->scrollRelative(delta.x, delta.y);
@@ -289,13 +293,13 @@ bool MouseInputHandler::shouldSmartPanLeftDrag(InputEvent const& event) const {
     if (win && win->isAiRegionCaptureMode()) {
         return false;
     }
+    if (win && win->isSpacePanHeld()) {
+        return true;
+    }
     ToolHandler* toolHandler = this->inputContext->getToolHandler();
     if (toolHandler && (xoj::tool::isPdfSelectionTool(toolHandler->getToolType()) ||
                         xoj::tool::isPdfSelectionTool(toolHandler->getToolbarToolType()))) {
         return false;
-    }
-    if (win && win->isSpacePanHeld()) {
-        return true;
     }
     // In Reader mode, left-drag selects text / clicks links / views notes (never hijacked by smart-pan).
     if (win && win->isReaderMode()) {

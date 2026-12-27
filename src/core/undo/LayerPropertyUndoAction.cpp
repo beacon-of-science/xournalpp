@@ -58,7 +58,21 @@ LayerOpacityUndoAction::LayerOpacityUndoAction(const PageRef& page, Layer* layer
     this->page = page;
 }
 
-LayerOpacityUndoAction::~LayerOpacityUndoAction() { this->page = nullptr; }
+LayerOpacityUndoAction::~LayerOpacityUndoAction() {
+    if (this->onDestroy) {
+        auto cb = std::move(this->onDestroy);
+        cb();
+    }
+    this->page = nullptr;
+}
+
+void LayerOpacityUndoAction::updateNewOpacity(double opacity) {
+    this->newOpacity = std::clamp(opacity, 0.05, 1.0);
+}
+
+void LayerOpacityUndoAction::setOnDestroyCallback(std::function<void()> cb) {
+    this->onDestroy = std::move(cb);
+}
 
 bool LayerOpacityUndoAction::apply(Control* control, double opacity) {
     if (!control || !this->page || !this->layer) {
@@ -80,11 +94,19 @@ bool LayerOpacityUndoAction::apply(Control* control, double opacity) {
 }
 
 bool LayerOpacityUndoAction::undo(Control* control) {
+    if (this->onDestroy) {
+        auto cb = std::move(this->onDestroy);
+        cb();
+    }
     this->undone = true;
     return apply(control, this->oldOpacity);
 }
 
 bool LayerOpacityUndoAction::redo(Control* control) {
+    if (this->onDestroy) {
+        auto cb = std::move(this->onDestroy);
+        cb();
+    }
     this->undone = false;
     return apply(control, this->newOpacity);
 }
@@ -99,7 +121,21 @@ ImageOpacityUndoAction::ImageOpacityUndoAction(const PageRef& page,
     this->page = page;
 }
 
-ImageOpacityUndoAction::~ImageOpacityUndoAction() { this->page = nullptr; }
+ImageOpacityUndoAction::~ImageOpacityUndoAction() {
+    if (this->onDestroy) {
+        auto cb = std::move(this->onDestroy);
+        cb();
+    }
+    this->page = nullptr;
+}
+
+void ImageOpacityUndoAction::updateNewOpacity(double opacity) {
+    this->newOpacity = std::clamp(opacity, 0.05, 1.0);
+}
+
+void ImageOpacityUndoAction::setOnDestroyCallback(std::function<void()> cb) {
+    this->onDestroy = std::move(cb);
+}
 
 bool ImageOpacityUndoAction::apply(Control* control, bool useOld) {
     if (!control || !this->page || this->oldOpacities.empty()) {
@@ -134,11 +170,19 @@ bool ImageOpacityUndoAction::apply(Control* control, bool useOld) {
 }
 
 bool ImageOpacityUndoAction::undo(Control* control) {
+    if (this->onDestroy) {
+        auto cb = std::move(this->onDestroy);
+        cb();
+    }
     this->undone = true;
     return apply(control, true);
 }
 
 bool ImageOpacityUndoAction::redo(Control* control) {
+    if (this->onDestroy) {
+        auto cb = std::move(this->onDestroy);
+        cb();
+    }
     this->undone = false;
     return apply(control, false);
 }

@@ -24,7 +24,8 @@
 #include <zip.h>         // for zip_file_t, zip_fopen,...
 #include <zipconf.h>     // for zip_int64_t, zip_uint64_t
 
-#include "control/xojfile/XmlParser.h"  // for XmlParser
+#include "control/xojfile/SaveHandler.h"  // for SaveHandler::recoverPendingTransaction
+#include "control/xojfile/XmlParser.h"    // for XmlParser
 #include "model/BackgroundImage.h"      // for BackgroundImage
 #include "model/Document.h"             // for Document
 #include "model/Font.h"                 // for XojFont
@@ -90,6 +91,8 @@ LoadHandler::LoadHandler(std::vector<std::string>* errorMessages):
         parsingComplete(false),
         errorMessages(errorMessages),
         attachedPdfMissing(false),
+        xmlDeclaredAttachedPdf(false),
+        attachedPdfLoadFailed(false),
         pdfFilenameParsed(false),
         fileVersion(0),
         minimalFileVersion(0),
@@ -99,6 +102,10 @@ LoadHandler::~LoadHandler() = default;
 
 auto LoadHandler::isAttachedPdfMissing() const -> bool { return this->attachedPdfMissing; }
 
+auto LoadHandler::isXmlDeclaredAttachedPdf() const -> bool { return this->xmlDeclaredAttachedPdf; }
+
+auto LoadHandler::isAttachedPdfLoadFailed() const -> bool { return this->attachedPdfLoadFailed; }
+
 auto LoadHandler::getMissingPdfFilename() const -> const fs::path& { return this->missingPdf; }
 
 auto LoadHandler::getFileVersion() const -> int { return this->fileVersion; }
@@ -106,6 +113,7 @@ auto LoadHandler::getFileVersion() const -> int { return this->fileVersion; }
 auto LoadHandler::getAutosaveMetadata() const -> const AutosaveMetadata& { return this->autosaveMeta; }
 
 auto LoadHandler::readAutosaveMetadata(const fs::path& filepath) -> AutosaveMetadata {
+    (void)SaveHandler::recoverPendingTransaction(filepath, nullptr);
     struct MetadataOnlyBuilder final: DocumentBuilderInterface {
         AutosaveMetadata meta;
         bool seenRoot = false;
@@ -363,15 +371,23 @@ void LoadHandler::loadBgPdf(bool attach, const fs::path& filename) {
         return;
     }
 
+    if (attach) {
+        this->xmlDeclaredAttachedPdf = true;
+    }
+
     if (this->isGzFile || !attach) {
         // Resolve correct file path
         const fs::path pdfFilepath = getAbsoluteFilepath(filename, attach);
 
         // pdfFilepath should point to the background PDF file
         if (fs::is_regular_file(pdfFilepath)) {
-            this->doc->readPdf(pdfFilepath, false, attach);
+            const bool ok = this->doc->readPdf(pdfFilepath, false, attach);
 
-            if (!this->doc->getLastErrorMsg().empty()) {
+            if (!ok || !this->doc->getLastErrorMsg().empty()) {
+                this->doc->setPdfAttributes(pdfFilepath, attach);
+                if (attach) {
+                    this->attachedPdfLoadFailed = true;
+                }
                 logError(FS(_F("Error reading PDF: {1}") % this->doc->getLastErrorMsg()));
             }
         } else {
@@ -388,9 +404,11 @@ void LoadHandler::loadBgPdf(bool attach, const fs::path& filename) {
         // filename should point to an attachment inside the zip archive
         auto pdfBytes = readZipAttachment(filename);
         if (pdfBytes) {
-            this->doc->readPdf(filename, false, attach, std::move(pdfBytes));
+            const bool ok = this->doc->readPdf(filename, false, attach, std::move(pdfBytes));
 
-            if (!this->doc->getLastErrorMsg().empty()) {
+            if (!ok || !this->doc->getLastErrorMsg().empty()) {
+                this->doc->setPdfAttributes(filename, true);
+                this->attachedPdfLoadFailed = true;
                 logError(FS(_F("Error reading PDF: {1}") % this->doc->getLastErrorMsg()));
             }
         } else {
@@ -888,6 +906,16 @@ void LoadHandler::parseXml(std::unique_ptr<xoj::util::InputStream> xmlContentStr
 
 
 auto LoadHandler::loadDocument(fs::path const& filepath) -> std::unique_ptr<Document> {
+    std::string txErr;
+    if (!SaveHandler::recoverPendingTransaction(filepath, &txErr)) {
+        throw std::runtime_error{std::string("Failed to recover interrupted save transaction: ") + txErr};
+    }
+
+    this->attachedPdfMissing = false;
+    this->xmlDeclaredAttachedPdf = false;
+    this->attachedPdfLoadFailed = false;
+    this->pdfFilenameParsed = false;
+
     auto xmlContentStream = openFile(filepath);
     parseXml(std::move(xmlContentStream));
     closeFile();
@@ -1028,6 +1056,8 @@ auto LoadHandler::loadDocumentFromXmlBuffer(std::string xmlContent, const fs::pa
     this->parsingComplete = false;
     this->pdfFilenameParsed = false;
     this->attachedPdfMissing = false;
+    this->xmlDeclaredAttachedPdf = false;
+    this->attachedPdfLoadFailed = false;
     this->missingPdf.clear();
     this->pages.clear();
     this->page.reset();

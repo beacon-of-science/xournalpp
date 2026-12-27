@@ -14,6 +14,8 @@
 #include <functional>
 #include <string>  // for string
 
+#include "filesystem.h"
+
 #include "BlockingJob.h"  // for BlockingJob
 
 class Control;
@@ -21,7 +23,7 @@ class Control;
 
 class SaveJob: public BlockingJob {
 public:
-    SaveJob(Control* control, std::function<void(bool)> = [](bool) {});
+    SaveJob(Control* control, std::function<void(bool)> = [](bool) {}, fs::path targetOverride = {});
 
 protected:
     ~SaveJob() override;
@@ -40,4 +42,6 @@ private:
     std::string lastError;
     /// Called after saving, with boolean parameter true on success, false on failure (error)
     std::function<void(bool)> callback;
+    /// Optional explicit destination path for Save As (committed to Document only after successful write)
+    fs::path targetOverride;
 };

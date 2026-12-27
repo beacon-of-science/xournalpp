@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstddef>  // for size_t
+#include <memory>
 #include <string>   // for string
 
 #include <gtk/gtk.h>  // for GtkWi...
@@ -22,6 +23,7 @@
 #include "util/raii/GObjectSPtr.h"
 
 class SidebarPreviewLayers;
+class LayerOpacityUndoAction;
 
 class SidebarPreviewLayerEntry: public SidebarPreviewBaseEntry {
 public:
@@ -80,19 +82,13 @@ private:
     gulong callbackId = 0;
 
     /// Accordion reveal animation & throttled opacity redraw state
-    guint revealTickId = 0;
-    gint64 revealStartUs = 0;
-    bool revealTarget = false;
     guint opacityRedrawIdleId = 0;
 
-    /// Opacity drag/wheel undo aggregation state
+    /// Immediate mergeable opacity undo state (zero 250ms lost-undo window)
     bool opacityDragging = false;
-    bool hasPendingOpacityUndo = false;
-    double pendingOldOpacity = 1.0;
-    double pendingNewOpacity = 1.0;
-    guint opacityCommitTimerId = 0;
-    void commitPendingOpacityUndo();
-    void stopRevealTick();
+    LayerOpacityUndoAction* activeOpacityUndo = nullptr;
+    std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
+    void endOpacityUndoMerge();
     void scheduleOpacityRedraw();
     void syncBlendButtons(Layer::BlendMode mode);
 

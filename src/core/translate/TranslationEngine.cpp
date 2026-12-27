@@ -1,8 +1,10 @@
 #include "TranslationEngine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -569,7 +571,7 @@ std::string youdaoErrorExplain(const std::string& code) {
 }
 
 #ifdef _WIN32
-using RegisterHttpFn = std::function<std::shared_ptr<HttpCancelToken>(HINTERNET)>;
+using RegisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
 using UnregisterHttpFn = std::function<void(const std::shared_ptr<HttpCancelToken>&)>;
 
 struct SecretStringGuard {
@@ -581,14 +583,17 @@ void closeHttpTokenOnce(const std::shared_ptr<HttpCancelToken>& tok) {
     if (!tok) {
         return;
     }
-    HINTERNET h = nullptr;
+    std::function<void()> fn;
     {
         std::lock_guard<std::mutex> lk(tok->mu);
+        if (tok->closed) {
+            return;
+        }
         tok->closed = true;
-        h = static_cast<HINTERNET>(std::exchange(tok->handle, nullptr));
+        fn = std::move(tok->cancelFn);
     }
-    if (h) {
-        WinHttpCloseHandle(h);
+    if (fn) {
+        fn();
     }
 }
 
@@ -646,6 +651,427 @@ constexpr const wchar_t* kModernBrowserUa =
         L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
         L"Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
+struct AsyncWinHttpContext : std::enable_shared_from_this<AsyncWinHttpContext> {
+    std::mutex apiMu;
+    HINTERNET hRequest = nullptr;
+    HINTERNET hConnect = nullptr;
+    HINTERNET hSession = nullptr;
+
+    ~AsyncWinHttpContext() {
+        if (this->hRequest) {
+            WinHttpCloseHandle(this->hRequest);
+            this->hRequest = nullptr;
+        }
+        if (this->hConnect) {
+            WinHttpCloseHandle(this->hConnect);
+            this->hConnect = nullptr;
+        }
+        if (this->hSession) {
+            WinHttpCloseHandle(this->hSession);
+            this->hSession = nullptr;
+        }
+    }
+
+    std::mutex stateMu;
+    std::condition_variable cv;
+    bool stepDone = false;
+    bool stepFailed = false;
+    DWORD asyncError = 0;
+    DWORD bytesRead = 0;
+    bool closingSeen = false;
+    bool cancelRequested = false;
+    bool callbackArmed = false;
+    std::shared_ptr<AsyncWinHttpContext> callbackSelfRef;
+
+    std::wstring hdrBlock;
+    std::string reqBody;
+    char readBuf[4096]{};
+
+    static void CALLBACK onStatusCallback(HINTERNET,
+                                          DWORD_PTR dwContext,
+                                          DWORD dwInternetStatus,
+                                          LPVOID lpvStatusInformation,
+                                          DWORD dwStatusInformationLength) {
+        if (!dwContext) {
+            return;
+        }
+        auto* raw = reinterpret_cast<AsyncWinHttpContext*>(dwContext);
+        switch (dwInternetStatus) {
+            case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+            case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE: {
+                {
+                    std::lock_guard<std::mutex> lk(raw->stateMu);
+                    raw->stepDone = true;
+                }
+                raw->cv.notify_all();
+                break;
+            }
+            case WINHTTP_CALLBACK_STATUS_READ_COMPLETE: {
+                {
+                    std::lock_guard<std::mutex> lk(raw->stateMu);
+                    raw->bytesRead = dwStatusInformationLength;
+                    raw->stepDone = true;
+                }
+                raw->cv.notify_all();
+                break;
+            }
+            case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
+                DWORD err = 0;
+                if (lpvStatusInformation) {
+                    const auto* res = static_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation);
+                    err = res->dwError;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(raw->stateMu);
+                    raw->asyncError = err;
+                    raw->stepFailed = true;
+                    raw->stepDone = true;
+                }
+                raw->cv.notify_all();
+                break;
+            }
+            case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: {
+                std::shared_ptr<AsyncWinHttpContext> keepAlive;
+                {
+                    std::lock_guard<std::mutex> lk(raw->stateMu);
+                    raw->closingSeen = true;
+                    keepAlive = std::move(raw->callbackSelfRef);
+                }
+                raw->cv.notify_all();
+                break;  // keepAlive destroys safely after notify_all()
+            }
+            default:
+                break;
+        }
+    }
+
+    void resetStep() {
+        std::lock_guard<std::mutex> lk(this->stateMu);
+        this->stepDone = false;
+        this->stepFailed = false;
+        this->asyncError = 0;
+        this->bytesRead = 0;
+    }
+
+    bool isCloseRequested() {
+        std::lock_guard<std::mutex> lk(this->stateMu);
+        return this->cancelRequested || this->closingSeen;
+    }
+
+    void requestClose() {
+        {
+            std::lock_guard<std::mutex> lk(this->stateMu);
+            this->cancelRequested = true;
+        }
+        this->cv.notify_all();
+        // Serialize WinHttpCloseHandle against in-flight async API calls on this request handle.
+        // onStatusCallback only locks stateMu (never apiMu), so synchronous callback reentry cannot deadlock.
+        std::lock_guard<std::mutex> apiLk(this->apiMu);
+        if (HINTERNET h = std::exchange(this->hRequest, nullptr)) {
+            WinHttpCloseHandle(h);
+        }
+    }
+};
+
+bool runWinHttpAsyncRequest(const wchar_t* verb,
+                            const wchar_t* userAgent,
+                            const std::string& url,
+                            const std::vector<std::wstring>& headers,
+                            const std::string& body,
+                            const std::function<bool(const char*, size_t)>& onChunk,
+                            const RegisterHttpFn& registerHandle,
+                            const UnregisterHttpFn& unregisterHandle,
+                            const std::function<bool()>& isCancelled,
+                            DWORD& outStatusCode,
+                            std::string& outErrMsg,
+                            int timeoutMs,
+                            int totalDeadlineMs,
+                            bool* outTimedOut,
+                            const char* failLabel,
+                            std::function<void()> onDeadlineTimeout = nullptr) {
+    outStatusCode = 0;
+    if (outTimedOut) {
+        *outTimedOut = false;
+    }
+    ParsedUrl pu;
+    if (!crackUrl(url, pu)) {
+        outErrMsg = "无效的 API 地址：" + url;
+        return false;
+    }
+
+    auto ctx = std::make_shared<AsyncWinHttpContext>();
+    const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET hSession = WinHttpOpen(userAgent ? userAgent : L"XournalppStudio/1.3.8", accessType,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    if (!hSession) {
+        outErrMsg = "无法初始化 WinHTTP 会话。";
+        return false;
+    }
+    ctx->hSession = hSession;
+    if (timeoutMs > 0) {
+        const int resolveConnMs = std::min(std::max(timeoutMs, 1), 4000);
+        const int sendMs = std::min(std::max(timeoutMs, 1), 12000);
+        WinHttpSetTimeouts(hSession, resolveConnMs, resolveConnMs, sendMs, timeoutMs);
+    } else {
+        WinHttpSetTimeouts(hSession, 4000, 4000, 12000, 60000);
+    }
+
+    HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
+    if (!hConnect) {
+        outErrMsg = "无法连接翻译服务主机。";
+        return false;
+    }
+    ctx->hConnect = hConnect;
+
+    const DWORD flags = pu.isHttps ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, verb, pu.pathAndQuery.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        outErrMsg = "无法创建 HTTP 请求。";
+        return false;
+    }
+
+    ctx->hRequest = hRequest;
+    ctx->reqBody = body;
+    for (const auto& h: headers) {
+        ctx->hdrBlock += h;
+        ctx->hdrBlock += L"\r\n";
+    }
+
+    // Bind context pointer BEFORE installing status callback so HANDLE_CLOSING is never missed.
+    DWORD_PTR ctxVal = reinterpret_cast<DWORD_PTR>(ctx.get());
+    if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_CONTEXT_VALUE, &ctxVal, sizeof(ctxVal))) {
+        outErrMsg = "无法配置异步请求上下文。";
+        return false;
+    }
+    WINHTTP_STATUS_CALLBACK prevCb =
+            WinHttpSetStatusCallback(hRequest, &AsyncWinHttpContext::onStatusCallback,
+                                     WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES, 0);
+    if (prevCb == WINHTTP_INVALID_STATUS_CALLBACK) {
+        outErrMsg = "无法注册异步 HTTP 回调。";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(ctx->stateMu);
+        ctx->callbackSelfRef = ctx;
+        ctx->callbackArmed = true;
+    }
+
+    auto reqTok = std::make_shared<HttpCancelToken>();
+    std::weak_ptr<AsyncWinHttpContext> weakCtx = ctx;
+    reqTok->cancelFn = [weakCtx]() {
+        if (auto c = weakCtx.lock()) {
+            c->requestClose();
+        }
+    };
+    if (registerHandle) {
+        registerHandle(reqTok);
+    }
+
+    // Decouple terminal timeout notification from HANDLE_CLOSING completion.
+    // Bounded 50ms wait keeps normal cleanup synchronous; if delayed, callbackSelfRef keeps ctx,
+    // hConnect, and hSession alive on the heap until HANDLE_CLOSING fires and ~AsyncWinHttpContext closes them.
+    struct AsyncCleanupGuard {
+        std::shared_ptr<AsyncWinHttpContext> ctx;
+        std::shared_ptr<HttpCancelToken> tok;
+        const UnregisterHttpFn& unregisterFn;
+        ~AsyncCleanupGuard() {
+            if (unregisterFn) {
+                unregisterFn(tok);
+            }
+            closeHttpTokenOnce(tok);
+            ctx->requestClose();
+            if (ctx->callbackArmed) {
+                std::unique_lock<std::mutex> lk(ctx->stateMu);
+                ctx->cv.wait_for(lk, std::chrono::milliseconds(50), [&]() { return ctx->closingSeen; });
+            }
+        }
+    } cleanupGuard{ctx, reqTok, unregisterHandle};
+
+    const bool hasDeadline = (totalDeadlineMs > 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(totalDeadlineMs, 0));
+    bool deadlineFired = false;
+    auto fireDeadlineOnce = [&]() {
+        if (!deadlineFired) {
+            deadlineFired = true;
+            if (outTimedOut) {
+                *outTimedOut = true;
+            }
+            if (onDeadlineTimeout && !isCancelled()) {
+                onDeadlineTimeout();
+            }
+        }
+    };
+
+    auto waitForStep = [&](DWORD& outAsyncErr, bool& outStepFailed) -> bool {
+        outAsyncErr = 0;
+        outStepFailed = false;
+        auto pred = [&]() { return ctx->stepDone || ctx->closingSeen || ctx->cancelRequested || isCancelled(); };
+        std::unique_lock<std::mutex> lk(ctx->stateMu);
+        if (hasDeadline) {
+            if (!ctx->cv.wait_until(lk, deadline, pred)) {
+                lk.unlock();
+                fireDeadlineOnce();
+                ctx->requestClose();
+                return false;
+            }
+        } else {
+            ctx->cv.wait(lk, pred);
+        }
+        if (isCancelled() || ctx->cancelRequested || ctx->closingSeen) {
+            return false;
+        }
+        outStepFailed = ctx->stepFailed;
+        outAsyncErr = ctx->asyncError;
+        return true;
+    };
+
+    if (isCancelled() || ctx->isCloseRequested()) {
+        return false;
+    }
+
+    // Step 1: WinHttpSendRequest
+    {
+        BOOL ok = FALSE;
+        DWORD immErr = 0;
+        {
+            std::lock_guard<std::mutex> apiLk(ctx->apiMu);
+            if (!ctx->hRequest || ctx->isCloseRequested() || isCancelled()) {
+                return false;
+            }
+            ctx->resetStep();
+            void* bodyPtr = ctx->reqBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(ctx->reqBody.data());
+            const DWORD bodyLen = static_cast<DWORD>(ctx->reqBody.size());
+            ok = WinHttpSendRequest(ctx->hRequest,
+                                    ctx->hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : ctx->hdrBlock.c_str(),
+                                    static_cast<DWORD>(ctx->hdrBlock.size()), bodyPtr, bodyLen, bodyLen, ctxVal);
+            if (!ok) {
+                immErr = GetLastError();
+            }
+        }
+        if (!ok && immErr != ERROR_IO_PENDING) {
+            if (!isCancelled()) {
+                outErrMsg = std::string(failLabel) + "（WinHTTP 错误 " + std::to_string(immErr) + "），请检查网络或代理设置。";
+            }
+            return false;
+        }
+        DWORD asyncErr = 0;
+        bool stepFailed = false;
+        if (!waitForStep(asyncErr, stepFailed)) {
+            return false;
+        }
+        if (stepFailed) {
+            if (!isCancelled()) {
+                outErrMsg = std::string(failLabel) + "（WinHTTP 错误 " + std::to_string(asyncErr) + "），请检查网络或代理设置。";
+            }
+            return false;
+        }
+    }
+
+    // Step 2: WinHttpReceiveResponse
+    {
+        BOOL ok = FALSE;
+        DWORD immErr = 0;
+        {
+            std::lock_guard<std::mutex> apiLk(ctx->apiMu);
+            if (!ctx->hRequest || ctx->isCloseRequested() || isCancelled()) {
+                return false;
+            }
+            ctx->resetStep();
+            ok = WinHttpReceiveResponse(ctx->hRequest, nullptr);
+            if (!ok) {
+                immErr = GetLastError();
+            }
+        }
+        if (!ok && immErr != ERROR_IO_PENDING) {
+            if (!isCancelled()) {
+                outErrMsg = std::string(failLabel) + "（WinHTTP 错误 " + std::to_string(immErr) + "），请检查网络或代理设置。";
+            }
+            return false;
+        }
+        DWORD asyncErr = 0;
+        bool stepFailed = false;
+        if (!waitForStep(asyncErr, stepFailed)) {
+            return false;
+        }
+        if (stepFailed) {
+            if (!isCancelled()) {
+                outErrMsg = std::string(failLabel) + "（WinHTTP 错误 " + std::to_string(asyncErr) + "），请检查网络或代理设置。";
+            }
+            return false;
+        }
+    }
+
+    // Query HTTP status code under apiMu.
+    {
+        std::lock_guard<std::mutex> apiLk(ctx->apiMu);
+        if (!ctx->hRequest || ctx->isCloseRequested() || isCancelled()) {
+            return false;
+        }
+        DWORD statusSize = sizeof(outStatusCode);
+        WinHttpQueryHeaders(ctx->hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &outStatusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    }
+
+    // Step 3: Stream response body with asynchronous WinHttpReadData.
+    while (!isCancelled() && !ctx->isCloseRequested()) {
+        if (hasDeadline && std::chrono::steady_clock::now() >= deadline) {
+            fireDeadlineOnce();
+            ctx->requestClose();
+            return false;
+        }
+        BOOL ok = FALSE;
+        DWORD immErr = 0;
+        {
+            std::lock_guard<std::mutex> apiLk(ctx->apiMu);
+            if (!ctx->hRequest || ctx->isCloseRequested() || isCancelled()) {
+                return false;
+            }
+            ctx->resetStep();
+            ok = WinHttpReadData(ctx->hRequest, ctx->readBuf, sizeof(ctx->readBuf), nullptr);
+            if (!ok) {
+                immErr = GetLastError();
+            }
+        }
+        if (!ok && immErr != ERROR_IO_PENDING) {
+            if (!isCancelled()) {
+                outErrMsg = "读取翻译响应流中断。";
+            }
+            break;
+        }
+        DWORD asyncErr = 0;
+        bool stepFailed = false;
+        if (!waitForStep(asyncErr, stepFailed)) {
+            break;
+        }
+        if (stepFailed) {
+            if (!isCancelled()) {
+                outErrMsg = "读取翻译响应流中断。";
+            }
+            break;
+        }
+        DWORD gotBytes = 0;
+        {
+            std::lock_guard<std::mutex> lk(ctx->stateMu);
+            gotBytes = ctx->bytesRead;
+        }
+        if (gotBytes == 0) {
+            break;
+        }
+        if (!onChunk(ctx->readBuf, gotBytes)) {
+            break;
+        }
+        if (hasDeadline && std::chrono::steady_clock::now() >= deadline) {
+            fireDeadlineOnce();
+            ctx->requestClose();
+            return false;
+        }
+    }
+
+    const bool timedOutNow = (outTimedOut && *outTimedOut);
+    return outErrMsg.empty() && !isCancelled() && !timedOutNow;
+}
+
 bool runWinHttpPost(const std::string& url,
                     const std::vector<std::wstring>& headers,
                     const std::string& body,
@@ -656,119 +1082,13 @@ bool runWinHttpPost(const std::string& url,
                     DWORD& outStatusCode,
                     std::string& outErrMsg,
                     int timeoutMs = 0,
-                    const wchar_t* customUa = nullptr) {
-    outStatusCode = 0;
-    ParsedUrl pu;
-    if (!crackUrl(url, pu)) {
-        outErrMsg = "无效的 API 地址：" + url;
-        return false;
-    }
-
-    const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET hSession = WinHttpOpen(customUa ? customUa : L"XournalppStudio/1.3.8", accessType,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        outErrMsg = "无法初始化 WinHTTP 会话。";
-        return false;
-    }
-    if (timeoutMs > 0) {
-        const int resolveConnMs = std::min(timeoutMs, 4000);
-        WinHttpSetTimeouts(hSession, resolveConnMs, resolveConnMs, timeoutMs, timeoutMs * 2);
-    } else {
-        WinHttpSetTimeouts(hSession, 4000, 4000, 12000, 60000);
-    }
-
-    HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        outErrMsg = "无法连接翻译服务主机。";
-        return false;
-    }
-
-    const DWORD flags = pu.isHttps ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", pu.pathAndQuery.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        outErrMsg = "无法创建 HTTP 请求。";
-        return false;
-    }
-
-    std::shared_ptr<HttpCancelToken> reqTok;
-    if (registerHandle) {
-        reqTok = registerHandle(hRequest);
-    } else {
-        reqTok = std::make_shared<HttpCancelToken>();
-        reqTok->handle = hRequest;
-    }
-    struct HandleCleanupGuard {
-        std::shared_ptr<HttpCancelToken>& tok;
-        const UnregisterHttpFn& unregisterFn;
-        HINTERNET hConnect;
-        HINTERNET hSession;
-        ~HandleCleanupGuard() {
-            if (unregisterFn) {
-                unregisterFn(tok);
-            }
-            closeHttpTokenOnce(tok);
-            WinHttpCloseHandle(hConnect);
-            WinHttpCloseHandle(hSession);
-        }
-    } cleanupGuard{reqTok, unregisterHandle, hConnect, hSession};
-
-    if (isCancelled()) {
-        return false;
-    }
-
-    std::wstring hdrBlock;
-    for (const auto& h: headers) {
-        hdrBlock += h;
-        hdrBlock += L"\r\n";
-    }
-
-    // Coordinate handle state under reqTok->mu right before WinHttpSendRequest so cancel() never races startup.
-    {
-        std::lock_guard<std::mutex> lk(reqTok->mu);
-        if (reqTok->closed || !reqTok->handle || isCancelled()) {
-            return false;
-        }
-    }
-
-    BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
-                                 static_cast<DWORD>(hdrBlock.size()),
-                                 const_cast<char*>(body.data()), static_cast<DWORD>(body.size()),
-                                 static_cast<DWORD>(body.size()), 0);
-    if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
-        const DWORD err = GetLastError();
-        if (!isCancelled()) {
-            outErrMsg = "网络请求失败（WinHTTP 错误 " + std::to_string(err) + "），请检查网络或代理设置。";
-        }
-        return false;
-    }
-
-    DWORD statusSize = sizeof(outStatusCode);
-    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                        &outStatusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
-
-    char buf[4096];
-    DWORD bytesRead = 0;
-    while (!isCancelled()) {
-        if (!WinHttpReadData(hRequest, buf, sizeof(buf), &bytesRead)) {
-            if (!isCancelled()) {
-                outErrMsg = "读取翻译响应流中断。";
-            }
-            break;
-        }
-        if (bytesRead == 0) {
-            break;
-        }
-        if (!onChunk(buf, bytesRead)) {
-            break;
-        }
-    }
-
-    return outErrMsg.empty() && !isCancelled();
+                    const wchar_t* customUa = nullptr,
+                    int totalDeadlineMs = 0,
+                    bool* outTimedOut = nullptr,
+                    std::function<void()> onDeadlineTimeout = nullptr) {
+    return runWinHttpAsyncRequest(L"POST", customUa ? customUa : L"XournalppStudio/1.3.8", url, headers, body, onChunk,
+                                  registerHandle, unregisterHandle, isCancelled, outStatusCode, outErrMsg, timeoutMs,
+                                  totalDeadlineMs, outTimedOut, "网络请求失败", std::move(onDeadlineTimeout));
 }
 #endif
 
@@ -782,97 +1102,15 @@ bool runWinHttpGet(const std::string& url,
                    std::function<bool()> isCancelled,
                    DWORD& outStatusCode,
                    std::string& outErrMsg) {
-    outStatusCode = 0;
     outBody.clear();
-    ParsedUrl pu;
-    if (!crackUrl(url, pu)) {
-        outErrMsg = "无效的 URL：" + url;
-        return false;
-    }
-    const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET hSession = WinHttpOpen(kModernBrowserUa, accessType, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        outErrMsg = "无法初始化 WinHTTP 会话。";
-        return false;
-    }
-    const int resolveConnMs = std::min(std::max(timeoutMs, 1), 4000);
-    WinHttpSetTimeouts(hSession, resolveConnMs, resolveConnMs, timeoutMs, timeoutMs);
-    HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        outErrMsg = "无法连接主机。";
-        return false;
-    }
-    const DWORD flags = pu.isHttps ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", pu.pathAndQuery.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        outErrMsg = "无法创建 GET 请求。";
-        return false;
-    }
-    std::shared_ptr<HttpCancelToken> reqTok;
-    if (registerHandle) {
-        reqTok = registerHandle(hRequest);
-    } else {
-        reqTok = std::make_shared<HttpCancelToken>();
-        reqTok->handle = hRequest;
-    }
-    struct HandleCleanupGuard {
-        std::shared_ptr<HttpCancelToken>& tok;
-        const UnregisterHttpFn& unregisterFn;
-        HINTERNET hConnect;
-        HINTERNET hSession;
-        ~HandleCleanupGuard() {
-            if (unregisterFn) {
-                unregisterFn(tok);
-            }
-            closeHttpTokenOnce(tok);
-            WinHttpCloseHandle(hConnect);
-            WinHttpCloseHandle(hSession);
-        }
-    } cleanupGuard{reqTok, unregisterHandle, hConnect, hSession};
-
-    if (isCancelled()) {
-        return false;
-    }
-    std::wstring hdrBlock;
-    for (const auto& h: headers) {
-        hdrBlock += h;
-        hdrBlock += L"\r\n";
-    }
-    // Coordinate handle state under reqTok->mu right before WinHttpSendRequest so cancel() never races startup.
-    {
-        std::lock_guard<std::mutex> lk(reqTok->mu);
-        if (reqTok->closed || !reqTok->handle || isCancelled()) {
-            return false;
-        }
-    }
-
-    BOOL ok = WinHttpSendRequest(hRequest, hdrBlock.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrBlock.c_str(),
-                                 static_cast<DWORD>(hdrBlock.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
-    if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
-        if (!isCancelled()) {
-            outErrMsg = "GET 请求失败";
-        }
-        return false;
-    }
-    DWORD statusSize = sizeof(outStatusCode);
-    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                        &outStatusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
-    char buf[4096];
-    DWORD bytesRead = 0;
-    while (!isCancelled()) {
-        if (!WinHttpReadData(hRequest, buf, sizeof(buf), &bytesRead) || bytesRead == 0) {
-            break;
-        }
-        outBody.append(buf, bytesRead);
-        if (outBody.size() > 1024 * 512) {
-            break;
-        }
-    }
-    return outStatusCode >= 200 && outStatusCode < 300 && !isCancelled();
+    auto onChunk = [&](const char* data, size_t len) -> bool {
+        outBody.append(data, len);
+        return outBody.size() <= 1024 * 512;
+    };
+    const bool ok = runWinHttpAsyncRequest(L"GET", kModernBrowserUa, url, headers, "", onChunk, registerHandle,
+                                           unregisterHandle, isCancelled, outStatusCode, outErrMsg, timeoutMs,
+                                           timeoutMs > 0 ? timeoutMs : 0, nullptr, "GET 请求失败");
+    return ok && outStatusCode >= 200 && outStatusCode < 300;
 }
 
 /// Fetches & caches Microsoft Edge anonymous translation JWT token (valid ~10 min; cached for 7 min).
@@ -1334,10 +1572,10 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
 
                 {
                     std::lock_guard<std::mutex> lk(s->uiMu);
-                    s->idleScheduled = false;
                     if (s->activeGen.load() != pl->gen) {
                         return G_SOURCE_REMOVE;
                     }
+                    s->idleScheduled = false;
                     delta.swap(s->pendingDelta);
                     if (s->hasSourceInfo) {
                         doSourceInfo = true;
@@ -1448,9 +1686,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         const std::string provider = preset.id;
         auto isCancelled = [&]() { return st->activeGen.load() != gen; };
 #ifdef _WIN32
-        auto setHandle = [&](HINTERNET h) -> std::shared_ptr<HttpCancelToken> {
-            auto tok = std::make_shared<HttpCancelToken>();
-            tok->handle = h;
+        auto setHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
+            if (!tok) return;
             bool closeNow = false;
             {
                 std::lock_guard<std::mutex> lk(st->handleMu);
@@ -1463,7 +1700,6 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             if (closeNow) {
                 closeHttpTokenOnce(tok);
             }
-            return tok;
         };
         auto unsetHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
             if (!tok) return;
@@ -2051,7 +2287,7 @@ std::string buildAiSystemPrompt(AiTaskKind kind, const std::string& overview, co
     }
 
     if (!overview.empty() && kind != AiTaskKind::DocSummary && kind != AiTaskKind::DocDeepSummary &&
-        kind != AiTaskKind::ConnectionTest) {
+        kind != AiTaskKind::ConnectionTest && kind != AiTaskKind::VisionOcr) {
         oss << "\n\n【文档背景摘录】\n" << utf8SafeTruncate(overview, 1200);
     }
     if (!ctxSnippet.empty() && kind == AiTaskKind::SelectionExplain) {
@@ -2100,9 +2336,8 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
 #else
         const auto& preset = findAiProviderPreset(req.config.aiProvider);
         auto isCancelled = [&]() { return st->activeGen.load() != gen; };
-        auto setHandle = [&](HINTERNET h) -> std::shared_ptr<HttpCancelToken> {
-            auto tok = std::make_shared<HttpCancelToken>();
-            tok->handle = h;
+        auto setHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
+            if (!tok) return;
             bool closeNow = false;
             {
                 std::lock_guard<std::mutex> lk(st->handleMu);
@@ -2115,7 +2350,6 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             if (closeNow) {
                 closeHttpTokenOnce(tok);
             }
-            return tok;
         };
         auto unsetHandle = [&](const std::shared_ptr<HttpCancelToken>& tok) {
             if (!tok) return;
@@ -2382,7 +2616,12 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
 
         const std::string sysPrompt = buildAiSystemPrompt(req.taskKind, req.paperOverview, req.contextSnippet);
         std::ostringstream body;
-        body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":true,\"temperature\":0.3,\"messages\":[";
+        if (req.taskKind == AiTaskKind::VisionOcr) {
+            body << "{\"model\":\"" << jsonEscape(model)
+                 << "\",\"stream\":true,\"temperature\":0.1,\"max_tokens\":2048,\"messages\":[";
+        } else {
+            body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":true,\"temperature\":0.3,\"messages\":[";
+        }
         body << "{\"role\":\"system\",\"content\":\"" << jsonEscape(sysPrompt) << "\"}";
         for (size_t i = 0; i < req.history.size(); ++i) {
             const auto& turn = req.history[i];
@@ -2450,6 +2689,18 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             return true;
         };
 
+        const bool isVisionOcr = (req.taskKind == AiTaskKind::VisionOcr);
+        const int reqTimeoutMs = isVisionOcr ? 18000 : 0;
+        const int reqDeadlineMs = isVisionOcr ? 18000 : 0;
+        bool ocrTimedOut = false;
+        bool ocrTimeoutEmitted = false;
+        auto emitOcrTimeoutOnce = [&]() {
+            if (!ocrTimeoutEmitted && !isCancelled()) {
+                ocrTimeoutEmitted = true;
+                emitError(st, gen, "云端视觉 OCR 请求超时（18 秒上限），请检查网络或视觉模型负载。", false);
+            }
+        };
+
         const bool httpOk = runWinHttpPost(
                 url, headers, body.str(),
                 [&](const char* data, size_t len) -> bool {
@@ -2469,9 +2720,15 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                     }
                     return true;
                 },
-                setHandle, unsetHandle, isCancelled, statusCode, errMsg);
+                setHandle, unsetHandle, isCancelled, statusCode, errMsg, reqTimeoutMs, nullptr, reqDeadlineMs,
+                isVisionOcr ? &ocrTimedOut : nullptr,
+                isVisionOcr ? std::function<void()>(emitOcrTimeoutOnce) : std::function<void()>{});
 
-        if (isCancelled()) return;
+        if (isCancelled() || ocrTimeoutEmitted) return;
+        if (ocrTimedOut) {
+            emitOcrTimeoutOnce();
+            return;
+        }
         if (statusCode >= 400) {
             emitError(st, gen, formatAiHttpError(statusCode, rawErrorBody),
                       statusCode == 401 || statusCode == 402 || statusCode == 403 || statusCode == 404);

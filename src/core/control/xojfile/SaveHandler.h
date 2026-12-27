@@ -36,11 +36,38 @@ class Stroke;
 
 class SaveHandler {
 public:
+    struct StagedAttachment {
+        fs::path finalPath;
+        fs::path stagedTempPath;
+        fs::path backupPath;
+        bool hadExisting = false;
+        bool backupMoved = false;
+        bool committed = false;
+    };
+
     SaveHandler();
     virtual ~SaveHandler() = default;
 
 public:
     void setAutosaveMetadata(const fs::path& sourcePath, size_t sourcePageCount, int64_t sourceMtimeSec);
+    /// Optionally override exported PDF background page numbers (0-based) without mutating the live Document.
+    void setPdfPageNrOverrides(const std::vector<size_t>* overrides);
+    /// Defer writing attached PDF/image background files so SaveJob/AutosaveJob can commit atomically.
+    void setDeferAttachments(bool defer);
+    /// Allow skipping rewrite of an existing attached bg.pdf (only safe when saving back to the same target file).
+    void setAllowSkipExistingAttachedPdf(bool allowSkip);
+    /// Ignore Document::origToDiskPdfPageMap (used by in-place PDF saving, which always provides explicit overrides).
+    void setIgnoreDocDiskPdfPageMap(bool ignore);
+    /// True if prepareSave() serialized PDF background pages as domain="attach" filename="bg.pdf".
+    bool isUsingAttachedPdf() const;
+    /// Stage deferred attachments (attached PDF and attached background PNGs) into same-directory temp files.
+    bool stageAttachments(Document* doc, const fs::path& target, const std::string& tmpSuffix,
+                          std::vector<StagedAttachment>& outStaged);
+    /// Zero-gap atomic save transaction for main XML file + all staged attachments + obsolete attachment cleanup.
+    bool commitAtomicSaveTransaction(Document* doc, const fs::path& target, ProgressListener* listener,
+                                     std::string& outError);
+    /// Replay and finalize an interrupted save transaction journal (<target>.xopptx), preserving any backup that fails to restore.
+    static bool recoverPendingTransaction(const fs::path& target, std::string* outError = nullptr);
     /// Prepare an XML tree corresponding to the document - Needs read-only access to the Document
     void prepareSave(const Document* doc, const fs::path& target);
     /// Writes the XML to the given path. Does not access the Document instance
@@ -86,6 +113,15 @@ protected:
     fs::path autosaveSourcePath;
     size_t autosaveSourcePages = 0;
     int64_t autosaveSourceMtime = 0;
+    const std::vector<size_t>* pdfPageNrOverrides = nullptr;
+    std::vector<size_t> autoPdfPageNrOverrides;
+    bool forceAttachFullBasePdf = false;
+    bool deferAttachments = false;
+    bool allowSkipExistingAttachedPdf = false;
+    bool ignoreDocDiskPdfPageMap = false;
+    bool usedAttachedPdfInXml = false;
+    bool needWriteAttachedPdf = false;
+    std::string pendingAttachedPdfBytes;
 
     struct ImageInfo {
         BackgroundImage image;  ///< This is a wrapped shared pointer

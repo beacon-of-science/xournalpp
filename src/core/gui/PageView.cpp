@@ -7,6 +7,7 @@
 #include <iomanip>    // for operator<<, quoted
 #include <memory>     // for unique_ptr, make_...
 #include <optional>   // for optional
+#include <shared_mutex>
 #include <sstream>    // for operator<<, basic...
 #include <tuple>      // for tuple, tie
 #include <utility>    // for move
@@ -53,6 +54,7 @@
 #include "gui/PdfFloatingToolbox.h"                 // for PdfFloatingToolbox
 #include "gui/SearchBar.h"                          // for SearchBar
 #include "gui/translate/AcademicTranslatePopover.h"
+#include "translate/TranslationEngine.h"
 #include "translate/Win32DpapiSecret.h"
 #include "view/DocumentView.h"
 #include "view/background/BackgroundFlags.h"
@@ -877,64 +879,105 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         const double ry2 = std::max(this->altSelY1, this->altSelY2);
         repaintPage();
         bool wantAutoOcr = false;
-        if (MainWindow* mw = control->getWindow(); mw && mw->isAiRegionCaptureMode()) {
-            wantAutoOcr = mw->isOcrRegionCaptureMode();
-            mw->cancelAiRegionCaptureMode();
-        }
-        if ((rx2 - rx1) >= 12.0 && (ry2 - ry1) >= 12.0) {
-            Document* doc = control->getDocument();
-            const size_t pdfPageNr = this->page->getPdfPageNr();
-            doc->lock_shared();
-            auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
-            size_t pageIdx = doc->indexOf(this->page);
-
-            constexpr double kScale = 2.5;
-            const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 24, 1600);
-            const int imgH = std::clamp(static_cast<int>(std::ceil((ry2 - ry1) * kScale)), 24, 1600);
-            const double effScale = std::min(static_cast<double>(imgW) / (rx2 - rx1),
-                                             static_cast<double>(imgH) / (ry2 - ry1));
-            cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
-            cairo_t* cr = cairo_create(surf);
-            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-            cairo_paint(cr);
-            cairo_save(cr);
-            cairo_scale(cr, effScale, effScale);
-            cairo_translate(cr, -rx1, -ry1);
-            if (pdfPg) {
-                pdfPg->render(cr);
+        MainWindow* mwCapture = control->getWindow();
+        if ((rx2 - rx1) < 12.0 || (ry2 - ry1) < 12.0) {
+            if (mwCapture && mwCapture->isAiRegionCaptureMode()) {
+                mwCapture->showQuickToolToast("框选区域过小，请重新拖动", Color{0xFFF59E0BU}, false);
             }
-            DocumentView localView;
-            xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
-                                                xoj::view::SHOW_RULING_BACKGROUND,
-                                                xoj::view::DONT_FORCE_BACKGROUND_COLOR,
-                                                xoj::view::USE_DOCUMENT_VISIBILITY};
-            localView.drawPage(this->page, cr, true, noPdf);
-            cairo_restore(cr);
-            cairo_destroy(cr);
+            return true;
+        }
+        if (mwCapture && mwCapture->isAiRegionCaptureMode()) {
+            wantAutoOcr = mwCapture->isOcrRegionCaptureMode();
+            mwCapture->cancelAiRegionCaptureMode();
+        }
+        Document* doc = control->getDocument();
+        const size_t pdfPageNr = this->page->getPdfPageNr();
+        const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
+        const double selW = rx2 - rx1;
+        const double selH = ry2 - ry1;
+        size_t pageIdx = 0;
+        std::string fallbackText;
+        std::string b64;
+        {
+            std::shared_lock<Document> docLock(*doc);
+            auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
+            pageIdx = doc->indexOf(this->page);
+            fallbackText = pdfPg ? pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area) : std::string();
 
-            const XojPdfRectangle rect{rx1, ry1, rx2, ry2};
-            const std::string fallbackText =
-                    pdfPg ? pdfPg->selectText(rect, XojPdfPageSelectionStyle::Area) : std::string();
-            doc->unlock_shared();
-
-            std::string pngBytes;
-            cairo_surface_write_to_png_stream(
-                    surf,
-                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                        return CAIRO_STATUS_SUCCESS;
-                    },
-                    &pngBytes);
-            cairo_surface_destroy(surf);
-
-            const std::string b64 = TranslateCrypto::base64Encode(pngBytes);
-
-            if (auto* mw = control->getWindow()) {
-                if (auto* pop = mw->getTranslatePopover()) {
-                    auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
-                    auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
-                    pop->showVisionSelection(pageIdx, pdfPageNr, b64, fallbackText, rect, q.x, q.y, false, wantAutoOcr);
+            bool hasOverlappingAnnotations = false;
+            if (wantAutoOcr) {
+                for (const Layer* layer: this->page->getLayersView()) {
+                    if (!layer || !layer->isVisible()) continue;
+                    for (const auto& el: layer->getElementsView()) {
+                        if (el && el->intersectsArea(rx1, ry1, selW, selH)) {
+                            hasOverlappingAnnotations = true;
+                            break;
+                        }
+                    }
+                    if (hasOverlappingAnnotations) break;
                 }
+            }
+
+            auto hasNonWs = [](const std::string& str) {
+                for (unsigned char ch: str) {
+                    if (ch > ' ') return true;
+                }
+                return false;
+            };
+            // Pure PDF text selection with zero overlapping handwriting/images extracts instantly locally (0 ms);
+            // user can still click "云端重识" inside the OCR card if embedded math text is garbled.
+            const bool skipImageCapture = wantAutoOcr && hasNonWs(fallbackText) && !hasOverlappingAnnotations;
+
+            if (!skipImageCapture) {
+                const double maxDim = std::max({selW, selH, 1.0});
+                const double maxPx = wantAutoOcr ? 1280.0 : 1600.0;
+                const double effScale = std::min(wantAutoOcr ? 2.0 : 2.5, maxPx / maxDim);
+                const int imgW = std::clamp(static_cast<int>(std::ceil(selW * effScale)), 24, static_cast<int>(maxPx));
+                const int imgH = std::clamp(static_cast<int>(std::ceil(selH * effScale)), 24, static_cast<int>(maxPx));
+                cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+                std::string pngBytes;
+                if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+                    cairo_t* cr = cairo_create(surf);
+                    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                    cairo_paint(cr);
+                    cairo_save(cr);
+                    cairo_scale(cr, effScale, effScale);
+                    cairo_translate(cr, -rx1, -ry1);
+                    cairo_rectangle(cr, rx1, ry1, selW, selH);
+                    cairo_clip(cr);
+                    if (pdfPg) {
+                        pdfPg->render(cr);
+                    }
+                    DocumentView localView;
+                    xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND,
+                                                        xoj::view::SHOW_IMAGE_BACKGROUND,
+                                                        xoj::view::SHOW_RULING_BACKGROUND,
+                                                        xoj::view::DONT_FORCE_BACKGROUND_COLOR,
+                                                        xoj::view::USE_DOCUMENT_VISIBILITY};
+                    localView.drawPage(this->page, cr, true, noPdf);
+                    cairo_restore(cr);
+                    cairo_destroy(cr);
+
+                    cairo_surface_write_to_png_stream(
+                            surf,
+                            +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                                static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                                return CAIRO_STATUS_SUCCESS;
+                            },
+                            &pngBytes);
+                }
+                cairo_surface_destroy(surf);
+                if (!pngBytes.empty()) {
+                    b64 = TranslateCrypto::base64Encode(pngBytes);
+                }
+            }
+        }
+
+        if (auto* mw = control->getWindow()) {
+            if (auto* pop = mw->getTranslatePopover()) {
+                auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
+                auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
+                pop->showVisionSelection(pageIdx, pdfPageNr, b64, fallbackText, rect, q.x, q.y, false, wantAutoOcr);
             }
         }
         return true;

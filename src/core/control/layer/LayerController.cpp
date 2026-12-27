@@ -13,6 +13,7 @@
 #include "model/Document.h"                  // for Document
 #include "model/XojPage.h"                   // for XojPage
 #include "undo/InsertLayerUndoAction.h"      // for InsertLayerUndoAction
+#include "undo/LayerPropertyUndoAction.h"
 #include "undo/MergeLayerDownUndoAction.h"   // for MergeLayerDownUndoAction
 #include "undo/MoveLayerUndoAction.h"        // for MoveLayerUndoAction
 #include "undo/RemoveLayerUndoAction.h"      // for RemoveLayerUndoAction
@@ -403,6 +404,60 @@ auto LayerController::getCurrentPageId() const -> size_t { return selectedPage; 
 void LayerController::setLayerVisible(Layer::Index layerId, bool visible) {
     getCurrentPage()->setLayerVisible(layerId, visible);
     fireLayerVisibilityChanged();
+}
+
+void LayerController::setLayerLocked(const PageRef& page, Layer* layer, Layer::Index layerId, bool locked,
+                                     bool addUndo) {
+    if (!page || !layer || !control || !control->getDocument()) {
+        return;
+    }
+    bool oldLocked = false;
+    bool isSelected = false;
+    {
+        std::unique_lock lock(*control->getDocument());
+        oldLocked = layer->isLocked();
+        if (oldLocked == locked) {
+            return;
+        }
+        layer->setLocked(locked);
+        isSelected = (page->getSelectedLayerId() == layerId);
+    }
+    if (locked && isSelected) {
+        control->clearSelectionEndText();
+    }
+    if (addUndo && control->getUndoRedoHandler()) {
+        control->getUndoRedoHandler()->addUndoAction(
+                std::make_unique<LayerLockedUndoAction>(page, layer, oldLocked, locked));
+    }
+}
+
+void LayerController::setLayerOpacity(const PageRef& page, Layer* layer, double opacity) {
+    if (!page || !layer || !control || !control->getDocument()) {
+        return;
+    }
+    {
+        std::unique_lock lock(*control->getDocument());
+        layer->setOpacity(opacity);
+    }
+}
+
+void LayerController::setLayerBlendMode(const PageRef& page, Layer* layer, Layer::BlendMode mode, bool addUndo) {
+    if (!page || !layer || !control || !control->getDocument()) {
+        return;
+    }
+    Layer::BlendMode oldMode = Layer::BlendMode::Normal;
+    {
+        std::unique_lock lock(*control->getDocument());
+        oldMode = layer->getBlendMode();
+        if (oldMode == mode) {
+            return;
+        }
+        layer->setBlendMode(mode);
+    }
+    if (addUndo && control->getUndoRedoHandler()) {
+        control->getUndoRedoHandler()->addUndoAction(
+                std::make_unique<LayerBlendModeUndoAction>(page, layer, oldMode, mode));
+    }
 }
 
 /**

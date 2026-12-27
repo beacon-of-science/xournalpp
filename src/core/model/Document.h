@@ -86,6 +86,12 @@ public:
     /// In-memory untouched original PDF bytes so unmodified external annotations keep exact dicts & /AP streams.
     void setOriginalPdfData(std::string data);
     const std::string& getOriginalPdfData() const;
+
+    /// Mapping from original in-memory base PDF 0-based page index -> current on-disk PDF 0-based page index (npos if deleted on disk).
+    /// Empty means disk PDF page order is identical to the in-memory baseline.
+    void setOrigToDiskPdfPageMap(std::vector<size_t> map);
+    const std::vector<size_t>& getOrigToDiskPdfPageMap() const;
+    void clearOrigToDiskPdfPageMap();
     fs::path createSaveFoldername(const fs::path& lastSavePath) const;
     fs::path createSaveFilename(DocumentType type, std::u8string_view defaultSaveName,
                                 std::u8string_view defaultPfdName = u8"", bool rethrowExceptions = false) const;
@@ -132,6 +138,7 @@ private:
     fs::path pdfFilepath;
     std::string cleanBasePdfData;
     std::string originalPdfData;
+    std::vector<size_t> origToDiskPdfPageMap;
     bool attachPdf = false;
 
     Util::PathStorageMode pathStorageMode = Util::PathStorageMode::AS_RELATIVE_PATH;

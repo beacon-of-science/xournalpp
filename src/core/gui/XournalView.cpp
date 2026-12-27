@@ -192,7 +192,10 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
             const ToolType curr = control->getToolHandler()->getToolType();
             ToolType next = TOOL_ERASER;
             if (curr == TOOL_ERASER) {
-                next = this->lastNonEraserTool;
+                next = control->getToolHandler()->getLastWritingToolType();
+                if (next != TOOL_PEN && next != TOOL_HIGHLIGHTER) {
+                    next = this->lastNonEraserTool;
+                }
             } else {
                 this->lastNonEraserTool = (curr == TOOL_HIGHLIGHTER || curr == TOOL_PEN) ? curr : TOOL_PEN;
                 next = TOOL_ERASER;

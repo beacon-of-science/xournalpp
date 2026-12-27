@@ -11,12 +11,14 @@
 
 #include <gtk/gtk.h>
 
+#include "model/PageRef.h"
 #include "pdf/base/XojPdfPage.h"
 #include "translate/AcademicTextCleaner.h"
 #include "translate/TranslationEngine.h"
 
 class Control;
 class MainWindow;
+class XojPage;
 
 class AcademicTranslatePopover {
 public:
@@ -135,6 +137,10 @@ private:
     void scrollTranscriptToEndIfPinned(GtkWidget* scroll, GtkWidget* view, GtkTextBuffer* buffer);
     void refreshAiPageJumpChips(const std::string& latestText);
     void refreshAiStreamingControls();
+    void refreshOcrCardUi();
+    std::string renderOcrRegionPng(const PageRef& targetPage, const XojPdfRectangle& anchorRect) const;
+    void startIndependentOcr(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
+                             const std::string& fallbackText, const XojPdfRectangle& anchorRect);
     void resetAiConversation(bool keepContext);
     std::string computeActiveDocSessionKey() const;
     void ensureDocumentSessionSynced();
@@ -153,6 +159,8 @@ private:
     void saveTextToStickyNote(const std::string& noteBody, const std::string& quoteOverride,
                               const std::string& undoLabel, bool isTranslation);
     void insertTextToCanvas(const std::string& bodyText);
+    void insertTextToCanvas(const std::string& bodyText, size_t targetPageIdx, const XojPdfRectangle& anchorRect,
+                            bool useTargetAnchor, const std::weak_ptr<XojPage>* requiredSourcePage = nullptr);
     void jumpToDocumentPage(size_t page1Based);
 
     static gboolean onOverlayPosition(GtkOverlay* overlay, GtkWidget* widget, GdkRectangle* alloc, gpointer userData);
@@ -166,6 +174,7 @@ private:
     GtkOverlay* overlay = nullptr;
     Control* control = nullptr;
     AcademicTranslate::TranslationEngine engine;
+    AcademicTranslate::TranslationEngine ocrEngine;
     std::function<void()> onNoteSaved;
 
     struct PerDocAiSession {
@@ -205,6 +214,27 @@ private:
     std::set<size_t> aiAnalyzedPages1Based;
     std::vector<AcademicTranslate::AiChatTurn> aiHistory;
     GdkPixbuf* aiThumbPixbuf = nullptr;
+
+    // Independent OCR state (isolated from active multi-turn AI conversation & privacy context).
+    bool ocrActive = false;
+    bool ocrRunning = false;
+    bool ocrShowingCleaned = false;
+    uint64_t ocrRequestEpoch = 0;
+    std::string ocrRawText;
+    std::string ocrResultText;
+    std::string ocrStreamingDraft;
+    std::string ocrStatusText;
+    std::string ocrPendingImageB64;
+    std::weak_ptr<XojPage> ocrSourcePage;
+    size_t ocrPageIdx = 0;
+    size_t ocrPdfPageNr = 0;
+    XojPdfRectangle ocrAnchorRect{0, 0, 0, 0};
+
+    // Tracks consecutive canvas insertions to stair-step offset identical target positions.
+    size_t lastInsertedCanvasPageIdx = static_cast<size_t>(-1);
+    double lastInsertedCanvasX = -1.0;
+    double lastInsertedCanvasY = -1.0;
+    int consecutiveInsertCount = 0;
 
     // Floating card reveal/fade micro-animation (130ms in / 100ms out + 6dp slide)
     double cardRevealProgress = 0.0;
@@ -288,6 +318,16 @@ private:
     GtkWidget* aiVisionChipsBox = nullptr;
 
     GtkWidget* aiStatusLabel = nullptr;
+    GtkWidget* ocrCardBox = nullptr;
+    GtkWidget* ocrStatusLabel = nullptr;
+    GtkWidget* ocrResultView = nullptr;
+    GtkTextBuffer* ocrResultBuffer = nullptr;
+    GtkWidget* ocrReflowBtn = nullptr;
+    GtkWidget* ocrCloudBtn = nullptr;
+    GtkWidget* ocrCopyBtn = nullptr;
+    GtkWidget* ocrInsertBtn = nullptr;
+    GtkWidget* ocrSendToAiBtn = nullptr;
+    std::string ocrStatusTooltip;
     GtkWidget* aiTranscriptScroll = nullptr;
     GtkWidget* aiTranscriptView = nullptr;
     GtkTextBuffer* aiTranscriptBuffer = nullptr;

@@ -130,11 +130,15 @@ public:
     void refreshAnnotationsSidebar();
     void refreshModeSegment();
     bool isSpacePanHeld() const { return spacePanHeld; }
+    enum class RegionCaptureIntent { None = 0, VisionAsk = 1, Ocr = 2 };
+
     void startAiRegionCaptureMode();
     void startOcrRegionCaptureMode();
     void cancelAiRegionCaptureMode();
-    bool isAiRegionCaptureMode() const { return aiRegionCaptureMode; }
-    bool isOcrRegionCaptureMode() const { return aiRegionCaptureMode && ocrRegionCaptureIntent; }
+    bool isAiRegionCaptureMode() const { return regionCaptureIntent != RegionCaptureIntent::None; }
+    bool isOcrRegionCaptureMode() const { return regionCaptureIntent == RegionCaptureIntent::Ocr; }
+    bool isVisionAskCaptureMode() const { return regionCaptureIntent == RegionCaptureIntent::VisionAsk; }
+    void markSpacePanDragged() { spacePanUsedDrag = true; }
     void syncLassoAiActionBar();
     std::string captureLassoSelectionWithContextPng(EditSelection* sel, size_t& outPageIdx, size_t& outPdfPageNr,
                                                     XojPdfRectangle& outRect, std::string& outFallbackText,
@@ -143,6 +147,8 @@ public:
                                     const std::string& fallbackText, int wx, int wy);
     void applyFavoritePenSlot(size_t idx);
     void saveCurrentToFavoritePenSlot(size_t idx);
+    void syncFavoritePenSelection();
+    int getActiveFavoritePenSlot() const { return activeFavoritePenSlot; }
     GtkWidget* getLassoAiPillForTest() const { return lassoAiPillBox; }
 
     void toggleStudioMode();
@@ -425,6 +431,7 @@ private:
     guint rightAiAnimTickId = 0;
     void stopRightAiAnimation();
     void finalizeRightAiHide();
+    void applyRightAiOverlayWidth(int width);
     void startRightAiWidthAnim(int fromW, int toW, int panW, bool overlayMode, bool sheetMode, gint64 durationUs);
     static gboolean onRightAiAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
 
@@ -618,11 +625,11 @@ private:
     GtkWidget* favPenCluster = nullptr;
     GtkWidget* favPenBtns[4]{};
     GtkWidget* favPenAreas[4]{};
+    guint favPenTickIds[4]{};
     int activeFavoritePenSlot = -1;
     void initFavoritePenCluster();
     void swapFavoritePenSlots(size_t a, size_t b);
     void openFavoritePenEditor(size_t idx, GtkWidget* anchorWidget);
-    void syncFavoritePenSelection();
     void initTargetPulseOverlay(GtkOverlay* overlay);
     guint favLongPressTimerId = 0;
     size_t favLongPressSlot = 0;
@@ -638,8 +645,11 @@ private:
     GtkWidget* btnHeaderTranslate = nullptr;
     GtkWidget* btnHeaderOcr = nullptr;
     GtkWidget* btnHeaderAi = nullptr;
-    bool aiRegionCaptureMode = false;
-    bool ocrRegionCaptureIntent = false;
+    RegionCaptureIntent regionCaptureIntent = RegionCaptureIntent::None;
+    bool spacePanUsedDrag = false;
+    guint btnHeaderAiLongPressTimerId = 0;
+    bool btnHeaderAiLongPressFired = false;
+    std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
     std::unique_ptr<AcademicTranslatePopover> translatePopover;
     GtkWidget* jumpBackChipBtn = nullptr;
     guint jumpBackHideTimerId = 0;

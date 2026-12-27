@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -10,6 +11,8 @@
 #include <iterator>
 #include <locale>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -44,6 +47,7 @@
 #include "model/StrokeContour.h"
 #include "model/XojPage.h"
 #include "pdf/base/XojCairoPdfExport.h"
+#include "pdf/base/XojPdfDocument.h"
 #include "util/Color.h"
 #include "util/OutputStream.h"
 #include "util/StringUtils.h"
@@ -64,6 +68,8 @@
 #ifdef DELETE
 #undef DELETE
 #endif
+#else
+#include <unistd.h>
 #endif
 
 namespace {
@@ -1207,7 +1213,7 @@ void syncStickyNotesIntoDocument(Document* doc, const std::vector<PageInkSnapsho
         return;
     }
     const auto pageSnapMap = mapDocumentPagesToInkSnapshots(doc, pageInks);
-    doc->lock();
+    std::unique_lock<Document> lock(*doc);
     for (size_t i = 0; i < doc->getPageCount(); i++) {
         const PageInkSnapshot* snap = pageSnapMap[i];
         if (!snap || snap->notes.empty()) {
@@ -1238,7 +1244,6 @@ void syncStickyNotesIntoDocument(Document* doc, const std::vector<PageInkSnapsho
             p->addOrUpdateStickyNote(note);
         }
     }
-    doc->unlock();
 }
 
 void syncTextMarkupsIntoDocument(Document* doc, const std::vector<PageInkSnapshot>& pageInks) {
@@ -1246,7 +1251,7 @@ void syncTextMarkupsIntoDocument(Document* doc, const std::vector<PageInkSnapsho
         return;
     }
     const auto pageSnapMap = mapDocumentPagesToInkSnapshots(doc, pageInks);
-    doc->lock();
+    std::unique_lock<Document> lock(*doc);
     for (size_t i = 0; i < doc->getPageCount(); i++) {
         const PageInkSnapshot* snap = pageSnapMap[i];
         if (!snap || snap->markups.empty()) {
@@ -1320,7 +1325,6 @@ void syncTextMarkupsIntoDocument(Document* doc, const std::vector<PageInkSnapsho
             p->addOrUpdateTextMarkup(mk);
         }
     }
-    doc->unlock();
 }
 
 struct PageOverlayPlan {
@@ -2049,8 +2053,15 @@ bool readFileBytes(const fs::path& path, std::string& outBytes, std::string& out
 }
 
 bool atomicWriteFileBytes(const fs::path& targetPath, const char* data, size_t size, std::string& outError) {
+    static std::atomic<uint64_t> tmpSeq{0};
+#ifdef _WIN32
+    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+    const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
     fs::path tmpPath = targetPath;
-    tmpPath += ".xopptmp";
+    tmpPath += ".xopptmp." + std::to_string(pid) + "." + std::to_string(seq);
     try {
         std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
@@ -2069,6 +2080,12 @@ bool atomicWriteFileBytes(const fs::path& targetPath, const char* data, size_t s
             return false;
         }
         ofs.close();
+        if (ofs.fail()) {
+            std::error_code ec;
+            fs::remove(tmpPath, ec);
+            outError = "Failed while closing temporary PDF file.";
+            return false;
+        }
 
 #ifdef _WIN32
         if (!MoveFileExW(tmpPath.wstring().c_str(), targetPath.wstring().c_str(),
@@ -2226,6 +2243,7 @@ bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, c
     }
 #endif
 
+    const fs::path companionBgPdf = fs::path{autosaveXoppPath} += ".bg.pdf";
     try {
         LoadHandler loader;
         auto restored = loader.loadDocument(autosaveXoppPath);
@@ -2234,23 +2252,74 @@ bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, c
             return false;
         }
 
-        const std::string& baseBytes = cleanBytes.empty() ? rawBytes : cleanBytes;
-        if (!baseBytes.empty()) {
-            if (!restored->readPdf(pdfPath, /*initPages=*/false, /*attachToDocument=*/false,
-                                   std::make_unique<std::string>(baseBytes))) {
-                outError = restored->getLastErrorMsg();
+        // Rely strictly on the autosave XML's own attachment declaration rather than blindly trusting stale files
+        // or falling back when a declared attached .bg.pdf is corrupted.
+        const bool xmlUsesAttachedPdf = loader.isXmlDeclaredAttachedPdf() || restored->isAttachPdf();
+        if (xmlUsesAttachedPdf) {
+            std::string companionCleanBytes;
+            std::error_code companionEc;
+            std::string readErr;
+            const bool fileOk = fs::is_regular_file(companionBgPdf, companionEc) && !companionEc &&
+                                readFileBytes(companionBgPdf, companionCleanBytes, readErr) &&
+                                !companionCleanBytes.empty();
+            const size_t bgCount = restored->getPdfPageCount();
+            if (loader.isAttachedPdfMissing() || loader.isAttachedPdfLoadFailed() || !fileOk || bgCount == 0) {
+                outError = "Autosave companion baseline PDF (.bg.pdf) is missing or corrupted.";
                 return false;
             }
-            const size_t bgCount = restored->getPdfPageCount();
             for (size_t i = 0; i < restored->getPageCount(); ++i) {
                 PageRef p = restored->getPage(i);
-                const size_t bgNo = p->getPdfPageNr();
-                if (bgNo != npos && bgNo >= bgCount) {
-                    g_warning("InplacePdfPersistence: Autosave page %zu references out-of-range PDF page %zu (count=%zu); converting to plain page.",
-                              i, bgNo, bgCount);
-                    p->setBackgroundType(PageType{PageTypeFormat::Plain});
+                if (p->getBackgroundType().isPdfPage()) {
+                    const size_t bgNo = p->getPdfPageNr();
+                    if (bgNo == npos || bgNo >= bgCount) {
+                        outError = "Autosave PDF page reference is out of range for companion baseline PDF.";
+                        return false;
+                    }
                 }
             }
+            restored->setPdfAttributes(pdfPath, false);
+            restored->setCleanBasePdfData(std::move(companionCleanBytes));
+            restored->setOriginalPdfData(std::move(rawBytes));
+            // Disk PDF may diverge from the restored full baseline until the user explicitly saves.
+            restored->setOrigToDiskPdfPageMap(std::vector<size_t>(bgCount, npos));
+            restored->setFilepath(pdfPath);
+            restored->setCreateBackupOnSave(false);
+            (void)control;
+            outDoc = std::move(restored);
+            return true;
+        }
+
+        const std::string& baseBytes = cleanBytes.empty() ? rawBytes : cleanBytes;
+        if (baseBytes.empty()) {
+            outError = "External PDF baseline is empty or corrupted; aborting autosave restore.";
+            return false;
+        }
+        if (!restored->readPdf(pdfPath, /*initPages=*/false, /*attachToDocument=*/false,
+                               std::make_unique<std::string>(baseBytes))) {
+            outError = restored->getLastErrorMsg().empty() ? "Failed to parse external PDF baseline."
+                                                           : restored->getLastErrorMsg();
+            return false;
+        }
+        const size_t bgCount = restored->getPdfPageCount();
+        if (bgCount == 0) {
+            outError = "External PDF baseline contains zero pages.";
+            return false;
+        }
+        for (size_t i = 0; i < restored->getPageCount(); ++i) {
+            PageRef p = restored->getPage(i);
+            if (p->getBackgroundType().isPdfPage()) {
+                const size_t bgNo = p->getPdfPageNr();
+                if (bgNo == npos || bgNo >= bgCount) {
+                    outError = "Autosave PDF page reference is out of range for disk PDF baseline.";
+                    return false;
+                }
+            }
+        }
+
+        // Only remove stale companion .bg.pdf after external-reference restore passed all validations.
+        std::error_code rmEc;
+        if (fs::exists(companionBgPdf, rmEc) && !rmEc) {
+            fs::remove(companionBgPdf, rmEc);
         }
 
         restored->setCleanBasePdfData(std::move(cleanBytes));
@@ -2283,101 +2352,137 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
         std::stringstream overlayStream;
         std::vector<OverlaySliceMeta> overlaySlices;
         std::vector<PageRenderEntry> entries;
+        std::vector<size_t> origEntryBgNrs;
         std::unordered_set<size_t> bakedSeqs;
         bool hasAnyPdfBgPage = false;
         bool pagesReorderedOrFiltered = false;
+        size_t origPdfPageCount = 0;
 
-        doc->lock_shared();
-        const size_t pageCount = doc->getPageCount();
-        entries.reserve(pageCount);
-        for (size_t i = 0; i < pageCount; i++) {
-            const size_t bgNo = doc->getPage(i)->getPdfPageNr();
-            entries.push_back({false, bgNo});
-            if (bgNo != npos) {
-                hasAnyPdfBgPage = true;
-            }
-        }
-
-        if (hasAnyPdfBgPage) {
-            const std::string& cachedBase = doc->getCleanBasePdfData();
-            if (!cachedBase.empty()) {
-                baseBytesPtr = &cachedBase;
-            } else {
-                fs::path srcPdf = doc->getPdfFilepath();
-                if (!srcPdf.empty() && fs::exists(srcPdf)) {
-                    readFileBytes(srcPdf, diskBaseBytes, outError);
-                    if (!diskBaseBytes.empty()) {
-                        baseBytesPtr = &diskBaseBytes;
-                    }
-                }
-            }
-        }
-
-        if (hasAnyPdfBgPage && baseBytesPtr && !baseBytesPtr->empty()) {
-            size_t expected = 0;
+        size_t pageCount = 0;
+        {
+            std::shared_lock<Document> readLock(*doc);
+            pageCount = doc->getPageCount();
+            origPdfPageCount = doc->getPdfPageCount();
+            entries.reserve(pageCount);
+            origEntryBgNrs.reserve(pageCount);
             for (size_t i = 0; i < pageCount; i++) {
                 const size_t bgNo = doc->getPage(i)->getPdfPageNr();
+                entries.push_back({false, bgNo});
+                origEntryBgNrs.push_back(bgNo);
                 if (bgNo != npos) {
-                    if (bgNo != expected) {
-                        pagesReorderedOrFiltered = true;
-                        break;
-                    }
-                    expected++;
+                    hasAnyPdfBgPage = true;
                 }
             }
-            if (!pagesReorderedOrFiltered && expected != doc->getPdfPageCount()) {
-                pagesReorderedOrFiltered = true;
+
+            if (hasAnyPdfBgPage) {
+                const std::string& cachedBase = doc->getCleanBasePdfData();
+                if (!cachedBase.empty()) {
+                    baseBytesPtr = &cachedBase;
+                } else {
+                    fs::path srcPdf = doc->getPdfFilepath();
+                    if (srcPdf.empty() || !fs::exists(srcPdf)) {
+                        outError = "Source background PDF file is missing and no cached baseline is available.";
+                        return false;
+                    }
+                    if (!readFileBytes(srcPdf, diskBaseBytes, outError) || diskBaseBytes.empty()) {
+                        if (outError.empty()) {
+                            outError = "Failed to read source background PDF file.";
+                        }
+                        return false;
+                    }
+                    baseBytesPtr = &diskBaseBytes;
+                }
+            }
+
+            if (hasAnyPdfBgPage && baseBytesPtr && !baseBytesPtr->empty()) {
+                size_t expected = 0;
+                for (size_t i = 0; i < pageCount; i++) {
+                    const size_t bgNo = doc->getPage(i)->getPdfPageNr();
+                    if (bgNo != npos) {
+                        if (bgNo != expected) {
+                            pagesReorderedOrFiltered = true;
+                            break;
+                        }
+                        expected++;
+                    }
+                }
+                if (!pagesReorderedOrFiltered && expected != doc->getPdfPageCount()) {
+                    pagesReorderedOrFiltered = true;
+                }
+            }
+
+            MemoryCairoPdfExport exporter(doc, control->getProgressListener());
+            if (!exporter.renderNonStrokeOverlayStream(overlayStream, overlaySlices, bakedSeqs)) {
+                outError = exporter.getLastError();
+                return false;
             }
         }
 
-        MemoryCairoPdfExport exporter(doc, control->getProgressListener());
-        if (!exporter.renderNonStrokeOverlayStream(overlayStream, overlaySlices, bakedSeqs)) {
-            outError = exporter.getLastError();
-            doc->unlock_shared();
-            return false;
-        }
-        doc->unlock_shared();
-
-        // Step 2: Build clean aligned base QPDF in memory
+        // Step 2: Build clean aligned base QPDF in memory WITHOUT mutating the live Document before disk replace.
         auto backgroundHolder = std::make_unique<QPDF>();
         std::string updatedCleanBaseBytes;
+        std::vector<size_t> tempPdfPageMap;
         if (hasAnyPdfBgPage && baseBytesPtr && !baseBytesPtr->empty()) {
             backgroundHolder->processMemoryFile("base-pdf", baseBytesPtr->data(), baseBytesPtr->size());
             if (pagesReorderedOrFiltered) {
                 reorderOrBuildBackgroundPages(*backgroundHolder, entries);
                 updatedCleanBaseBytes = writeQpdfToMemory(*backgroundHolder);
+                if (updatedCleanBaseBytes.empty()) {
+                    outError = "Failed to serialize reordered base PDF in memory.";
+                    return false;
+                }
 
-                // Detach QPDF from old cachedBase buffer before doc->setCleanBasePdfData() replaces it.
+                // Validate that the reordered PDF baseline parses cleanly before proceeding.
+                GError* verifyErr = nullptr;
+                XojPdfDocument verifyDoc;
+                if (!verifyDoc.load(std::make_unique<std::string>(updatedCleanBaseBytes), "", &verifyErr)) {
+                    outError = verifyErr ? std::string("Reordered base PDF failed validation: ") + verifyErr->message :
+                                           "Reordered base PDF failed validation.";
+                    if (verifyErr) {
+                        g_error_free(verifyErr);
+                    }
+                    return false;
+                }
+
+                // Detach QPDF from old cachedBase buffer so it references our local updatedCleanBaseBytes.
                 backgroundHolder = std::make_unique<QPDF>();
                 backgroundHolder->processMemoryFile("reordered-base-pdf", updatedCleanBaseBytes.data(),
                                                     updatedCleanBaseBytes.size());
 
-                doc->lock();
+                tempPdfPageMap.assign(entries.size(), npos);
                 size_t newIdx = 0;
-                for (size_t i = 0; i < doc->getPageCount(); i++) {
-                    PageRef p = doc->getPage(i);
-                    if (p->getPdfPageNr() != npos) {
-                        p->setBackgroundPdfPageNr(newIdx);
+                for (size_t i = 0; i < entries.size(); i++) {
+                    if (entries[i].pdfBgPageNr != npos) {
+                        tempPdfPageMap[i] = newIdx;
                         entries[i].pdfBgPageNr = newIdx;
                         newIdx++;
                     }
                 }
-                doc->readPdf(targetPdfPath, false, false, std::make_unique<std::string>(updatedCleanBaseBytes));
-                doc->setCleanBasePdfData(updatedCleanBaseBytes);
-                doc->unlock();
             }
         } else {
             backgroundHolder->emptyPDF();
         }
         QPDF& background = *backgroundHolder;
 
-        // Serialize XML project state AFTER any page index normalization above
-        doc->lock_shared();
+        // Always build an explicit page-number map for this save (including identity when un-reordered)
+        // so embedded XML never accidentally inherits a stale Document::origToDiskPdfPageMap.
+        if (tempPdfPageMap.empty()) {
+            tempPdfPageMap.assign(entries.size(), npos);
+            for (size_t i = 0; i < entries.size(); i++) {
+                tempPdfPageMap[i] = entries[i].pdfBgPageNr;
+            }
+        }
+
+        // Serialize XML project state using explicit page index overrides (live Document stays untouched on failure).
         SaveHandler saver;
-        saver.prepareSave(doc, targetPdfPath);
-        MemoryOutputStream memOut(xmlStr);
-        saver.saveTo(&memOut, targetPdfPath, nullptr);
-        doc->unlock_shared();
+        {
+            std::shared_lock<Document> xmlLock(*doc);
+            saver.setIgnoreDocDiskPdfPageMap(true);
+            saver.setPdfPageNrOverrides(&tempPdfPageMap);
+            saver.prepareSave(doc, targetPdfPath);
+            MemoryOutputStream memOut(xmlStr);
+            saver.saveTo(&memOut, targetPdfPath, nullptr);
+        }
 
         if (!saver.getErrorMessage().empty()) {
             outError = saver.getErrorMessage();
@@ -2525,8 +2630,12 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
         QPDF origPdf;
         bool hasOrigPdf = false;
         std::unordered_map<std::string, QPDFObjectHandle> origAnnotMap;
+        std::string origBytes;
         {
-            const std::string& origBytes = doc->getOriginalPdfData();
+            std::shared_lock<Document> origLock(*doc);
+            origBytes = doc->getOriginalPdfData();
+        }
+        {
             if (!origBytes.empty()) {
                 try {
                     origPdf.processMemoryFile("orig-pdf", origBytes.data(), origBytes.size());
@@ -2558,7 +2667,7 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
             }
         }
         {
-            doc->lock_shared();
+            std::shared_lock<Document> annotLock(*doc);
             auto finalPages = background.getAllPages();
             size_t seq = 0;
             const size_t totalPages = std::min(doc->getPageCount(), finalPages.size());
@@ -2739,7 +2848,6 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                     pageDict.replaceKey("/Annots", QPDFObjectHandle::newArray(annotsList));
                 }
             }
-            doc->unlock_shared();
         }
 
         // Step 4: Embed XML project stream & native Ink marker inside PDF Catalog for lossless re-editing
@@ -2788,29 +2896,55 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
             return false;
         }
 
-        doc->lock();
-        saver.updateDocumentInfo(doc);
-        doc->setOriginalPdfData(outputBytes);
-        for (size_t pi = 0; pi < doc->getPageCount(); ++pi) {
-            PageRef pg = doc->getPage(pi);
-            for (auto& mk: pg->getTextMarkupsMutable()) {
-                if (!mk.id.empty()) {
-                    mk.fromExternalPdf = true;
-                    mk.dirty = false;
-                    mk.origPdfKey = "nm:" + mk.id;
+        // Step 6: Disk replacement succeeded — commit document metadata without mutating live page order/baseline.
+        // Keeping the full original baseline in memory avoids non-recursive lock reentry, cross-thread GTK signals,
+        // and broken pdfPageNr references if the user undoes a deleted page after saving.
+        {
+            std::unique_lock<Document> commitLock(*doc);
+            if (doc->getCleanBasePdfData().empty() && !diskBaseBytes.empty()) {
+                doc->setCleanBasePdfData(std::move(diskBaseBytes));
+            }
+            saver.updateDocumentInfo(doc);
+            doc->setOriginalPdfData(outputBytes);
+            for (size_t pi = 0; pi < doc->getPageCount(); ++pi) {
+                PageRef pg = doc->getPage(pi);
+                for (auto& mk: pg->getTextMarkupsMutable()) {
+                    if (!mk.id.empty()) {
+                        mk.fromExternalPdf = true;
+                        mk.dirty = false;
+                        mk.origPdfKey = "nm:" + mk.id;
+                    }
+                }
+                for (auto& nt: pg->getStickyNotesMutable()) {
+                    if (!nt.id.empty()) {
+                        nt.fromExternalPdf = true;
+                        nt.dirty = false;
+                        nt.origPdfKey = "nm:" + nt.id;
+                    }
                 }
             }
-            for (auto& nt: pg->getStickyNotesMutable()) {
-                if (!nt.id.empty()) {
-                    nt.fromExternalPdf = true;
-                    nt.dirty = false;
-                    nt.origPdfKey = "nm:" + nt.id;
+            doc->setFilepath(targetPdfPath);
+            doc->setCreateBackupOnSave(false);
+            if (hasAnyPdfBgPage) {
+                doc->setPdfAttributes(targetPdfPath, false);
+                if (!pagesReorderedOrFiltered) {
+                    doc->clearOrigToDiskPdfPageMap();
+                } else {
+                    std::vector<size_t> diskMap(origPdfPageCount, npos);
+                    for (size_t i = 0; i < origEntryBgNrs.size() && i < tempPdfPageMap.size(); ++i) {
+                        const size_t origNr = origEntryBgNrs[i];
+                        const size_t diskNr = tempPdfPageMap[i];
+                        if (origNr != npos && origNr < origPdfPageCount && diskNr != npos &&
+                            diskMap[origNr] == npos) {
+                            diskMap[origNr] = diskNr;
+                        }
+                    }
+                    doc->setOrigToDiskPdfPageMap(std::move(diskMap));
                 }
+            } else {
+                doc->clearOrigToDiskPdfPageMap();
             }
         }
-        doc->setFilepath(targetPdfPath);
-        doc->setCreateBackupOnSave(false);
-        doc->unlock();
         return true;
     } catch (const std::exception& e) {
         outError = std::string(_("Error saving editable PDF:\n")) + e.what();

@@ -68,6 +68,12 @@ void PenInputHandler::handleScrollEvent(InputEvent const& event) {
 
     if (this->scrollOffsetVector == xoj::util::Point<double>(0., 0.)) {
         this->scrollOffsetVector = this->scrollStartPosition - event.absolute;
+        if (this->inputContext->getView() && this->inputContext->getView()->getControl()) {
+            if (MainWindow* win = this->inputContext->getView()->getControl()->getWindow();
+                win && win->isSpacePanHeld()) {
+                win->markSpacePanDragged();
+            }
+        }
 
         Util::execInUiThread([&]() {
             this->inputContext->getXournal()->layout->scrollRelative(this->scrollOffsetVector.x,

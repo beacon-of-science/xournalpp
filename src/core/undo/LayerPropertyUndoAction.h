@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,12 +46,16 @@ public:
     bool redo(Control* control) override;
     std::string getText() override;
 
+    void updateNewOpacity(double opacity);
+    void setOnDestroyCallback(std::function<void()> cb);
+
 private:
     bool apply(Control* control, double opacity);
 
     Layer* layer = nullptr;
     double oldOpacity = 1.0;
     double newOpacity = 1.0;
+    std::function<void()> onDestroy;
 };
 
 class ImageOpacityUndoAction: public UndoAction {
@@ -62,11 +67,15 @@ public:
     bool redo(Control* control) override;
     std::string getText() override;
 
+    void updateNewOpacity(double opacity);
+    void setOnDestroyCallback(std::function<void()> cb);
+
 private:
     bool apply(Control* control, bool useOld);
 
     std::vector<std::pair<Image*, double>> oldOpacities;
     double newOpacity = 1.0;
+    std::function<void()> onDestroy;
 };
 
 class LayerBlendModeUndoAction: public UndoAction {

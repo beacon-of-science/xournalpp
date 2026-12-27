@@ -11,8 +11,11 @@
 
 #pragma once
 
-#include <string>  // for string
-#include <vector>  // for vector
+#include <cstdint>     // for uint64_t
+#include <functional>  // for function
+#include <mutex>       // for mutex
+#include <string>      // for string
+#include <vector>      // for vector
 
 #include "model/PageRef.h"  // for PageRef
 
@@ -49,12 +52,28 @@ public:
     void fireUpdateUndoRedoButtons(const std::vector<PageRef>& pages);
     void addUndoRedoListener(UndoRedoListener* listener);
 
+    struct AutosaveSnapshotToken {
+        UndoAction* topAction = nullptr;
+        uint64_t generation = 0;
+        uint64_t editRevision = 0;
+        bool valid = false;
+    };
+
     bool isChanged();
     bool isChangedAutosave();
     void documentAutosaved();
+    AutosaveSnapshotToken captureAutosaveSnapshot();
+    void confirmAutosaveSnapshot(const AutosaveSnapshotToken& token);
+    void abandonAutosaveSnapshot(const AutosaveSnapshotToken& token);
+    void notifyTopActionMerged(const UndoAction* action);
+    /// Atomically checks merge eligibility and applies a pure leaf mutation under undoMutex.
+    bool tryMergeTopAction(const UndoAction* action, const std::function<void()>& leafMutate);
     void documentSaved();
+    bool canMergeTopAction(const UndoAction* action);
 
 private:
+    bool canUndoLocked() const;
+    bool canRedoLocked() const;
     void clearRedo();
     void printContents();
 
@@ -79,8 +98,17 @@ private:
     };
     UndoStack stack;
 
+    // Pure leaf lock: NEVER call UndoAction methods, destroy UndoActionPtr, invoke listeners, or lock Document while held.
+    mutable std::mutex undoMutex;
+    uint64_t clearGeneration = 0;
+    uint64_t editRevision = 0;
+    uint64_t savedRevision = 0;
+    uint64_t autosavedRevision = 0;
+    size_t mutationInFlight = 0;
+
     UndoAction* savedUndo = nullptr;
     UndoAction* autosavedUndo = nullptr;
+    UndoAction* capturedAutosaveUndo = nullptr;
 
     std::vector<UndoRedoListener*> listener;
 

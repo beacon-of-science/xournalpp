@@ -8,6 +8,7 @@
 #include <glib-object.h>  // for G_CALLBACK, g_signal_connect, g_si...
 
 #include "control/Control.h"
+#include "control/layer/LayerController.h"
 #include "gui/Shadow.h"  // for Shadow
 #include "model/Layer.h"
 #include "model/XojPage.h"
@@ -87,6 +88,7 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
         GtkWidget* lockBtn = gtk_toggle_button_new_with_label(layerPtr->isLocked() ? "已锁" : "锁定");
         gtk_button_set_relief(GTK_BUTTON(lockBtn), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(lockBtn, FALSE);
+        gtk_widget_set_tooltip_text(lockBtn, "锁定图层内容，仍可调整透明度与混合模式");
         gtk_style_context_add_class(gtk_widget_get_style_context(lockBtn), "layer-lock-btn");
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lockBtn), layerPtr->isLocked());
         auto onLockToggled = +[](GtkToggleButton* tb, gpointer d) {
@@ -95,21 +97,10 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
                 return;
             }
             Layer* l = self->page->getLayers().at(self->layerId - 1);
-            if (!l) return;
-            const bool oldLocked = l->isLocked();
+            if (!l || !self->sidebar || !self->sidebar->getLayerController()) return;
             const bool on = gtk_toggle_button_get_active(tb) != FALSE;
-            l->setLocked(on);
             gtk_button_set_label(GTK_BUTTON(tb), on ? "已锁" : "锁定");
-            if (oldLocked != on) {
-                if (Control* ctrl = getControlFromEntryWidget(self->box.get())) {
-                    if (on && self->page->getSelectedLayerId() == self->layerId) {
-                        ctrl->clearSelectionEndText();
-                    }
-                    if (auto* undo = ctrl->getUndoRedoHandler()) {
-                        undo->addUndoAction(std::make_unique<LayerLockedUndoAction>(self->page, l, oldLocked, on));
-                    }
-                }
-            }
+            self->sidebar->getLayerController()->setLayerLocked(self->page, l, self->layerId, on, true);
         };
         g_signal_connect(lockBtn, "toggled", G_CALLBACK(onLockToggled), this);
 
@@ -130,20 +121,9 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
         gtk_widget_add_events(opScale, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
         auto onOpPress = +[](GtkWidget*, GdkEventButton*, gpointer d) -> gboolean {
             auto* self = static_cast<SidebarPreviewLayerEntry*>(d);
-            if (!self || self->layerId == 0 || !self->page || self->layerId > self->page->getLayerCount()) {
-                return FALSE;
-            }
-            Layer* l = self->page->getLayers().at(self->layerId - 1);
-            if (!l) return FALSE;
-            self->opacityDragging = true;
-            if (!self->hasPendingOpacityUndo) {
-                self->pendingOldOpacity = l->getOpacity();
-                self->pendingNewOpacity = self->pendingOldOpacity;
-                self->hasPendingOpacityUndo = true;
-            }
-            if (self->opacityCommitTimerId != 0) {
-                g_source_remove(self->opacityCommitTimerId);
-                self->opacityCommitTimerId = 0;
+            if (self) {
+                self->opacityDragging = true;
+                self->endOpacityUndoMerge();
             }
             return FALSE;
         };
@@ -158,7 +138,7 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
                         sb->layerOpacityChanged();
                     }
                 }
-                self->commitPendingOpacityUndo();
+                self->endOpacityUndoMerge();
             }
             return FALSE;
         };
@@ -168,29 +148,39 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
                 return;
             }
             Layer* l = self->page->getLayers().at(self->layerId - 1);
-            if (!l) return;
+            if (!l || l != self->layerRawPtr || !self->sidebar || !self->sidebar->getLayerController()) return;
             const double oldOp = l->getOpacity();
             const double newOp = gtk_range_get_value(r) / 100.0;
-            if (!self->hasPendingOpacityUndo) {
-                self->pendingOldOpacity = oldOp;
-                self->hasPendingOpacityUndo = true;
+            if (std::abs(newOp - oldOp) < 1e-4) {
+                return;
             }
-            self->pendingNewOpacity = newOp;
-            l->setOpacity(newOp);
+            self->sidebar->getLayerController()->setLayerOpacity(self->page, l, newOp);
             formatOpacityPct(self->opacityPctLabel, l->getOpacity());
             self->scheduleOpacityRedraw();
 
-            if (!self->opacityDragging) {
-                if (self->opacityCommitTimerId != 0) {
-                    g_source_remove(self->opacityCommitTimerId);
+            // Merge ONLY during an active pointer drag AND while this action stays at the top past any save point.
+            if (Control* ctrl = getControlFromEntryWidget(self->box.get())) {
+                if (auto* undo = ctrl->getUndoRedoHandler()) {
+                    if (self->opacityDragging && self->activeOpacityUndo &&
+                        undo->tryMergeTopAction(self->activeOpacityUndo,
+                                                [&]() { self->activeOpacityUndo->updateNewOpacity(newOp); })) {
+                        // Merged atomically under UndoRedoHandler leaf lock.
+                    } else {
+                        self->endOpacityUndoMerge();
+                        auto act = std::make_unique<LayerOpacityUndoAction>(self->page, l, oldOp, newOp);
+                        if (self->opacityDragging) {
+                            LayerOpacityUndoAction* rawPtr = act.get();
+                            std::weak_ptr<bool> weakAlive = self->aliveToken;
+                            rawPtr->setOnDestroyCallback([self, weakAlive, rawPtr]() {
+                                if (auto alive = weakAlive.lock(); alive && *alive && self->activeOpacityUndo == rawPtr) {
+                                    self->activeOpacityUndo = nullptr;
+                                }
+                            });
+                            self->activeOpacityUndo = rawPtr;
+                        }
+                        undo->addUndoAction(std::move(act));
+                    }
                 }
-                auto commitCb = +[](gpointer ud) -> gboolean {
-                    auto* e = static_cast<SidebarPreviewLayerEntry*>(ud);
-                    e->opacityCommitTimerId = 0;
-                    e->commitPendingOpacityUndo();
-                    return G_SOURCE_REMOVE;
-                };
-                self->opacityCommitTimerId = g_timeout_add(250, commitCb, self);
             }
         };
         auto onGrabBroken = +[](GtkWidget*, GdkEventGrabBroken*, gpointer d) -> gboolean {
@@ -204,7 +194,7 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
                         sb->layerOpacityChanged();
                     }
                 }
-                self->commitPendingOpacityUndo();
+                self->endOpacityUndoMerge();
             }
             return FALSE;
         };
@@ -248,21 +238,15 @@ SidebarPreviewLayerEntry::SidebarPreviewLayerEntry(SidebarPreviewLayers* sidebar
                 }
                 Layer* l = self->page->getLayers().at(self->layerId - 1);
                 auto* sb = dynamic_cast<SidebarPreviewLayers*>(self->sidebar);
-                if (!l || !sb) return;
+                if (!l || !sb || !sb->getLayerController()) return;
                 const int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "blend-mode-idx"));
                 if (idx < 0 || idx > 2) return;
                 const auto oldMode = l->getBlendMode();
                 const auto newMode = static_cast<Layer::BlendMode>(idx);
                 if (oldMode == newMode) return;
-                l->setBlendMode(newMode);
+                sb->getLayerController()->setLayerBlendMode(self->page, l, newMode, true);
                 self->syncBlendButtons(newMode);
                 sb->layerOpacityChanged();
-                if (Control* ctrl = getControlFromEntryWidget(self->box.get())) {
-                    if (auto* undo = ctrl->getUndoRedoHandler()) {
-                        undo->addUndoAction(
-                                std::make_unique<LayerBlendModeUndoAction>(self->page, l, oldMode, newMode));
-                    }
-                }
             };
             g_signal_connect(b, "clicked", G_CALLBACK(onBlendClicked), this);
             gtk_box_pack_start(GTK_BOX(segBox), b, TRUE, TRUE, 0);
@@ -320,54 +304,22 @@ void SidebarPreviewLayerEntry::scheduleOpacityRedraw() {
             this);
 }
 
-void SidebarPreviewLayerEntry::stopRevealTick() {
-    if (this->revealTickId != 0) {
-        if (this->box && GTK_IS_WIDGET(this->box.get()) && !gtk_widget_in_destruction(this->box.get())) {
-            gtk_widget_remove_tick_callback(this->box.get(), this->revealTickId);
-        }
-        this->revealTickId = 0;
-    }
-}
-
-void SidebarPreviewLayerEntry::commitPendingOpacityUndo() {
-    if (this->opacityCommitTimerId != 0) {
-        g_source_remove(this->opacityCommitTimerId);
-        this->opacityCommitTimerId = 0;
-    }
-    if (!this->hasPendingOpacityUndo) {
-        return;
-    }
-    this->hasPendingOpacityUndo = false;
-    if (this->layerId == 0 || !this->page || this->layerId > this->page->getLayerCount()) {
-        return;
-    }
-    if (std::abs(this->pendingNewOpacity - this->pendingOldOpacity) < 1e-4) {
-        return;
-    }
-    Layer* l = this->page->getLayers().at(this->layerId - 1);
-    if (!l || l != this->layerRawPtr) {
-        return;
-    }
-    if (Control* ctrl = getControlFromEntryWidget(this->box.get())) {
-        if (auto* undo = ctrl->getUndoRedoHandler()) {
-            undo->addUndoAction(std::make_unique<LayerOpacityUndoAction>(this->page, l, this->pendingOldOpacity,
-                                                                         this->pendingNewOpacity));
-        }
+void SidebarPreviewLayerEntry::endOpacityUndoMerge() {
+    if (this->activeOpacityUndo) {
+        this->activeOpacityUndo->setOnDestroyCallback(nullptr);
+        this->activeOpacityUndo = nullptr;
     }
 }
 
 SidebarPreviewLayerEntry::~SidebarPreviewLayerEntry() {
-    stopRevealTick();
+    if (this->aliveToken) {
+        *this->aliveToken = false;
+    }
+    endOpacityUndoMerge();
     if (this->opacityRedrawIdleId != 0) {
         g_source_remove(this->opacityRedrawIdleId);
         this->opacityRedrawIdleId = 0;
     }
-    // Only cancel pending timer on destroy; never push undo actions during rebuildLayerMenu() (which undo/redo invokes).
-    if (this->opacityCommitTimerId != 0) {
-        g_source_remove(this->opacityCommitTimerId);
-        this->opacityCommitTimerId = 0;
-    }
-    this->hasPendingOpacityUndo = false;
     GtkWidget* w = this->getWidget();
     GtkWidget* parent = w ? gtk_widget_get_parent(w) : nullptr;
     if (parent && GTK_IS_FIXED(parent)) {
@@ -416,39 +368,12 @@ void SidebarPreviewLayerEntry::setSelected(bool selected) {
     }
     gtk_revealer_set_transition_duration(GTK_REVEALER(this->controlsRevealer), animEnabled ? 160 : 0);
     gtk_revealer_set_reveal_child(GTK_REVEALER(this->controlsRevealer), selected ? TRUE : FALSE);
-    this->revealTarget = selected;
 
-    if (!animEnabled || !this->box || !gtk_widget_get_realized(this->box.get())) {
-        stopRevealTick();
+    if (!animEnabled || !this->sidebar) {
         if (this->sidebar) {
             this->sidebar->layout();
         }
         return;
     }
-    this->revealStartUs = g_get_monotonic_time();
-    if (this->revealTickId == 0) {
-        this->revealTickId = gtk_widget_add_tick_callback(
-                this->box.get(),
-                +[](GtkWidget*, GdkFrameClock*, gpointer ud) -> gboolean {
-                    auto* self = static_cast<SidebarPreviewLayerEntry*>(ud);
-                    if (self->sidebar) {
-                        self->sidebar->layout();
-                    }
-                    const gboolean curRevealed =
-                            self->controlsRevealer
-                                    ? gtk_revealer_get_child_revealed(GTK_REVEALER(self->controlsRevealer))
-                                    : (self->revealTarget ? TRUE : FALSE);
-                    const gint64 elapsedUs = g_get_monotonic_time() - self->revealStartUs;
-                    if ((elapsedUs >= 175000 && curRevealed == (self->revealTarget ? TRUE : FALSE)) ||
-                        elapsedUs >= 260000) {
-                        if (self->sidebar) {
-                            self->sidebar->layout();
-                        }
-                        self->revealTickId = 0;
-                        return G_SOURCE_REMOVE;
-                    }
-                    return G_SOURCE_CONTINUE;
-                },
-                this, nullptr);
-    }
+    this->sidebar->scheduleRevealLayoutTick(selected);
 }

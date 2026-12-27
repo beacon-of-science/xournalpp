@@ -1299,7 +1299,7 @@ void FloatingHud::syncPaperThemeVisuals() {
     }
 }
 
-void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
+void FloatingHud::updateResponsiveWidthOnly(int viewportWidth) {
     if (viewportWidth > 80) this->lastViewportWidth = viewportWidth;
     else if (this->lastViewportWidth > 80) viewportWidth = this->lastViewportWidth;
 
@@ -1319,6 +1319,10 @@ void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
             setDisplayStateInternal(DisplayState::Compact);
         }
     }
+}
+
+void FloatingHud::refreshForDpiAndWidth(int viewportWidth) {
+    updateResponsiveWidthOnly(viewportWidth);
     syncPaperThemeVisuals();
     updateZoomLabel();
 }

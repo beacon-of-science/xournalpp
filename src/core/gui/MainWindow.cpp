@@ -4,7 +4,9 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <regex>
+#include <shared_mutex>
 
 #include <gdk-pixbuf/gdk-pixbuf.h>  // for gdk_pixbuf_new_fr...
 #include <gdk/gdk.h>                // for gdk_screen_get_de...
@@ -56,6 +58,7 @@
 #include "model/Image.h"                                // for Image
 #include "model/Stroke.h"                               // for Stroke, StrokeTool
 #include "model/StrokeStyle.h"                          // for StrokeStyle
+#include "undo/LayerPropertyUndoAction.h"               // for ImageOpacityUndoAction
 #include "undo/UndoAction.h"                            // for UndoActionPtr
 #include "undo/UndoRedoHandler.h"                       // for UndoRedoHandler
 #include "util/GListView.h"                             // for GListView, GListV...
@@ -2019,12 +2022,14 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 }
             }
             if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_R || key->keyval == GDK_KEY_r)) {
-                win->toggleReaderMode();
-                return TRUE;
+                if (!editableActive) {
+                    win->toggleReaderMode();
+                    return TRUE;
+                }
             }
             if ((mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) &&
                 (key->keyval == GDK_KEY_O || key->keyval == GDK_KEY_o)) {
-                if (!widgetEditableFocused) {
+                if (!editableActive) {
                     if (win->isOcrRegionCaptureMode()) {
                         win->cancelAiRegionCaptureMode();
                     } else {
@@ -2035,7 +2040,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
             }
             if ((mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) &&
                 (key->keyval == GDK_KEY_D || key->keyval == GDK_KEY_d)) {
-                if (!widgetEditableFocused) {
+                if (!editableActive) {
                     win->toggleDarkTheme();
                     win->showQuickToolToast(win->isDarkTheme() ? "已切换至深色主题" : "已切换至浅色主题",
                                             Color{0xFF295FCFU}, false);
@@ -2067,7 +2072,7 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 }
             }
             if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_J || key->keyval == GDK_KEY_j)) {
-                if (!widgetEditableFocused && win->translatePopover) {
+                if (!editableActive && win->translatePopover) {
                     if (win->translatePopover->isVisible()) {
                         win->translatePopover->hide();
                     } else {
@@ -2126,9 +2131,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 }
             }
             if (key->keyval == GDK_KEY_space && mods == 0) {
-                if (!win->isReaderMode() && canvasFocused) {
+                if (canvasFocused && !win->isAiRegionCaptureMode()) {
                     if (!win->spacePanHeld) {
                         win->spacePanHeld = true;
+                        win->spacePanUsedDrag = false;
                         if (win->xournal && win->xournal->getWidget()) {
                             if (GdkWindow* gw = gtk_widget_get_window(win->xournal->getWidget())) {
                                 if (GdkCursor* grab = gdk_cursor_new_from_name(
@@ -2168,7 +2174,21 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                          if (e && e->type == GDK_KEY_RELEASE) {
                              auto* key = reinterpret_cast<GdkEventKey*>(e);
                              if (key->keyval == GDK_KEY_space) {
-                                 static_cast<MainWindow*>(selfPtr)->releaseSpacePan();
+                                 auto* self = static_cast<MainWindow*>(selfPtr);
+                                 const bool shortTapInReader =
+                                         self->isReaderMode() && self->spacePanHeld && !self->spacePanUsedDrag;
+                                 self->releaseSpacePan();
+                                 if (shortTapInReader && self->xournal && self->xournal->getLayout() &&
+                                     self->xournal->getWidget()) {
+                                     if (GtkWidget* parent = gtk_widget_get_parent(self->xournal->getWidget())) {
+                                         GtkAllocation alloc{};
+                                         gtk_widget_get_allocation(parent, &alloc);
+                                         const int stepH = std::max(120, alloc.height - 48);
+                                         auto* layout = self->xournal->getLayout();
+                                         const auto r = layout->getVisibleRect();
+                                         layout->smoothScrollAbs(r.x, r.y + stepH, 210);
+                                     }
+                                 }
                              }
                          }
                          return FALSE;
@@ -2219,28 +2239,29 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                 win->syncImeForFocus(true, entry);
                 struct GuardRestoreCtx {
                     MainWindow* win;
+                    std::weak_ptr<bool> alive;
                     GtkWidget* revealer;
                     GtkWidget* entry;
                 };
-                auto* ctx = new GuardRestoreCtx{win, win->searchBarRevealer, entry};
+                auto* ctx = new GuardRestoreCtx{win, win->aliveToken, win->searchBarRevealer, entry};
                 g_object_ref(ctx->revealer);
                 g_object_ref(ctx->entry);
-                g_idle_add(
-                        +[](gpointer p) -> gboolean {
-                            auto* c = static_cast<GuardRestoreCtx*>(p);
-                            if (!c->win->isDestroying && g_get_monotonic_time() < c->win->searchFocusGuardUntilUs &&
-                                gtk_revealer_get_reveal_child(GTK_REVEALER(c->revealer)) &&
-                                gtk_widget_get_mapped(c->entry)) {
-                                c->win->syncImeForFocus(true, c->entry);
-                                gtk_widget_grab_focus(c->entry);
-                                gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
-                            }
-                            g_object_unref(c->revealer);
-                            g_object_unref(c->entry);
-                            delete c;
-                            return G_SOURCE_REMOVE;
-                        },
-                        ctx);
+                auto onGuardRestore = +[](gpointer p) -> gboolean {
+                    auto* c = static_cast<GuardRestoreCtx*>(p);
+                    if (auto alive = c->alive.lock(); alive && *alive && !c->win->isDestroying &&
+                        g_get_monotonic_time() < c->win->searchFocusGuardUntilUs &&
+                        gtk_revealer_get_reveal_child(GTK_REVEALER(c->revealer)) &&
+                        gtk_widget_get_mapped(c->entry)) {
+                        c->win->syncImeForFocus(true, c->entry);
+                        gtk_widget_grab_focus(c->entry);
+                        gtk_editable_set_position(GTK_EDITABLE(c->entry), -1);
+                    }
+                    g_object_unref(c->revealer);
+                    g_object_unref(c->entry);
+                    delete c;
+                    return G_SOURCE_REMOVE;
+                };
+                g_idle_add(onGuardRestore, ctx);
                 return;
             }
         }
@@ -2396,6 +2417,20 @@ MainWindow::~MainWindow() {
     stopThemeGlyphAnimation();
     stopToolToastAnimation();
     stopModalSheetAnimation();
+    if (this->aliveToken) {
+        *this->aliveToken = false;
+    }
+    if (this->btnHeaderAiLongPressTimerId != 0) {
+        g_source_remove(this->btnHeaderAiLongPressTimerId);
+        this->btnHeaderAiLongPressTimerId = 0;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        if (this->favPenTickIds[i] != 0 && this->favPenAreas[i] && GTK_IS_WIDGET(this->favPenAreas[i]) &&
+            !gtk_widget_in_destruction(this->favPenAreas[i])) {
+            gtk_widget_remove_tick_callback(this->favPenAreas[i], this->favPenTickIds[i]);
+        }
+        this->favPenTickIds[i] = 0;
+    }
     // Release overlay children in safe reverse order before GTK tears down the toplevel window
     if (this->translatePopover) {
         this->translatePopover->prepareForShutdown();
@@ -4554,6 +4589,27 @@ void MainWindow::finalizeRightAiHide() {
     }
 }
 
+void MainWindow::applyRightAiOverlayWidth(int width) {
+    this->rightAiOverlayCurVisW = std::max(0, width);
+    if (this->canvasOverlayWidget) {
+        gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
+    }
+    const int ovW = this->canvasOverlayWidget ? gtk_widget_get_allocated_width(GTK_WIDGET(this->canvasOverlayWidget))
+                                              : this->rightAiAnimTargetPanW;
+    if (this->topPillShelf) {
+        gtk_widget_set_margin_end(this->topPillShelf, this->rightAiOverlayCurVisW);
+    }
+    if (this->floatingHud && this->floatingHud->getWidget()) {
+        const int hudMargin = (this->rightAiOverlayCurVisW > 0)
+                                      ? (this->rightAiOverlayCurVisW + StudioDpi::dp(10.0, this->window))
+                                      : -1;
+        this->floatingHud->setRightOverlayInsetPx(hudMargin);
+        if (ovW > 100) {
+            this->floatingHud->updateResponsiveWidthOnly(std::max(120, ovW - this->rightAiOverlayCurVisW));
+        }
+    }
+}
+
 gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
     if (!self || self->isDestroying) {
@@ -4570,31 +4626,15 @@ gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
             std::lround(self->rightAiAnimFromW + (self->rightAiAnimToW - self->rightAiAnimFromW) * ease));
 
     if (self->rightAiAnimSheetMode && self->rightAiOverlayBox) {
-        self->rightAiSheetSlideProgress = self->rightAiClosingAnim ? (1.0 - ease) : ease;
+        self->rightAiSheetSlideProgress =
+                std::clamp((self->rightAiAnimFromW + (self->rightAiAnimToW - self->rightAiAnimFromW) * ease) / 100.0,
+                           0.0, 1.0);
         gtk_widget_set_opacity(self->rightAiOverlayBox, self->rightAiSheetSlideProgress);
         if (self->canvasOverlayWidget) {
             gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
         }
     } else if (self->rightAiAnimOverlayMode && self->rightAiOverlayBox) {
-        self->rightAiOverlayCurVisW = std::max(0, curW);
-        if (self->canvasOverlayWidget) {
-            gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
-        }
-        // Keep FloatingHud & topPillShelf sliding smoothly alongside the drawer's left edge
-        const int ovW = self->canvasOverlayWidget ? gtk_widget_get_allocated_width(GTK_WIDGET(self->canvasOverlayWidget))
-                                                  : self->rightAiAnimTargetPanW;
-        if (self->topPillShelf) {
-            gtk_widget_set_margin_end(self->topPillShelf, self->rightAiOverlayCurVisW);
-        }
-        if (self->floatingHud && self->floatingHud->getWidget()) {
-            const int hudMargin = (self->rightAiOverlayCurVisW > 0)
-                                          ? (self->rightAiOverlayCurVisW + StudioDpi::dp(10.0, self->window))
-                                          : -1;
-            self->floatingHud->setRightOverlayInsetPx(hudMargin);
-            if (ovW > 100) {
-                self->floatingHud->refreshForDpiAndWidth(std::max(120, ovW - self->rightAiOverlayCurVisW));
-            }
-        }
+        self->applyRightAiOverlayWidth(curW);
     } else if (self->rightAiPaned) {
         const int panW = std::max(self->rightAiAnimTargetPanW, gtk_widget_get_allocated_width(self->rightAiPaned));
         gtk_paned_set_position(GTK_PANED(self->rightAiPaned), std::max(0, panW - curW));
@@ -4606,10 +4646,7 @@ gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
         if (self->rightAiClosingAnim || !self->rightAiDrawerVisible) {
             self->finalizeRightAiHide();
         } else if (self->rightAiAnimOverlayMode && self->rightAiOverlayBox) {
-            self->rightAiOverlayCurVisW = self->rightAiAnimToW;
-            if (self->canvasOverlayWidget) {
-                gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
-            }
+            self->applyRightAiOverlayWidth(self->rightAiAnimToW);
         } else if (self->rightAiAnimSheetMode && self->rightAiOverlayBox) {
             self->rightAiSheetSlideProgress = 1.0;
             gtk_widget_set_opacity(self->rightAiOverlayBox, 1.0);
@@ -4629,8 +4666,7 @@ void MainWindow::startRightAiWidthAnim(int fromW, int toW, int panW, bool overla
             gtk_widget_set_opacity(this->rightAiOverlayBox, this->rightAiSheetSlideProgress);
             if (this->canvasOverlayWidget) gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
         } else if (overlayMode && this->rightAiOverlayBox) {
-            this->rightAiOverlayCurVisW = std::max(0, toW);
-            if (this->canvasOverlayWidget) gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
+            this->applyRightAiOverlayWidth(toW);
         } else if (this->rightAiPaned && panW > 0) {
             gtk_paned_set_position(GTK_PANED(this->rightAiPaned), std::max(0, panW - toW));
         }
@@ -4783,18 +4819,13 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
 
         if (immediate) {
             stopRightAiAnimation();
-            this->rightAiOverlayCurVisW = drawerW;
-            if (this->canvasOverlayWidget) gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
-            if (this->topPillShelf) gtk_widget_set_margin_end(this->topPillShelf, drawerW);
-            if (this->floatingHud && this->floatingHud->getWidget()) {
-                this->floatingHud->setRightOverlayInsetPx(drawerW + StudioDpi::dp(10.0, this->window));
-                this->floatingHud->refreshForDpiAndWidth(std::max(120, refW - drawerW));
-            }
+            applyRightAiOverlayWidth(drawerW);
         } else {
             const int startW = std::clamp(this->rightAiOverlayCurVisW, 0, drawerW);
-            this->rightAiOverlayCurVisW = startW;
-            if (this->canvasOverlayWidget) gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
-            startRightAiWidthAnim(startW, drawerW, refW, true, false, 200000);
+            applyRightAiOverlayWidth(startW);
+            const gint64 dur = std::max<gint64>(60000, static_cast<gint64>(200000.0 * (drawerW - startW) /
+                                                                           std::max(1, drawerW)));
+            startRightAiWidthAnim(startW, drawerW, refW, true, false, dur);
         }
     } else {
         // FullHeightSheet (< 640dp): full canvas width & height with smooth slide-fade and HUD temporarily suppressed
@@ -4820,9 +4851,14 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
             gtk_widget_set_opacity(this->rightAiOverlayBox, 1.0);
             if (this->canvasOverlayWidget) gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
         } else {
-            this->rightAiSheetSlideProgress = 0.0;
-            gtk_widget_set_opacity(this->rightAiOverlayBox, 0.0);
-            startRightAiWidthAnim(0, 100, winW, false, true, 160000);
+            const int startPct =
+                    this->rightAiAnimating
+                            ? std::clamp(static_cast<int>(std::lround(this->rightAiSheetSlideProgress * 100.0)), 0, 100)
+                            : 0;
+            this->rightAiSheetSlideProgress = static_cast<double>(startPct) / 100.0;
+            const gint64 dur = std::max<gint64>(50000, static_cast<gint64>(160000.0 * (100 - startPct) / 100.0));
+            gtk_widget_set_opacity(this->rightAiOverlayBox, this->rightAiSheetSlideProgress);
+            startRightAiWidthAnim(startPct, 100, winW, false, true, dur);
         }
     }
 
@@ -4878,7 +4914,10 @@ void MainWindow::setRightAiDrawerVisible(bool visible, GtkWidget* panelWidget) {
                                                                    : this->rightAiOverlayTargetW;
                 startRightAiWidthAnim(curW, 0, ovW, true, false, 180000);
             } else if (this->rightAiLayoutTier == RightAiLayoutTier::FullHeightSheet) {
-                startRightAiWidthAnim(100, 0, 800, false, true, 160000);
+                const int startPct =
+                        std::clamp(static_cast<int>(std::lround(this->rightAiSheetSlideProgress * 100.0)), 0, 100);
+                const gint64 dur = std::max<gint64>(50000, static_cast<gint64>(160000.0 * startPct / 100.0));
+                startRightAiWidthAnim(startPct, 0, 800, false, true, dur);
             } else {
                 // Close split-mode drawer cleanly without per-frame gtk_paned relayout stalls
                 stopRightAiAnimation();
@@ -4900,11 +4939,11 @@ void MainWindow::notifyDocumentChanged() {
 
 void MainWindow::refreshAiHeaderActiveState() {
     const bool popVis = this->translatePopover && this->translatePopover->isVisible();
-    const bool isAi = popVis && this->translatePopover->isAiMode();
-    const bool isTr = popVis && !isAi;
+    const bool isTr = popVis && !this->translatePopover->isAiMode();
     if (this->btnHeaderAi) {
         GtkStyleContext* sc = gtk_widget_get_style_context(this->btnHeaderAi);
-        if (isAi) gtk_style_context_add_class(sc, "ai-panel-active");
+        // Highlight the visible unified AI/Translate trigger whenever the right panel is open.
+        if (popVis) gtk_style_context_add_class(sc, "ai-panel-active");
         else gtk_style_context_remove_class(sc, "ai-panel-active");
     }
     if (this->btnHeaderTranslate) {
@@ -6245,12 +6284,16 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                     const double hh = gtk_widget_get_allocated_height(w);
                     const double sc = (std::min(ww, hh) * 0.78) / 24.0;
                     const bool dark = self && self->isDarkTheme();
-                    const bool active = self && self->aiRegionCaptureMode;
+                    const bool active = self && self->isVisionAskCaptureMode();
                     cairo_save(cr);
                     cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
                     cairo_scale(cr, sc, sc);
                     if (active) {
-                        cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                        if (dark) {
+                            cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0);
+                        } else {
+                            cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                        }
                     } else if (dark) {
                         cairo_set_source_rgba(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0, 0.96);
                     } else {
@@ -6281,6 +6324,10 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         g_signal_connect(this->btnHeaderAi, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
+                             if (self->btnHeaderAiLongPressFired) {
+                                 self->btnHeaderAiLongPressFired = false;
+                                 return;
+                             }
                              if (self->translatePopover) {
                                  if (self->translatePopover->isVisible()) {
                                      self->translatePopover->hide();
@@ -6312,7 +6359,11 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
             cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5);
             cairo_scale(cr, sc, sc);
             if (active) {
-                cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                if (dark) {
+                    cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0);
+                } else {
+                    cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                }
             } else if (dark) {
                 cairo_set_source_rgba(cr, 0xD2 / 255.0, 0xDC / 255.0, 0xEC / 255.0, 0.96);
             } else {
@@ -6356,11 +6407,8 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         };
         g_signal_connect(this->btnHeaderOcr, "clicked", G_CALLBACK(onOcrBtnClick), this);
 
-        auto onAiRightClick = +[](GtkWidget* widget, GdkEventButton* ev, gpointer selfPtr) -> gboolean {
-            if (!ev || ev->button != 3) {
-                return FALSE;
-            }
-            auto* self = static_cast<MainWindow*>(selfPtr);
+        auto popupAiQuickMenu = +[](MainWindow* self, GtkWidget* widget, const GdkEvent* ev) {
+            if (!self || !widget) return;
             GtkWidget* menu = gtk_menu_new();
             auto addItem = [&](const char* label, GCallback cb) {
                 GtkWidget* mi = gtk_menu_item_new_with_label(label);
@@ -6405,14 +6453,67 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                     }));
             gtk_widget_show_all(menu);
             g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), nullptr);
-            gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST,
-                                     reinterpret_cast<const GdkEvent*>(ev));
-            return TRUE;
+            gtk_menu_popup_at_widget(GTK_MENU(menu), widget, GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST, ev);
         };
-        g_signal_connect(this->btnHeaderAi, "button-press-event", G_CALLBACK(onAiRightClick), this);
+        g_object_set_data(G_OBJECT(this->btnHeaderAi), "ai-quick-menu-fn",
+                          reinterpret_cast<gpointer>(popupAiQuickMenu));
+        auto onAiPress = +[](GtkWidget* widget, GdkEventButton* ev, gpointer selfPtr) -> gboolean {
+            if (!ev) return FALSE;
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            auto menuFn = reinterpret_cast<void (*)(MainWindow*, GtkWidget*, const GdkEvent*)>(
+                    g_object_get_data(G_OBJECT(widget), "ai-quick-menu-fn"));
+            if (ev->button == 3 && menuFn) {
+                menuFn(self, widget, reinterpret_cast<const GdkEvent*>(ev));
+                return TRUE;
+            }
+            if (ev->button == 1) {
+                self->btnHeaderAiLongPressFired = false;
+                if (self->btnHeaderAiLongPressTimerId != 0) {
+                    g_source_remove(self->btnHeaderAiLongPressTimerId);
+                }
+                struct LongCtx {
+                    MainWindow* self;
+                    std::weak_ptr<bool> alive;
+                    GtkWidget* btn;
+                };
+                auto* lctx = new LongCtx{self, self->aliveToken, widget};
+                g_object_ref(lctx->btn);
+                auto onLongTimer = +[](gpointer p) -> gboolean {
+                    auto* c = static_cast<LongCtx*>(p);
+                    if (auto alive = c->alive.lock(); alive && *alive && !c->self->isDestroying) {
+                        c->self->btnHeaderAiLongPressTimerId = 0;
+                        c->self->btnHeaderAiLongPressFired = true;
+                        auto fn = reinterpret_cast<void (*)(MainWindow*, GtkWidget*, const GdkEvent*)>(
+                                g_object_get_data(G_OBJECT(c->btn), "ai-quick-menu-fn"));
+                        if (fn) {
+                            fn(c->self, c->btn, nullptr);
+                        }
+                    }
+                    return G_SOURCE_REMOVE;
+                };
+                auto onLongDestroy = +[](gpointer p) {
+                    auto* c = static_cast<LongCtx*>(p);
+                    g_object_unref(c->btn);
+                    delete c;
+                };
+                self->btnHeaderAiLongPressTimerId =
+                        g_timeout_add_full(G_PRIORITY_DEFAULT, 320, onLongTimer, lctx, onLongDestroy);
+            }
+            return FALSE;
+        };
+        auto onAiRelease = +[](GtkWidget*, GdkEventButton*, gpointer selfPtr) -> gboolean {
+            auto* self = static_cast<MainWindow*>(selfPtr);
+            if (self->btnHeaderAiLongPressTimerId != 0) {
+                g_source_remove(self->btnHeaderAiLongPressTimerId);
+                self->btnHeaderAiLongPressTimerId = 0;
+            }
+            return FALSE;
+        };
+        g_signal_connect(this->btnHeaderAi, "button-press-event", G_CALLBACK(onAiPress), this);
+        g_signal_connect(this->btnHeaderAi, "button-release-event", G_CALLBACK(onAiRelease), this);
         gtk_widget_set_tooltip_text(
                 this->btnHeaderAi,
-                "AI 助手 & 翻译速查（左键打开 · 右键快捷直达导读 / 速查 / OCR，Ctrl+J）");
+                "AI 助手 & 翻译速查（左键打开 · 右键/长按快捷直达导读 / 速查 / OCR，Ctrl+J）");
 
         gtk_box_pack_start(GTK_BOX(controls), this->modeSegmentEventBox, FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(controls), this->headerModeSep, FALSE, FALSE, 0);
@@ -7710,6 +7811,9 @@ void MainWindow::toggleDarkTheme() {
     Settings* settings = control->getSettings();
     const bool nextDark = !this->darkMode;
 
+    // Stop any in-flight reveal animation before capturing the snapshot so we never freeze a half-revealed frame.
+    stopThemeRevealAnimation();
+
     // Capture current overlay visual before flipping theme for Telegram-style circular reveal
     bool canAnimate = false;
     cairo_surface_t* capturedSurface = nullptr;
@@ -7727,13 +7831,17 @@ void MainWindow::toggleDarkTheme() {
 
                 double ox = ovW - 88.0;
                 double oy = 30.0;
-                if (this->themeToggleIconArea && gtk_widget_get_mapped(this->themeToggleIconArea)) {
-                    const int iw = gtk_widget_get_allocated_width(this->themeToggleIconArea);
-                    const int ih = gtk_widget_get_allocated_height(this->themeToggleIconArea);
+                GtkWidget* originW = (this->themeToggleIconArea && gtk_widget_get_mapped(this->themeToggleIconArea))
+                                             ? this->themeToggleIconArea
+                                             : ((this->btnHeaderSettings && gtk_widget_get_mapped(this->btnHeaderSettings))
+                                                        ? this->btnHeaderSettings
+                                                        : nullptr);
+                if (originW) {
+                    const int iw = gtk_widget_get_allocated_width(originW);
+                    const int ih = gtk_widget_get_allocated_height(originW);
                     int tx = 0;
                     int ty = 0;
-                    if (gtk_widget_translate_coordinates(this->themeToggleIconArea, ovWidget, iw / 2, ih / 2, &tx,
-                                                         &ty)) {
+                    if (gtk_widget_translate_coordinates(originW, ovWidget, iw / 2, ih / 2, &tx, &ty)) {
                         ox = tx;
                         oy = ty;
                     }
@@ -8844,6 +8952,7 @@ void MainWindow::releaseSpacePan() {
         return;
     }
     this->spacePanHeld = false;
+    this->spacePanUsedDrag = false;
     if (this->xournal && this->xournal->getCursor()) {
         this->xournal->getCursor()->updateCursor();
     }
@@ -8854,8 +8963,7 @@ void MainWindow::startAiRegionCaptureMode() {
     if (this->control && this->control->isEyedropperActive()) {
         this->control->cancelEyedropper();
     }
-    this->aiRegionCaptureMode = true;
-    this->ocrRegionCaptureIntent = false;
+    this->regionCaptureIntent = RegionCaptureIntent::VisionAsk;
     if (this->btnHeaderAi) {
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderAi), "ai-capture-active");
         gtk_widget_queue_draw(this->btnHeaderAi);
@@ -8879,8 +8987,7 @@ void MainWindow::startOcrRegionCaptureMode() {
     if (this->control && this->control->isEyedropperActive()) {
         this->control->cancelEyedropper();
     }
-    this->aiRegionCaptureMode = true;
-    this->ocrRegionCaptureIntent = true;
+    this->regionCaptureIntent = RegionCaptureIntent::Ocr;
     if (this->btnHeaderOcr) {
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderOcr), "ai-capture-active");
         gtk_widget_queue_draw(this->btnHeaderOcr);
@@ -8907,11 +9014,10 @@ void MainWindow::cancelAiRegionCaptureMode() {
             }
         }
     }
-    if (!this->aiRegionCaptureMode) {
+    if (this->regionCaptureIntent == RegionCaptureIntent::None) {
         return;
     }
-    this->aiRegionCaptureMode = false;
-    this->ocrRegionCaptureIntent = false;
+    this->regionCaptureIntent = RegionCaptureIntent::None;
     if (this->btnHeaderAi) {
         gtk_style_context_remove_class(gtk_widget_get_style_context(this->btnHeaderAi), "ai-capture-active");
         gtk_widget_queue_draw(this->btnHeaderAi);
@@ -9396,40 +9502,24 @@ void MainWindow::initLassoAiPill(GtkOverlay* overlay) {
         struct ImgOpUndoCtx {
             MainWindow* mw = nullptr;
             EditSelection* targetSel = nullptr;
-            std::vector<std::pair<Image*, double>> oldOpacities;
-            double lastOpacity = 1.0;
-            bool hasPending = false;
+            ImageOpacityUndoAction* activeUndo = nullptr;
+            std::shared_ptr<bool> alive = std::make_shared<bool>(true);
             bool dragging = false;
-            guint timerId = 0;
 
-            void commit() {
-                if (timerId != 0) {
-                    g_source_remove(timerId);
-                    timerId = 0;
+            void endMerge() {
+                if (activeUndo) {
+                    activeUndo->setOnDestroyCallback(nullptr);
+                    activeUndo = nullptr;
                 }
-                if (!hasPending) {
-                    return;
-                }
-                hasPending = false;
-                if (mw && !mw->isDestroying && mw->xournal) {
-                    EditSelection* s = mw->xournal->getSelection();
-                    if (s && s == targetSel) {
-                        s->commitImageOpacityUndo(oldOpacities, lastOpacity);
-                    }
-                }
-                oldOpacities.clear();
             }
         };
-        auto* opCtx = new ImgOpUndoCtx{self, sel, {}, sel->getImageOpacity(), false, false, 0};
+        auto* opCtx = new ImgOpUndoCtx{self, sel};
         auto onOpCtxDestroy = +[](gpointer p) {
             auto* c = static_cast<ImgOpUndoCtx*>(p);
-            if (c->hasPending) {
-                c->commit();
+            if (c->alive) {
+                *c->alive = false;
             }
-            if (c->timerId != 0) {
-                g_source_remove(c->timerId);
-                c->timerId = 0;
-            }
+            c->endMerge();
             delete c;
         };
         g_object_set_data_full(G_OBJECT(pop), "img-op-undo-ctx", opCtx, onOpCtxDestroy);
@@ -9437,55 +9527,48 @@ void MainWindow::initLassoAiPill(GtkOverlay* overlay) {
         auto onPress = +[](GtkWidget*, GdkEventButton*, gpointer cp) -> gboolean {
             auto* c = static_cast<ImgOpUndoCtx*>(cp);
             c->dragging = true;
-            if (c->timerId != 0) {
-                g_source_remove(c->timerId);
-                c->timerId = 0;
-            }
-            if (!c->hasPending && c->mw && !c->mw->isDestroying && c->mw->xournal) {
-                EditSelection* s = c->mw->xournal->getSelection();
-                if (s && s == c->targetSel) {
-                    c->oldOpacities = s->getImageOpacities();
-                    c->lastOpacity = s->getImageOpacity();
-                    c->hasPending = !c->oldOpacities.empty();
-                }
-            }
+            c->endMerge();
             return FALSE;
         };
         auto onRelease = +[](GtkWidget*, GdkEventButton*, gpointer cp) -> gboolean {
             auto* c = static_cast<ImgOpUndoCtx*>(cp);
             c->dragging = false;
-            c->commit();
+            c->endMerge();
             return FALSE;
         };
         auto onGrabBroken = +[](GtkWidget*, GdkEventGrabBroken*, gpointer cp) -> gboolean {
             auto* c = static_cast<ImgOpUndoCtx*>(cp);
             c->dragging = false;
-            c->commit();
+            c->endMerge();
             return FALSE;
         };
         auto onValueChanged = +[](GtkRange* r, gpointer cp) {
             auto* c = static_cast<ImgOpUndoCtx*>(cp);
-            if (!c->mw || c->mw->isDestroying || !c->mw->xournal) return;
+            if (!c->mw || c->mw->isDestroying || !c->mw->xournal || !c->mw->control) return;
             EditSelection* s = c->mw->xournal->getSelection();
-            if (s && s == c->targetSel) {
-                if (!c->hasPending) {
-                    c->oldOpacities = s->getImageOpacities();
-                    c->hasPending = !c->oldOpacities.empty();
-                }
-                const double val = gtk_range_get_value(r) / 100.0;
-                c->lastOpacity = val;
-                s->setImageOpacity(val);
-                if (!c->dragging) {
-                    if (c->timerId != 0) {
-                        g_source_remove(c->timerId);
+            if (!s || s != c->targetSel) return;
+            const double val = gtk_range_get_value(r) / 100.0;
+            const auto oldOpacities = s->getImageOpacities();
+            s->setImageOpacity(val);
+            // Merge ONLY during an active pointer drag AND while this action stays at the top past any save point.
+            if (auto* uh = c->mw->control->getUndoRedoHandler(); !oldOpacities.empty() && uh) {
+                if (c->dragging && c->activeUndo &&
+                    uh->tryMergeTopAction(c->activeUndo, [&]() { c->activeUndo->updateNewOpacity(val); })) {
+                    // Merged atomically under UndoRedoHandler leaf lock.
+                } else {
+                    c->endMerge();
+                    auto act = std::make_unique<ImageOpacityUndoAction>(s->getView()->getPage(), oldOpacities, val);
+                    if (c->dragging) {
+                        ImageOpacityUndoAction* rawPtr = act.get();
+                        std::weak_ptr<bool> weakAlive = c->alive;
+                        rawPtr->setOnDestroyCallback([c, weakAlive, rawPtr]() {
+                            if (auto alive = weakAlive.lock(); alive && *alive && c->activeUndo == rawPtr) {
+                                c->activeUndo = nullptr;
+                            }
+                        });
+                        c->activeUndo = rawPtr;
                     }
-                    auto commitCb = +[](gpointer ud) -> gboolean {
-                        auto* ctx = static_cast<ImgOpUndoCtx*>(ud);
-                        ctx->timerId = 0;
-                        ctx->commit();
-                        return G_SOURCE_REMOVE;
-                    };
-                    c->timerId = g_timeout_add(250, commitCb, c);
+                    uh->addUndoAction(std::move(act));
                 }
             }
         };
@@ -9659,62 +9742,89 @@ std::string MainWindow::captureLassoSelectionWithContextPng(EditSelection* sel, 
     const double pageW = std::max(10.0, page->getWidth());
     const double pageH = std::max(10.0, page->getHeight());
 
-    // OCR uses a clean tight 14pt margin; grading expands upward generously to include the printed problem statement.
-    const double padL = tightCrop ? 14.0 : 36.0;
-    const double padT = tightCrop ? 14.0 : 52.0;
-    const double padR = tightCrop ? 14.0 : 36.0;
-    const double padB = tightCrop ? 14.0 : 20.0;
-    const double rx1 = std::max(0.0, r.x - padL);
-    const double ry1 = std::max(0.0, r.y - padT);
-    const double rx2 = std::min(pageW, r.x + std::max(12.0, r.width) + padR);
-    const double ry2 = std::min(pageH, r.y + std::max(12.0, r.height) + padB);
-    if (rx2 - rx1 < 8.0 || ry2 - ry1 < 8.0) {
-        return {};
+    // OCR uses exact zero-bleed lasso bounds (never pulls outside pixels); grading expands upward for problem statement.
+    double rx1 = 0.0;
+    double ry1 = 0.0;
+    double rx2 = 0.0;
+    double ry2 = 0.0;
+    if (tightCrop) {
+        rx1 = std::clamp(r.x, 0.0, pageW);
+        ry1 = std::clamp(r.y, 0.0, pageH);
+        rx2 = std::clamp(r.x + std::max(0.0, r.width), 0.0, pageW);
+        ry2 = std::clamp(r.y + std::max(0.0, r.height), 0.0, pageH);
+        if (rx2 - rx1 < 2.0 || ry2 - ry1 < 2.0) {
+            return {};
+        }
+    } else {
+        rx1 = std::max(0.0, r.x - 36.0);
+        ry1 = std::max(0.0, r.y - 52.0);
+        rx2 = std::min(pageW, r.x + std::max(12.0, r.width) + 36.0);
+        ry2 = std::min(pageH, r.y + std::max(12.0, r.height) + 20.0);
+        if (rx2 - rx1 < 8.0 || ry2 - ry1 < 8.0) {
+            return {};
+        }
     }
     outRect = {rx1, ry1, rx2, ry2};
 
-    doc->lock_shared();
-    outPageIdx = doc->indexOf(page);
-    outPdfPageNr = page->getPdfPageNr();
-    auto pdfPg = (outPdfPageNr != npos) ? doc->getPdfPage(outPdfPageNr) : nullptr;
-
-    constexpr double kScale = 2.5;
-    const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 32, 1600);
-    const int imgH = std::clamp(static_cast<int>(std::ceil((ry2 - ry1) * kScale)), 32, 1600);
-    const double effScale = std::min(static_cast<double>(imgW) / (rx2 - rx1),
-                                     static_cast<double>(imgH) / (ry2 - ry1));
-
-    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
-    cairo_t* cr = cairo_create(surf);
-    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-    cairo_paint(cr);
-    cairo_save(cr);
-    cairo_scale(cr, effScale, effScale);
-    cairo_translate(cr, -rx1, -ry1);
-    if (pdfPg) {
-        pdfPg->render(cr);
-        outFallbackText = pdfPg->selectText(outRect, XojPdfPageSelectionStyle::Area);
-    }
-    DocumentView localView;
-    xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
-                                        xoj::view::SHOW_RULING_BACKGROUND, xoj::view::DONT_FORCE_BACKGROUND_COLOR,
-                                        xoj::view::USE_DOCUMENT_VISIBILITY};
-    localView.drawPage(page, cr, true, noPdf);
-    // Crucial: selected strokes live inside EditSelection while active, not yet committed back to Layer!
-    sel->paintElementsOnly(cr, 1.0);
-    cairo_restore(cr);
-    cairo_destroy(cr);
-    doc->unlock_shared();
-
     std::string pngBytes;
-    cairo_surface_write_to_png_stream(
-            surf,
-            +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                return CAIRO_STATUS_SUCCESS;
-            },
-            &pngBytes);
-    cairo_surface_destroy(surf);
+    {
+        std::shared_lock<Document> docLock(*doc);
+        outPageIdx = doc->indexOf(page);
+        outPdfPageNr = page->getPdfPageNr();
+        auto pdfPg = (outPdfPageNr != npos) ? doc->getPdfPage(outPdfPageNr) : nullptr;
+
+        const double selW = rx2 - rx1;
+        const double selH = ry2 - ry1;
+        const double maxDim = std::max({selW, selH, 1.0});
+        const double maxPx = tightCrop ? 1280.0 : 1600.0;
+        const double effScale = std::min(tightCrop ? 2.0 : 2.5, maxPx / maxDim);
+        const int cropPxW = std::max(1, static_cast<int>(std::ceil(selW * effScale)));
+        const int cropPxH = std::max(1, static_cast<int>(std::ceil(selH * effScale)));
+        const int imgW = std::clamp(cropPxW, 32, static_cast<int>(maxPx));
+        const int imgH = std::clamp(cropPxH, 32, static_cast<int>(maxPx));
+        // Pad tiny selections strictly with white pixels so no outside page content leaks into OCR.
+        const double padOffX = std::max(0.0, (imgW - selW * effScale) * 0.5);
+        const double padOffY = std::max(0.0, (imgH - selH * effScale) * 0.5);
+
+        cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+        if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+            cairo_t* cr = cairo_create(surf);
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_paint(cr);
+            cairo_save(cr);
+            cairo_translate(cr, padOffX, padOffY);
+            cairo_scale(cr, effScale, effScale);
+            cairo_translate(cr, -rx1, -ry1);
+            cairo_rectangle(cr, rx1, ry1, selW, selH);
+            cairo_clip(cr);
+            if (pdfPg) {
+                pdfPg->render(cr);
+                outFallbackText = pdfPg->selectText(outRect, XojPdfPageSelectionStyle::Area);
+            }
+            DocumentView localView;
+            xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
+                                                xoj::view::SHOW_RULING_BACKGROUND,
+                                                xoj::view::DONT_FORCE_BACKGROUND_COLOR,
+                                                xoj::view::USE_DOCUMENT_VISIBILITY};
+            localView.drawPage(page, cr, true, noPdf);
+            // Crucial: selected strokes live inside EditSelection while active, not yet committed back to Layer!
+            sel->paintElementsOnly(cr, 1.0);
+            cairo_restore(cr);
+            cairo_destroy(cr);
+
+            cairo_surface_write_to_png_stream(
+                    surf,
+                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                        return CAIRO_STATUS_SUCCESS;
+                    },
+                    &pngBytes);
+        }
+        cairo_surface_destroy(surf);
+    }
+    if (pngBytes.empty()) {
+        return {};
+    }
     return TranslateCrypto::base64Encode(pngBytes);
 }
 
@@ -9776,48 +9886,54 @@ bool MainWindow::triggerVisionAskForPdfRect(size_t pageIdx, size_t pdfPageNr, co
         return false;
     }
 
-    doc->lock_shared();
-    if (pageIdx >= doc->getPageCount()) {
-        doc->unlock_shared();
-        return false;
-    }
-    PageRef page = doc->getPage(pageIdx);
-    auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
-    doc->unlock_shared();
-
-    constexpr double kScale = 2.5;
-    const int imgW = std::clamp(static_cast<int>(std::ceil((rx2 - rx1) * kScale)), 32, 1600);
-    const int imgH = std::clamp(static_cast<int>(std::ceil((ry2 - ry1) * kScale)), 32, 1600);
-    const double effScale = std::min(static_cast<double>(imgW) / (rx2 - rx1),
-                                     static_cast<double>(imgH) / (ry2 - ry1));
-
-    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
-    cairo_t* cr = cairo_create(surf);
-    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-    cairo_paint(cr);
-    cairo_save(cr);
-    cairo_scale(cr, effScale, effScale);
-    cairo_translate(cr, -rx1, -ry1);
-    if (pdfPg) {
-        pdfPg->render(cr);
-    }
-    DocumentView localView;
-    xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
-                                        xoj::view::SHOW_RULING_BACKGROUND, xoj::view::DONT_FORCE_BACKGROUND_COLOR,
-                                        xoj::view::USE_DOCUMENT_VISIBILITY};
-    localView.drawPage(page, cr, true, noPdf);
-    cairo_restore(cr);
-    cairo_destroy(cr);
-
     std::string pngBytes;
-    cairo_surface_write_to_png_stream(
-            surf,
-            +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                return CAIRO_STATUS_SUCCESS;
-            },
-            &pngBytes);
-    cairo_surface_destroy(surf);
+    {
+        std::shared_lock<Document> docLock(*doc);
+        if (pageIdx >= doc->getPageCount()) {
+            return false;
+        }
+        PageRef page = doc->getPage(pageIdx);
+        auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
+
+        const double selW = rx2 - rx1;
+        const double selH = ry2 - ry1;
+        const double maxDim = std::max({selW, selH, 1.0});
+        const double effScale = std::min(2.5, 1600.0 / maxDim);
+        const int imgW = std::clamp(static_cast<int>(std::ceil(selW * effScale)), 32, 1600);
+        const int imgH = std::clamp(static_cast<int>(std::ceil(selH * effScale)), 32, 1600);
+
+        cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
+        if (cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+            cairo_t* cr = cairo_create(surf);
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+            cairo_paint(cr);
+            cairo_save(cr);
+            cairo_scale(cr, effScale, effScale);
+            cairo_translate(cr, -rx1, -ry1);
+            cairo_rectangle(cr, rx1, ry1, selW, selH);
+            cairo_clip(cr);
+            if (pdfPg) {
+                pdfPg->render(cr);
+            }
+            DocumentView localView;
+            xoj::view::BackgroundFlags noPdf = {xoj::view::HIDE_PDF_BACKGROUND, xoj::view::SHOW_IMAGE_BACKGROUND,
+                                                xoj::view::SHOW_RULING_BACKGROUND,
+                                                xoj::view::DONT_FORCE_BACKGROUND_COLOR,
+                                                xoj::view::USE_DOCUMENT_VISIBILITY};
+            localView.drawPage(page, cr, true, noPdf);
+            cairo_restore(cr);
+            cairo_destroy(cr);
+
+            cairo_surface_write_to_png_stream(
+                    surf,
+                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                        return CAIRO_STATUS_SUCCESS;
+                    },
+                    &pngBytes);
+        }
+        cairo_surface_destroy(surf);
+    }
 
     const std::string pngB64 = TranslateCrypto::base64Encode(pngBytes);
     if (pngB64.empty()) {
@@ -10584,29 +10700,40 @@ void MainWindow::applyFavoritePenSlot(size_t idx) {
     }
     this->activeFavoritePenSlot = static_cast<int>(idx);
     if (!isReduceMotionEnabled() && this->favPenAreas[idx]) {
+        if (this->favPenTickIds[idx] != 0) {
+            gtk_widget_remove_tick_callback(this->favPenAreas[idx], this->favPenTickIds[idx]);
+            this->favPenTickIds[idx] = 0;
+        }
         auto* fracPtr = new double(0.0);
         g_object_set_data_full(G_OBJECT(this->favPenAreas[idx]), "draw-in-frac", fracPtr,
                                [](gpointer p) { delete static_cast<double*>(p); });
-        auto* startUsPtr = new gint64(g_get_monotonic_time());
-        gtk_widget_add_tick_callback(
-                this->favPenAreas[idx],
-                +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
-                    const gint64 startUs = *static_cast<gint64*>(p);
-                    const double t =
-                            std::clamp(static_cast<double>(g_get_monotonic_time() - startUs) / 220000.0, 0.0, 1.0);
-                    const double inv = 1.0 - t;
-                    const double frac = 1.0 - inv * inv * inv;
-                    if (auto* f = static_cast<double*>(g_object_get_data(G_OBJECT(w), "draw-in-frac"))) {
-                        *f = frac;
-                    }
-                    gtk_widget_queue_draw(w);
-                    if (t >= 1.0) {
-                        g_object_set_data(G_OBJECT(w), "draw-in-frac", nullptr);
-                        return G_SOURCE_REMOVE;
-                    }
-                    return G_SOURCE_CONTINUE;
-                },
-                startUsPtr, [](gpointer p) { delete static_cast<gint64*>(p); });
+        struct FavAnimCtx {
+            MainWindow* self;
+            size_t slot;
+            gint64 startUs;
+        };
+        auto* animCtx = new FavAnimCtx{this, idx, g_get_monotonic_time()};
+        auto onFavTick = +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+            auto* c = static_cast<FavAnimCtx*>(p);
+            const double t =
+                    std::clamp(static_cast<double>(g_get_monotonic_time() - c->startUs) / 220000.0, 0.0, 1.0);
+            const double inv = 1.0 - t;
+            const double frac = 1.0 - inv * inv * inv;
+            if (auto* f = static_cast<double*>(g_object_get_data(G_OBJECT(w), "draw-in-frac"))) {
+                *f = frac;
+            }
+            gtk_widget_queue_draw(w);
+            if (t >= 1.0) {
+                g_object_set_data(G_OBJECT(w), "draw-in-frac", nullptr);
+                if (c->self && !c->self->isDestroying && c->slot < 4) {
+                    c->self->favPenTickIds[c->slot] = 0;
+                }
+                return G_SOURCE_REMOVE;
+            }
+            return G_SOURCE_CONTINUE;
+        };
+        auto onFavDestroy = +[](gpointer p) { delete static_cast<FavAnimCtx*>(p); };
+        this->favPenTickIds[idx] = gtk_widget_add_tick_callback(this->favPenAreas[idx], onFavTick, animCtx, onFavDestroy);
     }
     th->fireToolChanged();
     syncToolbarForToolState(true);
@@ -10660,15 +10787,26 @@ void MainWindow::syncFavoritePenSelection() {
     const int curDraw = static_cast<int>(th->getDrawingType(SelectedTool::toolbar));
     const bool isWriting = (curType == TOOL_PEN || curType == TOOL_HIGHLIGHTER);
 
-    // Clear active favorite highlight once user manually tweaks tool, color, size, opacity, or drawing type
+    const std::string curLineStyle = isWriting ? StrokeStyle::formatStyle(th->getTool(curType).getLineStyle()) : "";
+    const int curCurve = static_cast<int>(s->getPenPressureCurve());
+    int curStab = 0;
+    if (s->getStabilizerAveragingMethod() != StrokeStabilizer::AveragingMethod::NONE) {
+        const double sig = s->getStabilizerSigma();
+        curStab = (sig < 0.48) ? 1 : ((sig < 0.82) ? 2 : 3);
+    }
+
+    // Clear active favorite highlight once user manually tweaks any pen property (incl. lineStyle/curve/stabilizer).
     if (this->activeFavoritePenSlot >= 0 &&
         static_cast<size_t>(this->activeFavoritePenSlot) < Settings::FAVORITE_PEN_COUNT) {
         const auto& activePr = s->getFavoritePen(static_cast<size_t>(this->activeFavoritePenSlot));
         const bool opMatch = (curType != TOOL_HIGHLIGHTER) ||
                              (std::abs(std::clamp(activePr.opacity, 20, 70) - curOp) <= 1);
+        const std::string presetLine = activePr.lineStyle.empty() ? "plain" : activePr.lineStyle;
         const bool stillMatches = isWriting && (activePr.toolType == static_cast<int>(curType)) &&
                                   ((activePr.color & 0x00FFFFFFU) == curColor) && (activePr.size == curSize) &&
-                                  (activePr.drawingType == curDraw) && opMatch;
+                                  (activePr.drawingType == curDraw) && opMatch && (presetLine == curLineStyle) &&
+                                  (std::clamp(activePr.pressureCurve, 0, 3) == curCurve) &&
+                                  (std::clamp(activePr.stabilizerPreset, 0, 3) == curStab);
         if (!stillMatches) {
             this->activeFavoritePenSlot = -1;
         }

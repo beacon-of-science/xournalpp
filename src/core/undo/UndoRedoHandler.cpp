@@ -75,17 +75,31 @@ UndoRedoHandler::UndoRedoHandler(Control* control): control(control) {}
 UndoRedoHandler::~UndoRedoHandler() { clearContents(); }
 
 void UndoRedoHandler::clearContents() {
+    std::vector<UndoActionPtr> retired;
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        for (auto it = stack.start; it != stack.end; it = stack.next(it)) {
+            if (*it) {
+                retired.push_back(std::move(*it));
+            }
+        }
+        stack.head = stack.start;
+        stack.end = stack.start;
+        ++this->clearGeneration;
+        this->editRevision = 0;
+        this->savedRevision = 0;
+        this->autosavedRevision = 0;
+        this->mutationInFlight = 0;
+        this->savedUndo = nullptr;
+        this->autosavedUndo = nullptr;
+        this->capturedAutosaveUndo = nullptr;
+    }
 #ifdef DEBUG_UNDO_TRACE
-    for (auto it = stack.start; it != stack.end; it = stack.next(it)) {
-        g_message("clearContents()::Delete UndoAction: %p / %s", it->get(), (*it)->getClassName().c_str());
+    for (const auto& act: retired) {
+        g_message("clearContents()::Delete UndoAction: %p / %s", act.get(), act->getClassName().c_str());
     }
 #endif  // DEBUG_UNDO_TRACE
-
-    stack = UndoStack();
-
-    this->savedUndo = nullptr;
-    this->autosavedUndo = nullptr;
-
+    retired.clear();
     printContents();
 }
 
@@ -101,57 +115,91 @@ void UndoRedoHandler::clearRedo() {
     printContents();
 }
 
+auto UndoRedoHandler::canUndoLocked() const -> bool { return stack.head != stack.start; }
+
+auto UndoRedoHandler::canRedoLocked() const -> bool { return stack.head != stack.end; }
+
 void UndoRedoHandler::undo() {
-    if (stack.start == stack.head) {
-        g_warning("UndoRedoHandler::undo() but nothing to undo");
-        return;
+    UndoAction* actionPtr = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        if (!canUndoLocked()) {
+            g_warning("UndoRedoHandler::undo() but nothing to undo");
+            return;
+        }
+        stack.head = stack.prev(stack.head);
+        xoj_assert(*stack.head);
+        actionPtr = stack.head->get();
+        ++this->mutationInFlight;
+        ++this->editRevision;
     }
 
-    stack.head = stack.prev(stack.head);
-    xoj_assert(*stack.head);
-    auto& undoAction = *(*stack.head);
-
-    bool undoResult = undoAction.undo(this->control);
+    bool undoResult = actionPtr->undo(this->control);
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        if (this->mutationInFlight > 0) {
+            --this->mutationInFlight;
+        }
+        ++this->editRevision;
+    }
 
     if (!undoResult) {
         std::string msg = FS(_F("Could not undo \"{1}\"\n"
                                 "Something went wrong… Please write a bug report…") %
-                             undoAction.getText());
+                             actionPtr->getText());
         XojMsgBox::showErrorToUser(control->getGtkWindow(), msg);
     }
 
-    fireUpdateUndoRedoButtons(undoAction.getPages());
+    fireUpdateUndoRedoButtons(actionPtr->getPages());
 
     printContents();
 }
 
 void UndoRedoHandler::redo() {
-    if (stack.head == stack.end) {
-        g_warning("UndoRedoHandler::redo() but nothing to redo");
-        return;
+    UndoAction* actionPtr = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        if (!canRedoLocked()) {
+            g_warning("UndoRedoHandler::redo() but nothing to redo");
+            return;
+        }
+        xoj_assert(*stack.head);
+        actionPtr = stack.head->get();
+        stack.head = stack.next(stack.head);
+        ++this->mutationInFlight;
+        ++this->editRevision;
     }
 
-    xoj_assert(*stack.head);
-    auto& redoAction = *(*stack.head);
-    stack.head = stack.next(stack.head);
-
-    bool redoResult = redoAction.redo(this->control);
+    bool redoResult = actionPtr->redo(this->control);
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        if (this->mutationInFlight > 0) {
+            --this->mutationInFlight;
+        }
+        ++this->editRevision;
+    }
 
     if (!redoResult) {
         std::string msg = FS(_F("Could not redo \"{1}\"\n"
                                 "Something went wrong… Please write a bug report…") %
-                             redoAction.getText());
+                             actionPtr->getText());
         XojMsgBox::showErrorToUser(control->getGtkWindow(), msg);
     }
 
-    fireUpdateUndoRedoButtons(redoAction.getPages());
+    fireUpdateUndoRedoButtons(actionPtr->getPages());
 
     printContents();
 }
 
-auto UndoRedoHandler::canUndo() -> bool { return stack.head != stack.start; }
+auto UndoRedoHandler::canUndo() -> bool {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    return canUndoLocked();
+}
 
-auto UndoRedoHandler::canRedo() -> bool { return stack.head != stack.end; }
+auto UndoRedoHandler::canRedo() -> bool {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    return canRedoLocked();
+}
 
 /**
  * Adds an undo Action to the list, or if nullptr does nothing
@@ -161,35 +209,56 @@ void UndoRedoHandler::addUndoAction(UndoActionPtr action) {
         return;
     }
 
-    clearRedo();
+    auto pages = action->getPages();
+    std::vector<UndoActionPtr> retired;
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        for (auto it = stack.head; it != stack.end; it = stack.next(it)) {
+            if (*it) {
+                retired.push_back(std::move(*it));
+            }
+        }
+        stack.end = stack.head;
 
-    auto& a = *action;
-    *stack.head = std::move(action);
-    stack.head = stack.next(stack.head);
-    stack.end = stack.head;
+        *stack.head = std::move(action);
+        stack.head = stack.next(stack.head);
+        stack.end = stack.head;
 
-    if (stack.head == stack.start) {
-        // The stack is full, we drop the oldest entry to make place for next time
-        stack.start = stack.next(stack.start);
-#ifdef DEBUG_UNDO_TRACE
-        // the stack is full, we will overwrite this entry
-        g_message("addUndoAction()::Delete UndoAction: %p / %s", stack.head->get(),
-                  (*stack.head)->getClassName().c_str());
-#endif  // DEBUG_UNDO_TRACE
-        stack.head->reset();
+        if (stack.head == stack.start) {
+            // The stack is full, retire the oldest entry outside the lock.
+            stack.start = stack.next(stack.start);
+            if (*stack.head) {
+                retired.push_back(std::move(*stack.head));
+            }
+        }
+        ++this->editRevision;
     }
 
-    fireUpdateUndoRedoButtons(a.getPages());
+#ifdef DEBUG_UNDO_TRACE
+    for (const auto& act: retired) {
+        g_message("addUndoAction()::Delete UndoAction: %p / %s", act.get(), act->getClassName().c_str());
+    }
+#endif  // DEBUG_UNDO_TRACE
+    retired.clear();
+
+    fireUpdateUndoRedoButtons(pages);
 
     printContents();
 }
 
 auto UndoRedoHandler::undoDescription() -> std::string {
-    if (canUndo()) {
-        UndoAction& a = **stack.prev(stack.head);
-        if (!a.getText().empty()) {
+    UndoAction* actionPtr = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        if (canUndoLocked()) {
+            actionPtr = stack.prev(stack.head)->get();
+        }
+    }
+    if (actionPtr) {
+        const std::string actionText = actionPtr->getText();
+        if (!actionText.empty()) {
             std::string txt = _("Undo: ");
-            txt += a.getText();
+            txt += actionText;
             return txt;
         }
     }
@@ -197,11 +266,18 @@ auto UndoRedoHandler::undoDescription() -> std::string {
 }
 
 auto UndoRedoHandler::redoDescription() -> std::string {
-    if (canRedo()) {
-        UndoAction& a = **stack.head;
-        if (!a.getText().empty()) {
+    UndoAction* actionPtr = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(this->undoMutex);
+        if (canRedoLocked()) {
+            actionPtr = stack.head->get();
+        }
+    }
+    if (actionPtr) {
+        const std::string actionText = actionPtr->getText();
+        if (!actionText.empty()) {
             std::string txt = _("Redo: ");
-            txt += a.getText();
+            txt += actionText;
             return txt;
         }
     }
@@ -223,20 +299,104 @@ void UndoRedoHandler::fireUpdateUndoRedoButtons(const std::vector<PageRef>& page
 void UndoRedoHandler::addUndoRedoListener(UndoRedoListener* listener) { this->listener.emplace_back(listener); }
 
 auto UndoRedoHandler::isChanged() -> bool {
-    if (!canUndo()) {
-        return this->savedUndo;
-    }
-
-    return this->savedUndo != stack.prev(stack.head)->get();
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    const UndoAction* top = canUndoLocked() ? stack.prev(stack.head)->get() : nullptr;
+    return this->savedUndo != top || this->savedRevision != this->editRevision;
 }
 
 auto UndoRedoHandler::isChangedAutosave() -> bool {
-    if (!canUndo()) {
-        return this->autosavedUndo;
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (this->mutationInFlight > 0) {
+        return true;
     }
-    return this->autosavedUndo != stack.prev(stack.head)->get();
+    const UndoAction* top = canUndoLocked() ? stack.prev(stack.head)->get() : nullptr;
+    return this->autosavedUndo != top || this->autosavedRevision != this->editRevision;
 }
 
-void UndoRedoHandler::documentAutosaved() { this->autosavedUndo = stack.prev(stack.head)->get(); }
+void UndoRedoHandler::documentAutosaved() {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    this->autosavedUndo = canUndoLocked() ? stack.prev(stack.head)->get() : nullptr;
+    this->autosavedRevision = this->editRevision;
+    this->capturedAutosaveUndo = nullptr;
+}
 
-void UndoRedoHandler::documentSaved() { this->savedUndo = stack.prev(stack.head)->get(); }
+auto UndoRedoHandler::captureAutosaveSnapshot() -> AutosaveSnapshotToken {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (this->mutationInFlight > 0) {
+        // An undo/redo mutation is actively modifying the Document outside undoMutex;
+        // return an invalid token so this snapshot can never falsely mark the post-mutation state as autosaved.
+        return AutosaveSnapshotToken{nullptr, this->clearGeneration, 0, false};
+    }
+    UndoAction* top = canUndoLocked() ? stack.prev(stack.head)->get() : nullptr;
+    this->capturedAutosaveUndo = top;
+    return AutosaveSnapshotToken{top, this->clearGeneration, this->editRevision, true};
+}
+
+void UndoRedoHandler::confirmAutosaveSnapshot(const AutosaveSnapshotToken& token) {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (!token.valid || token.generation != this->clearGeneration) {
+        return;
+    }
+    if (this->capturedAutosaveUndo == token.topAction) {
+        this->capturedAutosaveUndo = nullptr;
+    }
+    if (token.topAction == nullptr) {
+        this->autosavedUndo = nullptr;
+        this->autosavedRevision = token.editRevision;
+        return;
+    }
+    for (auto it = stack.start; it != stack.end; it = stack.next(it)) {
+        if (it->get() == token.topAction) {
+            this->autosavedUndo = token.topAction;
+            this->autosavedRevision = token.editRevision;
+            return;
+        }
+    }
+}
+
+void UndoRedoHandler::abandonAutosaveSnapshot(const AutosaveSnapshotToken& token) {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (token.valid && token.generation == this->clearGeneration && this->capturedAutosaveUndo == token.topAction) {
+        this->capturedAutosaveUndo = nullptr;
+    }
+}
+
+void UndoRedoHandler::notifyTopActionMerged(const UndoAction* action) {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (action && canUndoLocked() && stack.prev(stack.head)->get() == action) {
+        ++this->editRevision;
+    }
+}
+
+void UndoRedoHandler::documentSaved() {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    this->savedUndo = canUndoLocked() ? stack.prev(stack.head)->get() : nullptr;
+    this->savedRevision = this->editRevision;
+}
+
+auto UndoRedoHandler::canMergeTopAction(const UndoAction* action) -> bool {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (!action || this->mutationInFlight > 0 || !canUndoLocked()) {
+        return false;
+    }
+    const UndoAction* top = stack.prev(stack.head)->get();
+    return top == action && top != this->savedUndo && top != this->autosavedUndo &&
+           top != this->capturedAutosaveUndo;
+}
+
+auto UndoRedoHandler::tryMergeTopAction(const UndoAction* action, const std::function<void()>& leafMutate) -> bool {
+    std::lock_guard<std::mutex> lk(this->undoMutex);
+    if (!action || this->mutationInFlight > 0 || !canUndoLocked()) {
+        return false;
+    }
+    const UndoAction* top = stack.prev(stack.head)->get();
+    if (top != action || top == this->savedUndo || top == this->autosavedUndo ||
+        top == this->capturedAutosaveUndo) {
+        return false;
+    }
+    if (leafMutate) {
+        leafMutate();
+    }
+    ++this->editRevision;
+    return true;
+}

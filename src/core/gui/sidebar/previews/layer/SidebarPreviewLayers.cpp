@@ -27,7 +27,15 @@ SidebarPreviewLayers::SidebarPreviewLayers(Control* control, bool stacked):
     LayerCtrlListener::registerListener(lc);
 }
 
-SidebarPreviewLayers::~SidebarPreviewLayers() = default;
+SidebarPreviewLayers::~SidebarPreviewLayers() {
+    if (this->sharedRevealTickId != 0) {
+        if (this->miniaturesContainer && GTK_IS_WIDGET(this->miniaturesContainer.get()) &&
+            !gtk_widget_in_destruction(GTK_WIDGET(this->miniaturesContainer.get()))) {
+            gtk_widget_remove_tick_callback(GTK_WIDGET(this->miniaturesContainer.get()), this->sharedRevealTickId);
+        }
+        this->sharedRevealTickId = 0;
+    }
+}
 
 void SidebarPreviewLayers::enableSidebar() {
     SidebarPreviewBase::enableSidebar();
@@ -147,4 +155,29 @@ void SidebarPreviewLayers::layerOpacityChanged() {
         p->repaint();
     }
     lc->notifyLayerContentChanged();
+}
+
+void SidebarPreviewLayers::scheduleRevealLayoutTick(bool) {
+    GtkWidget* host = this->miniaturesContainer ? GTK_WIDGET(this->miniaturesContainer.get()) : nullptr;
+    if (!host || !gtk_widget_get_realized(host)) {
+        layout();
+        return;
+    }
+    this->sharedRevealStartUs = g_get_monotonic_time();
+    if (this->sharedRevealTickId != 0) {
+        return;
+    }
+    this->sharedRevealTickId = gtk_widget_add_tick_callback(
+            host,
+            +[](GtkWidget*, GdkFrameClock*, gpointer ud) -> gboolean {
+                auto* self = static_cast<SidebarPreviewLayers*>(ud);
+                self->layout();
+                const gint64 elapsedUs = g_get_monotonic_time() - self->sharedRevealStartUs;
+                if (elapsedUs >= 220000) {
+                    self->sharedRevealTickId = 0;
+                    return G_SOURCE_REMOVE;
+                }
+                return G_SOURCE_CONTINUE;
+            },
+            this, nullptr);
 }

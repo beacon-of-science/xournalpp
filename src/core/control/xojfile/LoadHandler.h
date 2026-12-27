@@ -84,6 +84,10 @@ public:
      * document.
      */
     bool isAttachedPdfMissing() const;
+    /// True if the loaded XML explicitly declared domain="attach" for the PDF background (even if reading failed).
+    bool isXmlDeclaredAttachedPdf() const;
+    /// True if an XML-declared attached PDF existed on disk / in archive but failed to load cleanly.
+    bool isAttachedPdfLoadFailed() const;
 
     /** @return The name of the PDF background in case it was not found */
     const fs::path& getMissingPdfFilename() const;
@@ -229,6 +233,8 @@ private:
     fs::path missingPdf;
     std::unique_ptr<std::string> preloadedPdfBytes;
     bool attachedPdfMissing;
+    bool xmlDeclaredAttachedPdf;
+    bool attachedPdfLoadFailed;
     bool pdfFilenameParsed;
 
     std::u8string creator;

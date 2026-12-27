@@ -82,6 +82,9 @@ public:
     void mergeCurrentLayerDown();
     void switchToLay(Layer::Index layerId, bool hideShow = false, bool clearSelection = true);
     void setLayerVisible(Layer::Index layerId, bool visible);
+    void setLayerLocked(const PageRef& page, Layer* layer, Layer::Index layerId, bool locked, bool addUndo = true);
+    void setLayerOpacity(const PageRef& page, Layer* layer, double opacity);
+    void setLayerBlendMode(const PageRef& page, Layer* layer, Layer::BlendMode mode, bool addUndo = true);
     Control* getControl() const { return control; }
 
     PageRef getCurrentPage() const;

@@ -790,7 +790,13 @@ gboolean Layout::onSmoothScrollTick(GtkWidget*, GdkFrameClock*, gpointer userDat
 }
 
 void Layout::smoothScrollAbs(double targetX, double targetY, int durationMs) {
-    if (this->view->getControl()->getSettings()->isPresentationMode()) {
+    Settings* settings = this->view->getControl()->getSettings();
+    if (settings->isPresentationMode()) {
+        return;
+    }
+    if (settings->isReduceMotionEnabled()) {
+        cancelSmoothScroll();
+        scrollAbs(targetX, targetY);
         return;
     }
     GtkWidget* widget = this->view->getWidget();
