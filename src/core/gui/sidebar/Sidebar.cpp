@@ -28,7 +28,6 @@
 #include "util/gtk4_helper.h"                        // for gtk_box_append
 
 namespace {
-constexpr double SEG_ANIM_STIFFNESS = 24.0;
 constexpr double SEG_PILL_RADIUS = 6.5;
 
 void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
@@ -379,7 +378,7 @@ bool Sidebar::findActiveSegRect(GdkRectangle& outRect) const {
 
 void Sidebar::startSegTickIfNeeded() {
     if (this->segTickId == 0 && this->tbSelectTab) {
-        this->segLastTimeUs = g_get_monotonic_time();
+        this->segLastTimeUs = 0;
         this->segTickId = gtk_widget_add_tick_callback(GTK_WIDGET(this->tbSelectTab), onSegTick, this, nullptr);
     }
 }
@@ -394,30 +393,23 @@ void Sidebar::stopSegTick() {
     }
 }
 
-gboolean Sidebar::onSegTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+gboolean Sidebar::onSegTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData) {
     auto* self = static_cast<Sidebar*>(userData);
-    const gint64 now = g_get_monotonic_time();
-    double dt = static_cast<double>(now - self->segLastTimeUs) / 1000000.0;
-    self->segLastTimeUs = now;
-    dt = std::clamp(dt, 0.001, 0.05);
+    const double dt = StudioSpring::computeDt(self->segLastTimeUs, clock);
+    if (dt <= 0.0) {
+        return G_SOURCE_CONTINUE;
+    }
 
-    const double factor = 1.0 - std::exp(-dt * SEG_ANIM_STIFFNESS);
-    self->segCurrX += (self->segTargetX - self->segCurrX) * factor;
-    self->segCurrY += (self->segTargetY - self->segCurrY) * factor;
-    self->segCurrW += (self->segTargetW - self->segCurrW) * factor;
-    self->segCurrH += (self->segTargetH - self->segCurrH) * factor;
+    self->segCenterX.step(dt, StudioSpring::Glide);
+    self->segWidthSpring.step(dt, StudioSpring::Glide);
+    self->segCurrY = self->segTargetY;
+    self->segCurrH = self->segTargetH;
 
     gtk_widget_queue_draw(widget);
 
-    const bool settled = std::abs(self->segTargetX - self->segCurrX) < 0.35 &&
-                         std::abs(self->segTargetY - self->segCurrY) < 0.35 &&
-                         std::abs(self->segTargetW - self->segCurrW) < 0.35 &&
-                         std::abs(self->segTargetH - self->segCurrH) < 0.35;
-    if (settled) {
-        self->segCurrX = self->segTargetX;
-        self->segCurrY = self->segTargetY;
-        self->segCurrW = self->segTargetW;
-        self->segCurrH = self->segTargetH;
+    if (self->segCenterX.settled(0.12, 3.0) && self->segWidthSpring.settled(0.15, 4.0)) {
+        self->segCenterX.snap(self->segCenterX.target);
+        self->segWidthSpring.snap(self->segWidthSpring.target);
         self->segTickId = 0;
         return G_SOURCE_REMOVE;
     }
@@ -426,34 +418,43 @@ gboolean Sidebar::onSegTick(GtkWidget* widget, GdkFrameClock*, gpointer userData
 
 gboolean Sidebar::onSegDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
     auto* self = static_cast<Sidebar*>(userData);
+    const bool reduceMotion = self->control && self->control->getSettings() &&
+                              self->control->getSettings()->isReduceMotionEnabled();
     GdkRectangle rect{};
     if (self->findActiveSegRect(rect)) {
-        const double nx = rect.x;
+        const double ncx = rect.x + rect.width * 0.5;
         const double ny = rect.y;
         const double nw = rect.width;
         const double nh = rect.height;
 
-        if (!self->segHasCurrent) {
+        if (!self->segHasCurrent || reduceMotion) {
             self->segHasCurrent = true;
-            self->segCurrX = nx;
+            self->segCenterX.snap(ncx);
+            self->segWidthSpring.snap(nw);
             self->segCurrY = ny;
-            self->segCurrW = nw;
             self->segCurrH = nh;
+            if (reduceMotion) {
+                self->stopSegTick();
+            }
         }
-        const bool changed = !self->segHasTarget || std::abs(nx - self->segTargetX) > 0.5 ||
-                             std::abs(ny - self->segTargetY) > 0.5 || std::abs(nw - self->segTargetW) > 0.5 ||
-                             std::abs(nh - self->segTargetH) > 0.5;
+        const bool changed = !self->segHasTarget || std::abs(ncx - self->segCenterX.target) > 0.4 ||
+                             std::abs(nw - self->segWidthSpring.target) > 0.4 ||
+                             std::abs(ny - self->segTargetY) > 0.4 || std::abs(nh - self->segTargetH) > 0.4;
         self->segHasTarget = true;
-        self->segTargetX = nx;
         self->segTargetY = ny;
-        self->segTargetW = nw;
         self->segTargetH = nh;
-        if (changed) {
-            self->startSegTickIfNeeded();
+        self->segCurrY = ny;
+        self->segCurrH = nh;
+        if (!reduceMotion) {
+            self->segCenterX.retarget(ncx);
+            self->segWidthSpring.retarget(nw);
+            if (changed || !self->segCenterX.settled(0.12, 3.0) || !self->segWidthSpring.settled(0.15, 4.0)) {
+                self->startSegTickIfNeeded();
+            }
         }
     }
 
-    if (self->segHasCurrent && self->segCurrW > 1.0 && self->segCurrH > 1.0) {
+    if (self->segHasCurrent && self->segWidthSpring.x > 1.0 && self->segCurrH > 1.0) {
         GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
         const bool dark = toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode");
         const int totalH = gtk_widget_get_allocated_height(widget);
@@ -469,10 +470,15 @@ gboolean Sidebar::onSegDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
         cairo_rectangle(cr, 0, std::max(0, totalH - 1), totalW, 1.0);
         cairo_fill(cr);
 
-        // Scholarly 2px brand-blue bottom underline indicator sliding smoothly under active tab
+        // Scholarly 2px brand-blue bottom underline with fluid velocity stretch
         const double lineH = 2.2;
-        const double lineW = std::max(28.0, self->segCurrW - 14.0);
-        const double lineX = self->segCurrX + (self->segCurrW - lineW) * 0.5;
+        const double baseLineW = std::max(28.0, self->segWidthSpring.x - 14.0);
+        const double speed = std::abs(self->segCenterX.v) / std::max(baseLineW, 16.0);
+        const double stretch = reduceMotion ? 0.0 : std::min(baseLineW * 0.30, 18.0) * std::tanh(speed / 10.0);
+        const double lineW = baseLineW + stretch;
+        const double maxCenter = std::max(lineW * 0.5 + 2.0, static_cast<double>(totalW) - lineW * 0.5 - 2.0);
+        const double cx = StudioSpring::softClamp(self->segCenterX.x, lineW * 0.5 + 2.0, maxCenter, 2.0);
+        const double lineX = std::clamp(cx - lineW * 0.5, 1.0, std::max(1.0, static_cast<double>(totalW) - lineW - 1.0));
         const double lineY = std::max(0.0, static_cast<double>(totalH) - lineH);
         drawRoundedRect(cr, lineX, lineY, lineW, lineH, 1.1);
         if (dark) {

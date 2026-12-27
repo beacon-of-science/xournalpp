@@ -5,7 +5,7 @@
 #include <cstring>
 
 namespace {
-constexpr double ANIM_STIFFNESS = 24.0;  // framerate-independent exponential decay
+constexpr double ALPHA_RAMP_SEC = 0.14;  // Monotonic opacity ramp (never overshoot alpha)
 
 void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
     r = std::min({r, w * 0.5, h * 0.5});
@@ -49,24 +49,33 @@ GtkWidget* findToggleButtonForAction(GtkWidget* w, const char* targetAction) {
 }
 }  // namespace
 
-bool ModernToolbarAnimator::PillTrack::tickStep(double factor) {
+bool ModernToolbarAnimator::PillTrack::tickStep(double dt) {
     const double targetAlpha = this->hasTarget ? 1.0 : 0.0;
-    this->currX += (this->targetX - this->currX) * factor;
-    this->currY += (this->targetY - this->currY) * factor;
-    this->currW += (this->targetW - this->currW) * factor;
-    this->currH += (this->targetH - this->currH) * factor;
-    this->currAlpha += (targetAlpha - this->currAlpha) * factor;
+    if (this->hasCurrent) {
+        this->centerX.step(dt, StudioSpring::Glide);
+        this->centerY.step(dt, StudioSpring::Glide);
+        this->widthSpring.step(dt, StudioSpring::Glide);
+        this->heightSpring.step(dt, StudioSpring::Glide);
+    }
 
-    const bool settled = std::abs(this->targetX - this->currX) < 0.35 &&
-                         std::abs(this->targetY - this->currY) < 0.35 &&
-                         std::abs(this->targetW - this->currW) < 0.35 &&
-                         std::abs(this->targetH - this->currH) < 0.35 &&
-                         std::abs(targetAlpha - this->currAlpha) < 0.02;
+    const double alphaStep = dt / ALPHA_RAMP_SEC;
+    if (this->currAlpha < targetAlpha) {
+        this->currAlpha = std::min(targetAlpha, this->currAlpha + alphaStep);
+    } else if (this->currAlpha > targetAlpha) {
+        this->currAlpha = std::max(targetAlpha, this->currAlpha - alphaStep);
+    }
+
+    const bool geomSettled = !this->hasCurrent || (this->centerX.settled(0.12, 3.0) &&
+                                                   this->centerY.settled(0.12, 3.0) &&
+                                                   this->widthSpring.settled(0.15, 4.0) &&
+                                                   this->heightSpring.settled(0.15, 4.0));
+    const bool alphaSettled = std::abs(targetAlpha - this->currAlpha) <= 0.015;
+    const bool settled = geomSettled && alphaSettled;
     if (settled) {
-        this->currX = this->targetX;
-        this->currY = this->targetY;
-        this->currW = this->targetW;
-        this->currH = this->targetH;
+        this->centerX.snap(this->centerX.target);
+        this->centerY.snap(this->centerY.target);
+        this->widthSpring.snap(this->widthSpring.target);
+        this->heightSpring.snap(this->heightSpring.target);
         this->currAlpha = targetAlpha;
         if (!this->hasTarget) {
             this->hasCurrent = false;
@@ -82,25 +91,31 @@ void ModernToolbarAnimator::PillTrack::syncTarget(bool found, const GdkRectangle
         const double ny = rect.y + this->insetY;
         const double nw = std::max(0.0, rect.width - 2.0 * this->insetX);
         const double nh = std::max(0.0, rect.height - 2.0 * this->insetY);
+        const double ncx = nx + nw * 0.5;
+        const double ncy = ny + nh * 0.5;
 
         if (!this->hasCurrent || reduceMotion) {
             this->hasCurrent = true;
-            this->currX = nx;
-            this->currY = ny;
-            this->currW = nw;
-            this->currH = nh;
+            this->centerX.snap(ncx);
+            this->centerY.snap(ncy);
+            this->widthSpring.snap(nw);
+            this->heightSpring.snap(nh);
             this->currAlpha = reduceMotion ? 1.0 : 0.0;
         }
-        const bool changed = !this->hasTarget || std::abs(nx - this->targetX) > 0.5 ||
-                             std::abs(ny - this->targetY) > 0.5 || std::abs(nw - this->targetW) > 0.5 ||
-                             std::abs(nh - this->targetH) > 0.5;
+        const bool changed = !this->hasTarget || std::abs(ncx - this->centerX.target) > 0.4 ||
+                             std::abs(ncy - this->centerY.target) > 0.4 ||
+                             std::abs(nw - this->widthSpring.target) > 0.4 ||
+                             std::abs(nh - this->heightSpring.target) > 0.4;
         this->hasTarget = true;
-        this->targetX = nx;
-        this->targetY = ny;
-        this->targetW = nw;
-        this->targetH = nh;
-        if (!reduceMotion && (changed || std::abs(this->currAlpha - 1.0) > 0.02)) {
-            needTick = true;
+        if (!reduceMotion) {
+            this->centerX.retarget(ncx);
+            this->centerY.retarget(ncy);
+            this->widthSpring.retarget(nw);
+            this->heightSpring.retarget(nh);
+            if (changed || std::abs(this->currAlpha - 1.0) > 0.015 ||
+                !this->centerX.settled(0.12, 3.0) || !this->widthSpring.settled(0.15, 4.0)) {
+                needTick = true;
+            }
         }
     } else if (this->hasTarget) {
         this->hasTarget = false;
@@ -118,13 +133,23 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
         return;
     }
 
+    const double baseW = std::max(0.0, this->widthSpring.x);
+    const double baseH = std::max(0.0, this->heightSpring.x);
+    const double speed = std::abs(this->centerX.v) / std::max(baseW, 12.0);
+    const double energy = state.reduceMotion ? 0.0 : std::tanh(speed / 12.0);
+    const double extraW = std::min(baseW * this->maxStretchRatio, this->maxStretchPx) * energy;
+    const double drawW = baseW + extraW;
+    const double drawH = baseH * (1.0 - this->maxCompressRatio * energy);
+    const double drawX = this->centerX.x - drawW * 0.5;
+    const double drawY = this->centerY.x - drawH * 0.5;
+
     cairo_save(cr);
     if (!this->drawBottomBar) {
         // Clean segmented-control active pill inside the shared size tray (no stray bottom tick mark)
-        const double px = this->currX + 3.0;
-        const double py = this->currY + 3.0;
-        const double pw = std::max(8.0, this->currW - 6.0);
-        const double ph = std::max(14.0, this->currH - 6.0);
+        const double px = drawX + 3.0;
+        const double py = drawY + 3.0;
+        const double pw = std::max(8.0, drawW - 6.0);
+        const double ph = std::max(14.0, drawH - 6.0);
         drawRoundedRect(cr, px, py, pw, ph, 7.0);
         if (dark) {
             cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, 0.30 * this->currAlpha);
@@ -142,7 +167,7 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
         cairo_restore(cr);
         return;
     }
-    drawRoundedRect(cr, this->currX, this->currY, this->currW, this->currH, this->cornerRadius);
+    drawRoundedRect(cr, drawX, drawY, drawW, drawH, this->cornerRadius);
     if (dark) {
         const double baseAlpha = this->drawBottomBar ? 0.24 : 0.26;
         cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, baseAlpha * this->currAlpha);
@@ -152,10 +177,11 @@ void ModernToolbarAnimator::PillTrack::draw(cairo_t* cr, bool dark, const ToolVi
     cairo_fill(cr);
 
     if (this->drawBottomBar) {
-        const double barW = std::min(20.0, std::max(14.0, this->currW * 0.46));
+        // Bottom indicator bar inherits 50% of the pill's liquid velocity stretch
+        const double barW = std::min(20.0, std::max(14.0, baseW * 0.46)) + extraW * 0.5;
         const double barH = 2.6;
-        const double barX = this->currX + (this->currW - barW) * 0.5;
-        const double barY = this->currY + this->currH - barH - 3.0;
+        const double barX = this->centerX.x - barW * 0.5;
+        const double barY = drawY + drawH - barH - 3.0;
 
         if (state.isDrawShape && !state.isDrawLine) {
             drawRoundedRect(cr, barX, barY, barW, barH, barH * 0.5);
@@ -309,7 +335,7 @@ bool ModernToolbarAnimator::findActiveRectForAction(const char* actionName, GdkR
 
 void ModernToolbarAnimator::startTickIfNeeded() {
     if (this->tickId == 0 && this->toolbar) {
-        this->lastFrameTimeUs = g_get_monotonic_time();
+        this->lastFrameTimeUs = 0;
         this->tickId = gtk_widget_add_tick_callback(GTK_WIDGET(this->toolbar), onTick, this, nullptr);
     }
 }
@@ -321,16 +347,15 @@ void ModernToolbarAnimator::stopTick() {
     }
 }
 
-gboolean ModernToolbarAnimator::onTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+gboolean ModernToolbarAnimator::onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData) {
     auto* self = static_cast<ModernToolbarAnimator*>(userData);
-    const gint64 now = g_get_monotonic_time();
-    double dt = static_cast<double>(now - self->lastFrameTimeUs) / 1000000.0;
-    self->lastFrameTimeUs = now;
-    dt = std::clamp(dt, 0.001, 0.05);
+    const double dt = StudioSpring::computeDt(self->lastFrameTimeUs, clock);
+    if (dt <= 0.0) {
+        return G_SOURCE_CONTINUE;
+    }
 
-    const double factor = 1.0 - std::exp(-dt * ANIM_STIFFNESS);
-    const bool toolDone = self->toolTrack.tickStep(factor);
-    const bool sizeDone = self->sizeTrack.tickStep(factor);
+    const bool toolDone = self->toolTrack.tickStep(dt);
+    const bool sizeDone = self->sizeTrack.tickStep(dt);
 
     gtk_widget_queue_draw(widget);
 

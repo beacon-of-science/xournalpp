@@ -17,6 +17,7 @@
 
 #include <gtk/gtk.h>  // for GtkWidget, Gtk...
 
+#include "gui/StudioSpring.h"
 #include "model/DocumentChangeType.h"  // for DocumentChange...
 #include "model/DocumentListener.h"    // for DocumentListener
 
@@ -118,19 +119,17 @@ private:
 
     size_t currentTabIdx{0};
 
-    // Segmented control sliding active pill animation state
+    // Segmented control fluid spring active underline animation state
     gulong segDrawHandlerId = 0;
     guint segTickId = 0;
     gint64 segLastTimeUs = 0;
     bool segHasCurrent = false;
     bool segHasTarget = false;
-    double segCurrX = 0.0;
+    StudioSpring::State segCenterX{};
+    StudioSpring::State segWidthSpring{};
     double segCurrY = 0.0;
-    double segCurrW = 0.0;
     double segCurrH = 0.0;
-    double segTargetX = 0.0;
     double segTargetY = 0.0;
-    double segTargetW = 0.0;
     double segTargetH = 0.0;
 };
 

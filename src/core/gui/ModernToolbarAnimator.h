@@ -13,6 +13,7 @@
 
 #include <gtk/gtk.h>
 
+#include "gui/StudioSpring.h"
 #include "util/Color.h"
 
 class ModernToolbarAnimator {
@@ -46,21 +47,19 @@ private:
         double insetX = 1.5;
         double insetY = 1.5;
         bool drawBottomBar = false;
+        double maxStretchRatio = 0.14;
+        double maxStretchPx = 14.0;
+        double maxCompressRatio = 0.04;
 
         bool hasCurrent = false;
         bool hasTarget = false;
-        double currX = 0.0;
-        double currY = 0.0;
-        double currW = 0.0;
-        double currH = 0.0;
+        StudioSpring::State centerX{};
+        StudioSpring::State centerY{};
+        StudioSpring::State widthSpring{};
+        StudioSpring::State heightSpring{};
         double currAlpha = 0.0;
 
-        double targetX = 0.0;
-        double targetY = 0.0;
-        double targetW = 0.0;
-        double targetH = 0.0;
-
-        bool tickStep(double factor);
+        bool tickStep(double dt);
         void syncTarget(bool found, const GdkRectangle& rect, bool reduceMotion, bool& needTick);
         void draw(cairo_t* cr, bool dark, const ToolVisualState& state) const;
     };
@@ -84,6 +83,6 @@ private:
     guint tickId = 0;
     gint64 lastFrameTimeUs = 0;
 
-    PillTrack toolTrack{"win.select-tool", 13.0, 1.5, 1.5, true};
-    PillTrack sizeTrack{"win.tool-size", 10.0, 1.5, 2.0, false};
+    PillTrack toolTrack{"win.select-tool", 13.0, 1.5, 1.5, true, 0.14, 14.0, 0.04};
+    PillTrack sizeTrack{"win.tool-size", 10.0, 1.5, 2.0, false, 0.08, 6.0, 0.025};
 };

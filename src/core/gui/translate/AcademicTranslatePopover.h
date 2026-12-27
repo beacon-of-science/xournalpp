@@ -11,6 +11,7 @@
 
 #include <gtk/gtk.h>
 
+#include "gui/StudioSpring.h"
 #include "model/PageRef.h"
 #include "pdf/base/XojPdfPage.h"
 #include "translate/AcademicTextCleaner.h"
@@ -236,12 +237,25 @@ private:
     double lastInsertedCanvasY = -1.0;
     int consecutiveInsertCount = 0;
 
-    // Floating card reveal/fade micro-animation (130ms in / 100ms out + 6dp slide)
+    // Floating card reveal/fade micro-animation (Float spring entry / 100ms monotonic exit)
     double cardRevealProgress = 0.0;
+    double cardRevealOpacity = 0.0;
     double cardAnimFromProgress = 0.0;
+    double cardAnimFromOpacity = 0.0;
     bool cardAnimShowing = false;
+    int cardLastOffsetPx = 0;
     gint64 cardAnimStartUs = 0;
     guint cardAnimTickId = 0;
+    gulong overlayPosHandlerId = 0;
+
+    // Fluid spring sliding thumb for [译 速查 | ✦ AI 助手]
+    StudioSpring::State tabSegCenterX{};
+    StudioSpring::State tabSegCenterY{};
+    StudioSpring::State tabSegW{};
+    StudioSpring::State tabSegH{};
+    bool tabSegInitialized = false;
+    guint tabSegTickId = 0;
+    gint64 tabSegLastUs = 0;
 
     GtkWidget* card = nullptr;
     GtkWidget* bodyModeStack = nullptr;

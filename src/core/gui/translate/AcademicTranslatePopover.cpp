@@ -658,6 +658,17 @@ AcademicTranslatePopover::AcademicTranslatePopover(MainWindow* mainWindow, GtkOv
 void AcademicTranslatePopover::prepareForShutdown() {
     *this->aliveToken = false;
     stopCardRevealAnim();
+    if (this->tabSegTickId != 0) {
+        if (this->modeSegBox && GTK_IS_WIDGET(this->modeSegBox) && !gtk_widget_in_destruction(this->modeSegBox)) {
+            gtk_widget_remove_tick_callback(this->modeSegBox, this->tabSegTickId);
+        }
+        this->tabSegTickId = 0;
+    }
+    if (this->overlay && this->overlayPosHandlerId != 0 &&
+        g_signal_handler_is_connected(this->overlay, this->overlayPosHandlerId)) {
+        g_signal_handler_disconnect(this->overlay, this->overlayPosHandlerId);
+        this->overlayPosHandlerId = 0;
+    }
     cancelAiStreamFormatTimer();
     if (this->lookupDebounceId != 0) {
         g_source_remove(this->lookupDebounceId);
@@ -717,34 +728,51 @@ void AcademicTranslatePopover::animateFloatingCardShow() {
     if (isReduceMotionEnabled() || !gtk_widget_get_realized(this->card)) {
         stopCardRevealAnim();
         this->cardRevealProgress = 1.0;
+        this->cardRevealOpacity = 1.0;
         gtk_widget_set_opacity(this->card, 1.0);
         updateOverlayPlacement();
         return;
     }
     stopCardRevealAnim();
     this->cardRevealProgress = 0.0;
+    this->cardRevealOpacity = 0.0;
     this->cardAnimFromProgress = 0.0;
+    this->cardAnimFromOpacity = 0.0;
+    this->cardLastOffsetPx = 0;
     gtk_widget_set_opacity(this->card, 0.0);
     this->cardAnimStartUs = g_get_monotonic_time();
     this->cardAnimTickId = gtk_widget_add_tick_callback(
             this->card,
-            +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
+            +[](GtkWidget* w, GdkFrameClock* clk, gpointer sp) -> gboolean {
                 auto* self = static_cast<AcademicTranslatePopover*>(sp);
                 if (self->pinnedRight) {
                     self->cardRevealProgress = 1.0;
+                    self->cardRevealOpacity = 1.0;
                     self->cardAnimTickId = 0;
                     gtk_widget_set_opacity(w, 1.0);
                     return G_SOURCE_REMOVE;
                 }
-                const double ms = static_cast<double>(g_get_monotonic_time() - self->cardAnimStartUs) / 1000.0;
-                const double rawT = std::clamp(ms / 130.0, 0.0, 1.0);
-                const double inv = 1.0 - rawT;
-                const double ease = 1.0 - inv * inv * inv;
-                self->cardRevealProgress = ease;
-                gtk_widget_set_opacity(w, ease);
-                self->updateOverlayPlacement();
-                if (rawT >= 1.0) {
+                const double ms =
+                        static_cast<double>(StudioSpring::frameTimeUs(clk) - self->cardAnimStartUs) / 1000.0;
+                const double sec = std::max(0.0, ms / 1000.0);
+                self->cardRevealProgress = StudioSpring::sample(sec, StudioSpring::Float);
+                self->cardRevealOpacity = std::clamp(ms / 120.0, 0.0, 1.0);
+                gtk_widget_set_opacity(w, self->cardRevealOpacity);
+                GtkWidget* wref = self->mainWindow ? self->mainWindow->getWindow() : nullptr;
+                const int dir = (self->lockedPlacementSide >= 0) ? -1 : 1;
+                const int offPx = dir * static_cast<int>(
+                                                std::lround((1.0 - self->cardRevealProgress) *
+                                                            StudioDpi::dp(7.5, wref)));
+                if (offPx != self->cardLastOffsetPx) {
+                    self->cardLastOffsetPx = offPx;
+                    self->updateOverlayPlacement();
+                }
+                if (ms >= 260.0) {
                     self->cardRevealProgress = 1.0;
+                    self->cardRevealOpacity = 1.0;
+                    self->cardLastOffsetPx = 0;
+                    gtk_widget_set_opacity(w, 1.0);
+                    self->updateOverlayPlacement();
                     self->cardAnimTickId = 0;
                     return G_SOURCE_REMOVE;
                 }
@@ -763,32 +791,38 @@ void AcademicTranslatePopover::animateFloatingCardHide() {
     if (isReduceMotionEnabled() || !gtk_widget_get_mapped(this->card)) {
         stopCardRevealAnim();
         this->cardRevealProgress = 0.0;
+        this->cardRevealOpacity = 0.0;
         gtk_widget_set_opacity(this->card, 0.0);
         gtk_widget_hide(this->card);
         return;
     }
     stopCardRevealAnim();
     this->cardAnimFromProgress = this->cardRevealProgress;
+    this->cardAnimFromOpacity = std::clamp(this->cardRevealOpacity, 0.0, 1.0);
     this->cardAnimStartUs = g_get_monotonic_time();
     this->cardAnimTickId = gtk_widget_add_tick_callback(
             this->card,
-            +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
+            +[](GtkWidget* w, GdkFrameClock* clk, gpointer sp) -> gboolean {
                 auto* self = static_cast<AcademicTranslatePopover*>(sp);
                 if (self->pinnedRight) {
                     self->cardRevealProgress = 1.0;
+                    self->cardRevealOpacity = 1.0;
                     self->cardAnimTickId = 0;
                     gtk_widget_set_opacity(w, 1.0);
                     return G_SOURCE_REMOVE;
                 }
-                const double ms = static_cast<double>(g_get_monotonic_time() - self->cardAnimStartUs) / 1000.0;
+                const double ms =
+                        static_cast<double>(StudioSpring::frameTimeUs(clk) - self->cardAnimStartUs) / 1000.0;
                 const double rawT = std::clamp(ms / 100.0, 0.0, 1.0);
                 const double inv = 1.0 - rawT;
                 const double ease = 1.0 - inv * inv * inv;
                 self->cardRevealProgress = self->cardAnimFromProgress * (1.0 - ease);
-                gtk_widget_set_opacity(w, self->cardRevealProgress);
+                self->cardRevealOpacity = std::clamp(self->cardAnimFromOpacity * (1.0 - ease), 0.0, 1.0);
+                gtk_widget_set_opacity(w, self->cardRevealOpacity);
                 self->updateOverlayPlacement();
                 if (rawT >= 1.0) {
                     self->cardRevealProgress = 0.0;
+                    self->cardRevealOpacity = 0.0;
                     self->cardAnimTickId = 0;
                     gtk_widget_hide(w);
                     return G_SOURCE_REMOVE;
@@ -1048,7 +1082,116 @@ void AcademicTranslatePopover::buildUi() {
     this->headerRow = header;
 
     this->modeSegBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_set_app_paintable(this->modeSegBox, TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->modeSegBox), "panel-mode-seg");
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->modeSegBox), "spring-pill-ready");
+    auto onTabSegDraw = +[](GtkWidget* box, cairo_t* cr, gpointer sp) -> gboolean {
+        auto* self = static_cast<AcademicTranslatePopover*>(sp);
+        if (!self || !box) return FALSE;
+        GtkWidget* activeBtn =
+                (self->panelMode == PanelMode::AiAssistant) ? self->btnTabAi : self->btnTabTranslate;
+        if (!activeBtn || !gtk_widget_get_visible(activeBtn)) return FALSE;
+        GtkAllocation alloc{};
+        gtk_widget_get_allocation(activeBtn, &alloc);
+        int tx = 0, ty = 0;
+        if (alloc.width <= 4 || alloc.height <= 4 ||
+            !gtk_widget_translate_coordinates(activeBtn, box, 0, 0, &tx, &ty)) {
+            return FALSE;
+        }
+        const double ncx = tx + alloc.width * 0.5;
+        const double ncy = ty + alloc.height * 0.5;
+        const double nw = static_cast<double>(alloc.width);
+        const double nh = static_cast<double>(alloc.height);
+        const bool reduce = self->isReduceMotionEnabled();
+        if (!self->tabSegInitialized || reduce) {
+            self->tabSegInitialized = true;
+            self->tabSegCenterX.snap(ncx);
+            self->tabSegCenterY.snap(ncy);
+            self->tabSegW.snap(nw);
+            self->tabSegH.snap(nh);
+            if (reduce && self->tabSegTickId != 0) {
+                gtk_widget_remove_tick_callback(box, self->tabSegTickId);
+                self->tabSegTickId = 0;
+            }
+        } else {
+            const bool changed = std::abs(ncx - self->tabSegCenterX.target) > 0.4 ||
+                                 std::abs(ncy - self->tabSegCenterY.target) > 0.4 ||
+                                 std::abs(nw - self->tabSegW.target) > 0.4 ||
+                                 std::abs(nh - self->tabSegH.target) > 0.4;
+            self->tabSegCenterX.retarget(ncx);
+            self->tabSegCenterY.retarget(ncy);
+            self->tabSegW.retarget(nw);
+            self->tabSegH.retarget(nh);
+            if ((changed || !self->tabSegCenterX.settled(0.12, 3.0) || !self->tabSegCenterY.settled(0.12, 3.0) ||
+                 !self->tabSegW.settled(0.15, 4.0) || !self->tabSegH.settled(0.15, 4.0)) &&
+                self->tabSegTickId == 0) {
+                self->tabSegLastUs = 0;
+                self->tabSegTickId = gtk_widget_add_tick_callback(
+                        box,
+                        +[](GtkWidget* w, GdkFrameClock* clk, gpointer ptr) -> gboolean {
+                            auto* p = static_cast<AcademicTranslatePopover*>(ptr);
+                            const double dt = StudioSpring::computeDt(p->tabSegLastUs, clk);
+                            if (dt <= 0.0) return G_SOURCE_CONTINUE;
+                            p->tabSegCenterX.step(dt, StudioSpring::Glide);
+                            p->tabSegCenterY.step(dt, StudioSpring::Glide);
+                            p->tabSegW.step(dt, StudioSpring::Glide);
+                            p->tabSegH.step(dt, StudioSpring::Glide);
+                            gtk_widget_queue_draw(w);
+                            if (p->tabSegCenterX.settled(0.12, 3.0) && p->tabSegW.settled(0.15, 4.0) &&
+                                p->tabSegCenterY.settled(0.12, 3.0) && p->tabSegH.settled(0.15, 4.0)) {
+                                p->tabSegCenterX.snap(p->tabSegCenterX.target);
+                                p->tabSegCenterY.snap(p->tabSegCenterY.target);
+                                p->tabSegW.snap(p->tabSegW.target);
+                                p->tabSegH.snap(p->tabSegH.target);
+                                p->tabSegTickId = 0;
+                                return G_SOURCE_REMOVE;
+                            }
+                            return G_SOURCE_CONTINUE;
+                        },
+                        self, nullptr);
+            }
+        }
+
+        const double bw = std::max(8.0, self->tabSegW.x);
+        const double bh = std::max(8.0, self->tabSegH.x);
+        const double speed = std::abs(self->tabSegCenterX.v) / std::max(bw, 16.0);
+        const double energy = reduce ? 0.0 : std::tanh(speed / 11.0);
+        const double dw = bw + bw * 0.07 * energy;
+        const double dh = bh * (1.0 - 0.025 * energy);
+        const int boxW = gtk_widget_get_allocated_width(box);
+        const double minCx = 2.0 + dw * 0.5;
+        const double maxCx = std::max(minCx, static_cast<double>(boxW) - 2.0 - dw * 0.5);
+        const double uiS = StudioDpi::getUiDpiScale(box);
+        const double cx = StudioSpring::softClamp(self->tabSegCenterX.x, minCx, maxCx, 1.5 * uiS);
+        const double x = cx - dw * 0.5;
+        const double y = self->tabSegCenterY.x - dh * 0.5;
+        const double r = std::min({8.0 * uiS, dw * 0.5, dh * 0.5});
+
+        auto rr = [&](double rx, double ry, double rw, double rh, double rad) {
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, rx + rw - rad, ry + rad, rad, -M_PI * 0.5, 0.0);
+            cairo_arc(cr, rx + rw - rad, ry + rh - rad, rad, 0.0, M_PI * 0.5);
+            cairo_arc(cr, rx + rad, ry + rh - rad, rad, M_PI * 0.5, M_PI);
+            cairo_arc(cr, rx + rad, ry + rad, rad, M_PI, M_PI * 1.5);
+            cairo_close_path(cr);
+        };
+        const bool dark = self->mainWindow && self->mainWindow->isDarkTheme();
+        cairo_save(cr);
+        rr(x, y + 0.8 * uiS, dw, dh, r);
+        cairo_set_source_rgba(cr, dark ? 0.0 : 0.059, dark ? 0.0 : 0.090, dark ? 0.0 : 0.165,
+                              dark ? 0.34 : 0.10);
+        cairo_fill(cr);
+        rr(x, y, dw, dh, r);
+        if (dark) {
+            cairo_set_source_rgb(cr, 0x1B / 255.0, 0x21 / 255.0, 0x2B / 255.0);
+        } else {
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        }
+        cairo_fill(cr);
+        cairo_restore(cr);
+        return FALSE;
+    };
+    g_signal_connect(this->modeSegBox, "draw", G_CALLBACK(onTabSegDraw), this);
 
     this->btnTabTranslate = gtk_toggle_button_new_with_label("译 速查");
     gtk_button_set_relief(GTK_BUTTON(this->btnTabTranslate), GTK_RELIEF_NONE);
@@ -1701,7 +1844,8 @@ void AcademicTranslatePopover::buildUi() {
     gtk_widget_hide(this->card);
     gtk_overlay_add_overlay(this->overlay, this->card);
     gtk_overlay_set_overlay_pass_through(this->overlay, this->card, FALSE);
-    g_signal_connect(this->overlay, "get-child-position", G_CALLBACK(onOverlayPosition), this);
+    this->overlayPosHandlerId =
+            g_signal_connect(this->overlay, "get-child-position", G_CALLBACK(onOverlayPosition), this);
 
     syncModeAndTogglesFromSettings();
     syncAiConfigUiFromSettings();
@@ -5197,6 +5341,7 @@ void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
     if (dock) {
         stopCardRevealAnim();
         this->cardRevealProgress = 1.0;
+        this->cardRevealOpacity = 1.0;
         gtk_widget_set_opacity(this->card, 1.0);
         gtk_widget_show(this->card);
         gtk_style_context_add_class(cardSc, "docked-right-drawer");
@@ -5244,6 +5389,7 @@ void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
         if (reopenFloating && this->visible) {
             stopCardRevealAnim();
             this->cardRevealProgress = 1.0;
+            this->cardRevealOpacity = 1.0;
             gtk_widget_set_opacity(this->card, 1.0);
             applyPanelModeUi();
             gtk_widget_show(this->card);
@@ -5469,19 +5615,21 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
         } else if (self->lockedPlacementSide == 1 && spaceBelow < h && spaceAbove > spaceBelow) {
             self->lockedPlacementSide = -1;
         }
-        const int slideOff = static_cast<int>(
-                std::lround((1.0 - std::clamp(self->cardRevealProgress, 0.0, 1.0)) * StudioDpi::dp(6.0, wref)));
-        const int prefY = (self->lockedPlacementSide >= 0) ? (sel.y + sel.height + gap + slideOff)
-                                                           : (sel.y - gap - h - slideOff);
-        const int cx = std::clamp(sel.x, minX, maxX);
-        alloc->x = cx;
-        alloc->y = std::clamp(prefY, minY, maxY);
-        if (hasTb && overlapsRect(alloc->x, alloc->y, w, h, tbRect)) {
+        // Compute side & horizontal collision avoidance from the FINAL settled rect so bounce never flips X
+        const int baseY = (self->lockedPlacementSide >= 0) ? (sel.y + sel.height + gap) : (sel.y - gap - h);
+        const int settledY = std::clamp(baseY, minY, maxY);
+        alloc->x = std::clamp(sel.x, minX, maxX);
+        if (hasTb && overlapsRect(alloc->x, settledY, w, h, tbRect)) {
             const int altX = std::clamp(sel.x + sel.width + gap, minX, maxX);
-            if (!overlapsRect(altX, alloc->y, w, h, sel)) {
+            if (!overlapsRect(altX, settledY, w, h, sel)) {
                 alloc->x = altX;
             }
         }
+        const int dir = (self->lockedPlacementSide >= 0) ? -1 : 1;
+        const int slideOff = dir * static_cast<int>(
+                                           std::lround((1.0 - self->cardRevealProgress) * StudioDpi::dp(7.5, wref)));
+        self->cardLastOffsetPx = slideOff;
+        alloc->y = std::clamp(settledY + slideOff, 2, std::max(2, vp.y + vp.height - h - 2));
         return TRUE;
     }
     alloc->x = std::clamp(self->anchorWidgetX + gap, minX, maxX);

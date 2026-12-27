@@ -46,7 +46,8 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     gtk_overlay_add_overlay(overlay, this->floatingToolbox);
     gtk_overlay_set_overlay_pass_through(overlay, this->floatingToolbox, true);
 
-    g_signal_connect(overlay, "get-child-position", G_CALLBACK(this->getOverlayPosition), this);
+    this->overlayPosHandlerId =
+            g_signal_connect(overlay, "get-child-position", G_CALLBACK(this->getOverlayPosition), this);
 
     g_signal_connect(theMainWindow->get("pdfTbHighlight"), "clicked", G_CALLBACK(this->highlightCb), this);
     g_signal_connect(theMainWindow->get("pdfTbCopyText"), "clicked", G_CALLBACK(this->copyTextCb), this);
@@ -197,6 +198,7 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
 }
 
 void PdfFloatingToolbox::refreshDpiMetrics() {
+    this->basePlacementValid = false;
     GtkWidget* refWin = this->theMainWindow ? this->theMainWindow->getWindow() : nullptr;
     if (this->pillBox) {
         gtk_box_set_spacing(GTK_BOX(this->pillBox), StudioDpi::dp(5.0, refWin));
@@ -313,6 +315,7 @@ void PdfFloatingToolbox::applyPillOrder() {
         pack(this->btnChg);
     }
     gtk_widget_show_all(this->pillBox);
+    invalidateBasePlacement();
     if (this->floatingToolbox && gtk_widget_get_visible(this->floatingToolbox)) {
         gtk_widget_queue_allocate(GTK_WIDGET(this->overlay.get()));
     }
@@ -321,6 +324,11 @@ void PdfFloatingToolbox::applyPillOrder() {
 PdfFloatingToolbox::~PdfFloatingToolbox() {
     stopRevealAnim();
     disconnectScrollListeners();
+    if (this->overlay && this->overlayPosHandlerId != 0 &&
+        g_signal_handler_is_connected(this->overlay.get(), this->overlayPosHandlerId)) {
+        g_signal_handler_disconnect(this->overlay.get(), this->overlayPosHandlerId);
+        this->overlayPosHandlerId = 0;
+    }
 }
 
 void PdfFloatingToolbox::stopRevealAnim() {
@@ -450,6 +458,7 @@ void PdfFloatingToolbox::onScrollAdjChanged(GtkAdjustment*, gpointer userData) {
     if (dy > dismissThresh || dx > dismissThresh * 1.4) {
         self->hide();
     } else if (self->overlay) {
+        self->basePlacementValid = false;
         gtk_widget_queue_allocate(GTK_WIDGET(self->overlay.get()));
     }
 }
@@ -665,6 +674,7 @@ void PdfFloatingToolbox::hide() {
     if (isReduceMotionEnabled() || !this->floatingToolbox || !gtk_widget_get_mapped(this->floatingToolbox)) {
         stopRevealAnim();
         this->revealProgress = 0.0;
+        this->revealOpacity = 0.0;
         if (this->floatingToolbox) {
             gtk_widget_set_opacity(this->floatingToolbox, 0.0);
             gtk_widget_hide(this->floatingToolbox);
@@ -673,19 +683,23 @@ void PdfFloatingToolbox::hide() {
     }
     stopRevealAnim();
     this->animFromProgress = this->revealProgress;
+    this->animFromOpacity = std::clamp(this->revealOpacity, 0.0, 1.0);
     this->animStartUs = g_get_monotonic_time();
     this->animTickId = gtk_widget_add_tick_callback(
             this->floatingToolbox,
-            +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+            +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
                 auto* self = static_cast<PdfFloatingToolbox*>(p);
-                const double ms = static_cast<double>(g_get_monotonic_time() - self->animStartUs) / 1000.0;
+                const double ms =
+                        static_cast<double>(StudioSpring::frameTimeUs(clk) - self->animStartUs) / 1000.0;
                 const double rawT = std::clamp(ms / 95.0, 0.0, 1.0);
                 const double inv = 1.0 - rawT;
                 const double ease = 1.0 - inv * inv * inv;
                 self->revealProgress = self->animFromProgress * (1.0 - ease);
-                gtk_widget_set_opacity(w, self->revealProgress);
+                self->revealOpacity = std::clamp(self->animFromOpacity * (1.0 - ease), 0.0, 1.0);
+                gtk_widget_set_opacity(w, self->revealOpacity);
                 if (rawT >= 1.0) {
                     self->revealProgress = 0.0;
+                    self->revealOpacity = 0.0;
                     self->animTickId = 0;
                     gtk_widget_hide(w);
                     return G_SOURCE_REMOVE;
@@ -705,174 +719,191 @@ auto PdfFloatingToolbox::getOverlayPosition(GtkOverlay* overlay, GtkWidget* widg
             gtk_widget_get_ancestor(self->theMainWindow->getXournal()->getWidget(), GTK_TYPE_SCROLLED_WINDOW);
     const int swW = scrolledWindow ? gtk_widget_get_allocated_width(scrolledWindow) : 1200;
     const int swH = scrolledWindow ? gtk_widget_get_allocated_height(scrolledWindow) : 800;
-    const int gap = StudioDpi::dp(14.0, refWin);
-    const int sidePad = StudioDpi::dp(10.0, refWin);
-    int topPad = StudioDpi::dp(8.0, refWin);
-    if (self->theMainWindow && self->theMainWindow->isTopPillVisible()) {
-        topPad = std::max(topPad, self->theMainWindow->getTopPillClearance() + StudioDpi::dp(6.0, refWin));
+
+    if (self->basePlacementValid && (swW != self->cachedSwW || swH != self->cachedSwH)) {
+        self->basePlacementValid = false;
     }
-    const int botPad = StudioDpi::dp(12.0, refWin);
-    const int sideGap = StudioDpi::dp(14.0, refWin);
 
-    GtkRequisition natural{};
-    gtk_widget_get_preferred_size(widget, nullptr, &natural);
-    allocation->width = std::min(natural.width, std::max(StudioDpi::dp(160.0, refWin), swW - sidePad * 2));
-    allocation->height = natural.height;
-
-    // Prefer blank space centered above the FULL selection bounding box so we never cover
-    // the adjacent column in two-column papers (fixes ReaderQA report issue).
-    int sx = self->position.x;
-    int sy = self->position.y;
-    bool usedBbox = false;
-    if (self->pdfElemSelection && scrolledWindow) {
-        const auto rects = self->pdfElemSelection->getSelectedTextRects();
-        XournalView* xoj = self->theMainWindow->getXournal();
-        const size_t curPage = xoj ? xoj->getCurrentPage() : npos;
-        XojPageView* pv = (xoj && curPage != npos) ? xoj->getViewFor(curPage) : nullptr;
-        ScrollHandling* sh = xoj ? xoj->getScrollHandling() : nullptr;
-        if (!rects.empty() && pv && sh) {
-            double x1 = std::min(rects.front().x1, rects.front().x2);
-            double y1 = std::min(rects.front().y1, rects.front().y2);
-            double x2 = std::max(rects.front().x1, rects.front().x2);
-            double y2 = std::max(rects.front().y1, rects.front().y2);
-            for (const auto& r: rects) {
-                x1 = std::min(x1, std::min(r.x1, r.x2));
-                y1 = std::min(y1, std::min(r.y1, r.y2));
-                x2 = std::max(x2, std::max(r.x1, r.x2));
-                y2 = std::max(y2, std::max(r.y1, r.y2));
-            }
-            const double zoom = xoj->getZoom();
-            const auto scroll = sh->getPosition();
-            const auto pagePix = pv->getPixelPosition();
-            auto toVpRect = [&](double rx1, double ry1, double rx2, double ry2) -> GdkRectangle {
-                const int px1 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
-                                static_cast<int>(std::lround(std::min(rx1, rx2) * zoom));
-                const int py1 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
-                                static_cast<int>(std::lround(std::min(ry1, ry2) * zoom));
-                const int px2 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
-                                static_cast<int>(std::lround(std::max(rx1, rx2) * zoom));
-                const int py2 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
-                                static_cast<int>(std::lround(std::max(ry1, ry2) * zoom));
-                return {px1, py1, std::max(1, px2 - px1), std::max(1, py2 - py1)};
-            };
-            const GdkRectangle selBox = toVpRect(x1, y1, x2, y2);
-            const int vx1 = selBox.x;
-            const int vy1 = selBox.y;
-            const int vx2 = selBox.x + selBox.width;
-            const int vy2 = selBox.y + selBox.height;
-
-            // Collect existing annotations on this page so the toolbox avoids covering them
-            std::vector<GdkRectangle> obstacles;
-            obstacles.push_back(selBox);
-            PageRef pg = pv->getPage();
-            for (const auto& mk: pg->getTextMarkups()) {
-                for (const auto& q: mk.quads) {
-                    obstacles.push_back(toVpRect(q.x1, q.y1, q.x2, q.y2));
-                }
-            }
-            for (const auto& nt: pg->getStickyNotes()) {
-                obstacles.push_back(toVpRect(nt.x, nt.y, nt.x + 24.0, nt.y + 24.0));
-            }
-            if (self->theMainWindow && self->theMainWindow->getFloatingHud()) {
-                const int hudW = std::min(swW, StudioDpi::dp(420.0, refWin));
-                const int hudH = StudioDpi::dp(68.0, refWin);
-                obstacles.push_back({swW - hudW, swH - hudH, hudW, hudH});
-            }
-            if (self->theMainWindow) {
-                if (GtkWidget* lassoPill = self->theMainWindow->getLassoAiPillForTest();
-                    lassoPill && gtk_widget_get_visible(lassoPill)) {
-                    GtkAllocation la{};
-                    gtk_widget_get_allocation(lassoPill, &la);
-                    if (la.width > 0 && la.height > 0) {
-                        obstacles.push_back({la.x, la.y, la.width, la.height});
-                    }
-                }
-            }
-
-            const int pw = allocation->width;
-            const int ph = allocation->height;
-            const int minX = sidePad;
-            const int maxX = std::max(minX, swW - pw - sidePad);
-            const int minY = topPad;
-            const int maxY = std::max(minY, swH - ph - botPad);
-
-            auto overlapArea = [&](int cx, int cy) -> long long {
-                long long sum = 0;
-                for (const auto& ob: obstacles) {
-                    const int ix1 = std::max(cx, ob.x);
-                    const int iy1 = std::max(cy, ob.y);
-                    const int ix2 = std::min(cx + pw, ob.x + ob.width);
-                    const int iy2 = std::min(cy + ph, ob.y + ob.height);
-                    if (ix2 > ix1 && iy2 > iy1) {
-                        sum += static_cast<long long>(ix2 - ix1) * static_cast<long long>(iy2 - iy1);
-                    }
-                }
-                return sum;
-            };
-
-            const int cxMid = (vx1 + vx2 - pw) / 2;
-            const int aboveY = vy1 - ph - gap;
-            const int belowY = vy2 + gap;
-            // Lock chosen vertical side (below=+1 / above=-1) once per selection so scrolling never flips/jumps
-            if (self->lockedPlacementSide == 0) {
-                if (belowY <= maxY) {
-                    self->lockedPlacementSide = 1;
-                } else if (aboveY >= minY) {
-                    self->lockedPlacementSide = -1;
-                } else {
-                    self->lockedPlacementSide = ((swH - vy2) >= vy1) ? 1 : -1;
-                }
-            }
-            const int preferredY = (self->lockedPlacementSide >= 0) ? belowY : aboveY;
-            std::vector<std::pair<int, int>> candidates = {
-                    {cxMid, preferredY},
-                    {vx1, preferredY},
-                    {vx2 - pw, preferredY},
-                    {vx1 - pw - sideGap, vy1},
-                    {vx2 + sideGap, vy1},
-            };
-
-            bool foundZero = false;
-            long long bestScore = (1LL << 60);
-            int bestX = std::clamp(cxMid, minX, maxX);
-            int bestY = std::clamp(preferredY, minY, maxY);
-            for (const auto& [rawX, rawY]: candidates) {
-                if (rawY < minY || rawY > maxY) {
-                    continue;
-                }
-                const int cx = std::clamp(rawX, minX, maxX);
-                const int cy = std::clamp(rawY, minY, maxY);
-                const long long area = overlapArea(cx, cy);
-                if (area == 0 && !foundZero) {
-                    bestX = cx;
-                    bestY = cy;
-                    bestScore = 0;
-                    foundZero = true;
-                    break;
-                }
-                if (area < bestScore) {
-                    bestScore = area;
-                    bestX = cx;
-                    bestY = cy;
-                }
-            }
-            sx = bestX;
-            sy = bestY;
-            usedBbox = true;
+    if (!self->basePlacementValid) {
+        const int gap = StudioDpi::dp(14.0, refWin);
+        const int sidePad = StudioDpi::dp(10.0, refWin);
+        int topPad = StudioDpi::dp(8.0, refWin);
+        if (self->theMainWindow && self->theMainWindow->isTopPillVisible()) {
+            topPad = std::max(topPad, self->theMainWindow->getTopPillClearance() + StudioDpi::dp(6.0, refWin));
         }
+        const int botPad = StudioDpi::dp(12.0, refWin);
+        const int sideGap = StudioDpi::dp(14.0, refWin);
+
+        GtkRequisition natural{};
+        gtk_widget_get_preferred_size(widget, nullptr, &natural);
+        const int pw = std::min(natural.width, std::max(StudioDpi::dp(160.0, refWin), swW - sidePad * 2));
+        const int ph = natural.height;
+
+        // Prefer blank space centered above the FULL selection bounding box so we never cover
+        // the adjacent column in two-column papers (fixes ReaderQA report issue).
+        int sx = self->position.x;
+        int sy = self->position.y;
+        bool usedBbox = false;
+        if (self->pdfElemSelection && scrolledWindow) {
+            const auto rects = self->pdfElemSelection->getSelectedTextRects();
+            XournalView* xoj = self->theMainWindow->getXournal();
+            const size_t curPage = xoj ? xoj->getCurrentPage() : npos;
+            XojPageView* pv = (xoj && curPage != npos) ? xoj->getViewFor(curPage) : nullptr;
+            ScrollHandling* sh = xoj ? xoj->getScrollHandling() : nullptr;
+            if (!rects.empty() && pv && sh) {
+                double x1 = std::min(rects.front().x1, rects.front().x2);
+                double y1 = std::min(rects.front().y1, rects.front().y2);
+                double x2 = std::max(rects.front().x1, rects.front().x2);
+                double y2 = std::max(rects.front().y1, rects.front().y2);
+                for (const auto& r: rects) {
+                    x1 = std::min(x1, std::min(r.x1, r.x2));
+                    y1 = std::min(y1, std::min(r.y1, r.y2));
+                    x2 = std::max(x2, std::max(r.x1, r.x2));
+                    y2 = std::max(y2, std::max(r.y1, r.y2));
+                }
+                const double zoom = xoj->getZoom();
+                const auto scroll = sh->getPosition();
+                const auto pagePix = pv->getPixelPosition();
+                auto toVpRect = [&](double rx1, double ry1, double rx2, double ry2) -> GdkRectangle {
+                    const int px1 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
+                                    static_cast<int>(std::lround(std::min(rx1, rx2) * zoom));
+                    const int py1 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
+                                    static_cast<int>(std::lround(std::min(ry1, ry2) * zoom));
+                    const int px2 = pagePix.x - static_cast<int>(std::lround(scroll.x)) +
+                                    static_cast<int>(std::lround(std::max(rx1, rx2) * zoom));
+                    const int py2 = pagePix.y - static_cast<int>(std::lround(scroll.y)) +
+                                    static_cast<int>(std::lround(std::max(ry1, ry2) * zoom));
+                    return {px1, py1, std::max(1, px2 - px1), std::max(1, py2 - py1)};
+                };
+                const GdkRectangle selBox = toVpRect(x1, y1, x2, y2);
+                const int vx1 = selBox.x;
+                const int vy1 = selBox.y;
+                const int vx2 = selBox.x + selBox.width;
+                const int vy2 = selBox.y + selBox.height;
+
+                std::vector<GdkRectangle> obstacles;
+                obstacles.push_back(selBox);
+                PageRef pg = pv->getPage();
+                for (const auto& mk: pg->getTextMarkups()) {
+                    for (const auto& q: mk.quads) {
+                        obstacles.push_back(toVpRect(q.x1, q.y1, q.x2, q.y2));
+                    }
+                }
+                for (const auto& nt: pg->getStickyNotes()) {
+                    obstacles.push_back(toVpRect(nt.x, nt.y, nt.x + 24.0, nt.y + 24.0));
+                }
+                if (self->theMainWindow && self->theMainWindow->getFloatingHud()) {
+                    const int hudW = std::min(swW, StudioDpi::dp(420.0, refWin));
+                    const int hudH = StudioDpi::dp(68.0, refWin);
+                    obstacles.push_back({swW - hudW, swH - hudH, hudW, hudH});
+                }
+                if (self->theMainWindow) {
+                    if (GtkWidget* lassoPill = self->theMainWindow->getLassoAiPillForTest();
+                        lassoPill && gtk_widget_get_visible(lassoPill)) {
+                        GtkAllocation la{};
+                        gtk_widget_get_allocation(lassoPill, &la);
+                        if (la.width > 0 && la.height > 0) {
+                            obstacles.push_back({la.x, la.y, la.width, la.height});
+                        }
+                    }
+                }
+
+                const int minX = sidePad;
+                const int maxX = std::max(minX, swW - pw - sidePad);
+                const int minY = topPad;
+                const int maxY = std::max(minY, swH - ph - botPad);
+
+                auto overlapArea = [&](int cx, int cy) -> long long {
+                    long long sum = 0;
+                    for (const auto& ob: obstacles) {
+                        const int ix1 = std::max(cx, ob.x);
+                        const int iy1 = std::max(cy, ob.y);
+                        const int ix2 = std::min(cx + pw, ob.x + ob.width);
+                        const int iy2 = std::min(cy + ph, ob.y + ob.height);
+                        if (ix2 > ix1 && iy2 > iy1) {
+                            sum += static_cast<long long>(ix2 - ix1) * static_cast<long long>(iy2 - iy1);
+                        }
+                    }
+                    return sum;
+                };
+
+                const int cxMid = (vx1 + vx2 - pw) / 2;
+                const int aboveY = vy1 - ph - gap;
+                const int belowY = vy2 + gap;
+                if (self->lockedPlacementSide == 0) {
+                    if (belowY <= maxY) {
+                        self->lockedPlacementSide = 1;
+                    } else if (aboveY >= minY) {
+                        self->lockedPlacementSide = -1;
+                    } else {
+                        self->lockedPlacementSide = ((swH - vy2) >= vy1) ? 1 : -1;
+                    }
+                }
+                const int preferredY = (self->lockedPlacementSide >= 0) ? belowY : aboveY;
+                std::vector<std::pair<int, int>> candidates = {
+                        {cxMid, preferredY},
+                        {vx1, preferredY},
+                        {vx2 - pw, preferredY},
+                        {vx1 - pw - sideGap, vy1},
+                        {vx2 + sideGap, vy1},
+                };
+
+                bool foundZero = false;
+                long long bestScore = (1LL << 60);
+                int bestX = std::clamp(cxMid, minX, maxX);
+                int bestY = std::clamp(preferredY, minY, maxY);
+                for (const auto& [rawX, rawY]: candidates) {
+                    if (rawY < minY || rawY > maxY) {
+                        continue;
+                    }
+                    const int cx = std::clamp(rawX, minX, maxX);
+                    const int cy = std::clamp(rawY, minY, maxY);
+                    const long long area = overlapArea(cx, cy);
+                    if (area == 0 && !foundZero) {
+                        bestX = cx;
+                        bestY = cy;
+                        bestScore = 0;
+                        foundZero = true;
+                        break;
+                    }
+                    if (area < bestScore) {
+                        bestScore = area;
+                        bestX = cx;
+                        bestY = cy;
+                    }
+                }
+                sx = bestX;
+                sy = bestY;
+                usedBbox = true;
+            }
+        }
+
+        if (!usedBbox) {
+            bool rightOK = self->position.x + pw + gap <= swW;
+            bool bottomOK = self->position.y - ph - gap >= topPad;
+            sx = rightOK ? self->position.x : std::max(sidePad, self->position.x - pw);
+            sy = bottomOK ? self->position.y - ph - gap : self->position.y + gap;
+        }
+
+        sy = std::clamp(sy, topPad, std::max(topPad, swH - botPad - ph));
+        self->cachedBaseX = sx;
+        self->cachedBaseY = sy;
+        self->cachedBaseW = pw;
+        self->cachedBaseH = ph;
+        self->cachedSwW = swW;
+        self->cachedSwH = swH;
+        self->basePlacementValid = true;
     }
 
-    if (!usedBbox) {
-        bool rightOK = self->position.x + allocation->width + gap <= swW;
-        bool bottomOK = self->position.y - allocation->height - gap >= topPad;
-        sx = rightOK ? self->position.x : std::max(sidePad, self->position.x - allocation->width);
-        sy = bottomOK ? self->position.y - allocation->height - gap : self->position.y + gap;
-    }
+    const int slideDir = (self->lockedPlacementSide >= 0) ? -1 : 1;
+    const int offsetPx = slideDir * static_cast<int>(
+                                            std::lround((1.0 - self->revealProgress) * StudioDpi::dp(7.0, refWin)));
+    self->lastAppliedOffsetPx = offsetPx;
 
-    sy = std::clamp(sy, topPad, std::max(topPad, swH - botPad - allocation->height));
-
-    allocation->x = sx;
-    allocation->y = sy;
+    allocation->width = self->cachedBaseW;
+    allocation->height = self->cachedBaseH;
+    allocation->x = self->cachedBaseX;
+    allocation->y = std::clamp(self->cachedBaseY + offsetPx, 2, std::max(2, swH - self->cachedBaseH - 2));
     if (scrolledWindow) {
         gtk_widget_translate_coordinates(scrolledWindow, GTK_WIDGET(overlay), allocation->x, allocation->y,
                                          &allocation->x, &allocation->y);
@@ -1002,6 +1033,8 @@ void PdfFloatingToolbox::createTextMarkup(PdfMarkupKind kind) {
 void PdfFloatingToolbox::show() {
     ensureScrollListeners();
     this->lockedPlacementSide = 0;
+    this->basePlacementValid = false;
+    this->lastAppliedOffsetPx = 0;
     this->hasOpenScrollBaseline = false;
     if (XournalView* xoj = this->theMainWindow ? this->theMainWindow->getXournal() : nullptr) {
         if (ScrollHandling* sh = xoj->getScrollHandling()) {
@@ -1022,12 +1055,15 @@ void PdfFloatingToolbox::show() {
     if (isReduceMotionEnabled() || !gtk_widget_get_realized(this->floatingToolbox)) {
         stopRevealAnim();
         this->revealProgress = 1.0;
+        this->revealOpacity = 1.0;
         gtk_widget_set_opacity(this->floatingToolbox, 1.0);
         return;
     }
     stopRevealAnim();
     this->revealProgress = 0.0;
+    this->revealOpacity = 0.0;
     this->animFromProgress = 0.0;
+    this->animFromOpacity = 0.0;
     gtk_widget_set_opacity(this->floatingToolbox, 0.0);
     if (this->overlay) {
         gtk_widget_queue_allocate(GTK_WIDGET(this->overlay.get()));
@@ -1035,16 +1071,29 @@ void PdfFloatingToolbox::show() {
     this->animStartUs = g_get_monotonic_time();
     this->animTickId = gtk_widget_add_tick_callback(
             this->floatingToolbox,
-            +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+            +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
                 auto* self = static_cast<PdfFloatingToolbox*>(p);
-                const double ms = static_cast<double>(g_get_monotonic_time() - self->animStartUs) / 1000.0;
-                const double rawT = std::clamp(ms / 130.0, 0.0, 1.0);
-                const double inv = 1.0 - rawT;
-                const double ease = 1.0 - inv * inv * inv;
-                self->revealProgress = ease;
-                gtk_widget_set_opacity(w, ease);
-                if (rawT >= 1.0) {
+                const double ms =
+                        static_cast<double>(StudioSpring::frameTimeUs(clk) - self->animStartUs) / 1000.0;
+                const double sec = std::max(0.0, ms / 1000.0);
+                self->revealProgress = StudioSpring::sample(sec, StudioSpring::Float);
+                self->revealOpacity = std::clamp(ms / 110.0, 0.0, 1.0);
+                gtk_widget_set_opacity(w, self->revealOpacity);
+                GtkWidget* refWin = self->theMainWindow ? self->theMainWindow->getWindow() : nullptr;
+                const int slideDir = (self->lockedPlacementSide >= 0) ? -1 : 1;
+                const int offsetPx = slideDir * static_cast<int>(
+                                                        std::lround((1.0 - self->revealProgress) *
+                                                                    StudioDpi::dp(7.0, refWin)));
+                if (self->overlay && offsetPx != self->lastAppliedOffsetPx) {
+                    gtk_widget_queue_allocate(GTK_WIDGET(self->overlay.get()));
+                }
+                if (ms >= 260.0) {
                     self->revealProgress = 1.0;
+                    self->revealOpacity = 1.0;
+                    gtk_widget_set_opacity(w, 1.0);
+                    if (self->overlay && self->lastAppliedOffsetPx != 0) {
+                        gtk_widget_queue_allocate(GTK_WIDGET(self->overlay.get()));
+                    }
                     self->animTickId = 0;
                     return G_SOURCE_REMOVE;
                 }

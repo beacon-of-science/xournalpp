@@ -14,6 +14,7 @@
 #include "util/glib_casts.h"
 
 #include "MainWindow.h"
+#include "StudioSpring.h"
 #include "ToolbarDefinitions.h"
 #include "XournalView.h"
 
@@ -579,8 +580,9 @@ gboolean FloatingToolbox::onHandleMotionNotify(GtkWidget*, GdkEventMotion* event
     if (self->dragMoved) {
         self->floatingToolboxX = self->dragStartCenterX + dx;
         self->floatingToolboxY = self->dragStartCenterY + dy;
-        self->floatingToolboxState = recalcSize;
-        gtk_widget_queue_resize(GTK_WIDGET(self->overlay));
+        if (self->overlay) {
+            gtk_widget_queue_allocate(GTK_WIDGET(self->overlay));
+        }
     }
     return TRUE;
 }
@@ -624,29 +626,54 @@ void FloatingToolbox::startSnapAnimation() {
     this->snapFromY = currCenterY;
     this->snapToX = this->dockedLeft ? leftTargetX : rightTargetX;
     this->snapToY = currCenterY;
-    this->snapStartTimeUs = g_get_monotonic_time();
 
+    const bool reduce = this->mainWindow && this->mainWindow->getControl() &&
+                        this->mainWindow->getControl()->getSettings() &&
+                        this->mainWindow->getControl()->getSettings()->isReduceMotionEnabled();
+    if (reduce || !this->floatingToolbox || !gtk_widget_get_mapped(this->floatingToolbox)) {
+        this->floatingToolboxX = this->snapToX;
+        this->floatingToolboxY = this->snapToY;
+        if (this->overlay) {
+            gtk_widget_queue_allocate(GTK_WIDGET(this->overlay));
+        }
+        return;
+    }
+
+    this->snapStartTimeUs = g_get_monotonic_time();
     this->snapTickId = gtk_widget_add_tick_callback(this->floatingToolbox, onSnapTick, this, nullptr);
 }
 
-gboolean FloatingToolbox::onSnapTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+gboolean FloatingToolbox::onSnapTick(GtkWidget*, GdkFrameClock* clk, gpointer userData) {
     auto* self = static_cast<FloatingToolbox*>(userData);
-    const gint64 elapsed = g_get_monotonic_time() - self->snapStartTimeUs;
-    const double dur = self->snapFadeOpacity ? 180000.0 : static_cast<double>(SNAP_DURATION_US);
-    double t = std::clamp(static_cast<double>(elapsed) / dur, 0.0, 1.0);
-    // Shared quartic ease-out curve for crisp dock/puck settling
-    const double inv = 1.0 - t;
-    const double ease = 1.0 - inv * inv * inv * inv;
+    const gint64 elapsed = StudioSpring::frameTimeUs(clk) - self->snapStartTimeUs;
+    const double durUs = self->snapFadeOpacity ? 210000.0 : 250000.0;
+    const double sec = std::max(0.0, static_cast<double>(elapsed) / 1000000.0);
+    const double t = std::clamp(static_cast<double>(elapsed) / durUs, 0.0, 1.0);
+    const double springVal = StudioSpring::sample(sec, StudioSpring::Float);
 
-    self->floatingToolboxX = self->snapFromX + (self->snapToX - self->snapFromX) * ease;
-    self->floatingToolboxY = self->snapFromY + (self->snapToY - self->snapFromY) * ease;
-    if (self->snapFadeOpacity && self->floatingToolbox) {
-        gtk_widget_set_opacity(self->floatingToolbox, 0.35 + 0.65 * ease);
+    // Cushioned magnetic bumper: reflect tiny overshoot inward so toolbox never leaves screen margin
+    double nextX = self->snapFromX + (self->snapToX - self->snapFromX) * springVal;
+    if (springVal > 1.0) {
+        const double over = (springVal - 1.0) * std::abs(self->snapToX - self->snapFromX);
+        const double bounceIn = std::min(over, 3.0);
+        nextX = self->dockedLeft ? (self->snapToX + bounceIn) : (self->snapToX - bounceIn);
     }
-    self->floatingToolboxState = recalcSize;
-    gtk_widget_queue_resize(GTK_WIDGET(self->overlay));
+    const double easeY = 1.0 - std::pow(1.0 - t, 3.0);
+    self->floatingToolboxX = nextX;
+    self->floatingToolboxY = self->snapFromY + (self->snapToY - self->snapFromY) * easeY;
+    if (self->snapFadeOpacity && self->floatingToolbox) {
+        const double opT = std::clamp(static_cast<double>(elapsed) / 140000.0, 0.0, 1.0);
+        const double opEase = 1.0 - std::pow(1.0 - opT, 3.0);
+        gtk_widget_set_opacity(self->floatingToolbox, 0.35 + 0.65 * opEase);
+        self->floatingToolboxState = recalcSize;
+        gtk_widget_queue_resize(GTK_WIDGET(self->overlay));
+    } else if (self->overlay) {
+        gtk_widget_queue_allocate(GTK_WIDGET(self->overlay));
+    }
 
     if (t >= 1.0) {
+        self->floatingToolboxX = self->snapToX;
+        self->floatingToolboxY = self->snapToY;
         if (self->snapFadeOpacity && self->floatingToolbox) {
             gtk_widget_set_opacity(self->floatingToolbox, 1.0);
         }

@@ -154,8 +154,11 @@ private:
     bool docIsSaved = true;
     bool docHasDisk = false;
     double saveCheckProgress = 1.0;
+    double saveCheckScale = 1.0;
     gint64 saveCheckStartUs = 0;
     guint saveCheckTickId = 0;
+    guint jumpBackPulseTickId = 0;
+    gint64 jumpBackPulseStartUs = 0;
     size_t cachedPage = 1;
     size_t cachedPageCount = 1;
 

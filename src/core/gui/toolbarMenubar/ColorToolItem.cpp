@@ -7,6 +7,7 @@
 
 #include "control/ToolHandler.h"
 #include "enums/Action.enum.h"
+#include "gui/StudioSpring.h"
 #include "gui/toolbarMenubar/icon/ColorIcon.h"
 #include "util/GtkUtil.h"
 #include "util/gtk4_helper.h"
@@ -52,6 +53,9 @@ struct SwatchAnimState {
     double activeProgress = 0.0;
     double hoverProgress = 0.0;
     double rippleProgress = 1.0;
+    StudioSpring::State scaleSpring{1.0, 0.0, 1.0};
+    StudioSpring::State morphSpring{0.0, 0.0, 0.0};
+    bool pressed = false;
     bool wasActive = false;
     gint64 lastTimeUs = 0;
     guint tickId = 0;
@@ -60,12 +64,12 @@ struct SwatchAnimState {
 
 void startSwatchTick(SwatchAnimState* st);
 
-gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData) {
     auto* st = static_cast<SwatchAnimState*>(userData);
-    const gint64 now = g_get_monotonic_time();
-    double dt = static_cast<double>(now - st->lastTimeUs) / 1000000.0;
-    st->lastTimeUs = now;
-    dt = std::clamp(dt, 0.001, 0.05);
+    const double dt = StudioSpring::computeDt(st->lastTimeUs, clock);
+    if (dt <= 0.0) {
+        return G_SOURCE_CONTINUE;
+    }
 
     const double factor = 1.0 - std::exp(-dt * SWATCH_STIFFNESS);
     const double targetActive = (st->btn && gtk_toggle_button_get_active(st->btn)) ? 1.0 : 0.0;
@@ -74,27 +78,40 @@ gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
     st->activeProgress += (targetActive - st->activeProgress) * factor;
     st->hoverProgress += (targetHover - st->hoverProgress) * factor;
     if (st->rippleProgress < 1.0) {
-        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.14);
+        st->rippleProgress = std::min(1.0, st->rippleProgress + dt / 0.16);
     }
 
-    bool morphDone = true;
+    st->scaleSpring.step(dt, st->pressed ? StudioSpring::Settle : StudioSpring::Pop);
+    st->morphSpring.step(dt, StudioSpring::Glide);
+    st->shapeMorph = std::clamp(st->morphSpring.x, 0.0, 1.0);
+
+    bool morphDone = st->morphSpring.settled(0.002, 0.03);
     if (st->morphProgress < 1.0) {
+        const gint64 now = StudioSpring::frameTimeUs(clock);
         const double rawT = std::clamp(static_cast<double>(now - st->morphStartUs) / MORPH_DURATION_US, 0.0, 1.0);
         const double inv = 1.0 - rawT;
         const double ease = 1.0 - inv * inv * inv;
         st->morphProgress = rawT;
         st->displayColor = lerpColor(st->fromColor, st->targetColor, ease);
-        st->shapeMorph = lerpD(st->fromShape, st->targetShape, ease);
-        morphDone = (rawT >= 1.0);
-        if (morphDone) {
+        if (rawT >= 1.0) {
             st->displayColor = st->targetColor;
-            st->shapeMorph = st->targetShape;
+        } else {
+            morphDone = false;
         }
+    }
+    if (morphDone) {
+        st->morphSpring.snap(st->morphSpring.target);
+        st->shapeMorph = st->morphSpring.target;
+    }
+
+    const bool scaleDone = st->scaleSpring.settled(0.0015, 0.025);
+    if (scaleDone) {
+        st->scaleSpring.snap(st->scaleSpring.target);
     }
 
     gtk_widget_queue_draw(widget);
 
-    if (morphDone && std::abs(targetActive - st->activeProgress) < 0.01 &&
+    if (morphDone && scaleDone && std::abs(targetActive - st->activeProgress) < 0.01 &&
         std::abs(targetHover - st->hoverProgress) < 0.01 && st->rippleProgress >= 1.0) {
         st->activeProgress = targetActive;
         st->hoverProgress = targetHover;
@@ -107,7 +124,7 @@ gboolean onSwatchTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
 
 void startSwatchTick(SwatchAnimState* st) {
     if (st->tickId == 0 && st->area) {
-        st->lastTimeUs = g_get_monotonic_time();
+        st->lastTimeUs = 0;
         st->tickId = gtk_widget_add_tick_callback(st->area, onSwatchTick, st, nullptr);
     }
 }
@@ -127,14 +144,10 @@ gboolean onSwatchDraw(GtkWidget* widget, cairo_t* cr, gpointer userData) {
 
     const double minDim = static_cast<double>(std::min(w, h));
     const double baseDotR = std::clamp(minDim * 0.32, 6.2, 11.8);
-    double scale = 1.0;
+    double scale = std::clamp(st->scaleSpring.x, 0.78, 1.18);
     if (st->morphProgress < 1.0) {
         // Gentle dip-scale during 150ms pen <-> highlighter palette morph
-        scale *= (1.0 - 0.08 * std::sin(st->morphProgress * M_PI));
-    }
-    if (st->rippleProgress < 1.0) {
-        const double pulse = std::sin(st->rippleProgress * M_PI) * (1.0 - st->rippleProgress * 0.35);
-        scale *= (1.0 + 0.09 * pulse);
+        scale *= (1.0 - 0.07 * std::sin(st->morphProgress * M_PI));
     }
 
     const double m = std::clamp(st->shapeMorph, 0.0, 1.0);
@@ -240,51 +253,15 @@ GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, bool is
     st->shapeMorph = isHighlighter ? 1.0 : 0.0;
     st->fromShape = st->shapeMorph;
     st->targetShape = st->shapeMorph;
+    st->morphSpring.snap(st->shapeMorph);
+    st->scaleSpring.snap(1.0);
     st->secondaryColor = secondaryColor;
     st->activeProgress = gtk_toggle_button_get_active(btn) ? 1.0 : 0.0;
     st->wasActive = gtk_toggle_button_get_active(btn);
 
-    gtk_widget_add_events(GTK_WIDGET(btn), GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+    gtk_widget_add_events(GTK_WIDGET(btn),
+                          GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
 
-    g_signal_connect(area, "draw", G_CALLBACK(onSwatchDraw), st);
-    g_signal_connect(btn, "toggled",
-                     G_CALLBACK(+[](GtkToggleButton* b, gpointer data) {
-                         auto* s = static_cast<SwatchAnimState*>(data);
-                         const bool nowActive = gtk_toggle_button_get_active(b);
-                         gboolean animEnabled = TRUE;
-                         if (GtkSettings* gs = gtk_settings_get_default()) {
-                             g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
-                         }
-                         if (nowActive && !s->wasActive && animEnabled) {
-                             s->rippleProgress = 0.0;
-                         } else {
-                             s->rippleProgress = 1.0;
-                         }
-                         s->wasActive = nowActive;
-                         if (!animEnabled) {
-                             s->activeProgress = nowActive ? 1.0 : 0.0;
-                             gtk_widget_queue_draw(s->area);
-                         } else {
-                             startSwatchTick(s);
-                         }
-                     }),
-                     st);
-    g_signal_connect(btn, "enter-notify-event",
-                     G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer data) -> gboolean {
-                         auto* s = static_cast<SwatchAnimState*>(data);
-                         s->hovered = true;
-                         startSwatchTick(s);
-                         return FALSE;
-                     }),
-                     st);
-    g_signal_connect(btn, "leave-notify-event",
-                     G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer data) -> gboolean {
-                         auto* s = static_cast<SwatchAnimState*>(data);
-                         s->hovered = false;
-                         startSwatchTick(s);
-                         return FALSE;
-                     }),
-                     st);
     g_object_set_data_full(G_OBJECT(area), "swatch-anim-state", st, [](gpointer data) {
         auto* s = static_cast<SwatchAnimState*>(data);
         if (s->tickId != 0) {
@@ -295,6 +272,117 @@ GtkWidget* createAnimatedSwatchWidget(GtkToggleButton* btn, Color color, bool is
         }
         delete s;
     });
+
+    g_signal_connect(area, "draw", G_CALLBACK(onSwatchDraw), st);
+    g_signal_connect_object(
+            btn, "button-press-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                if (!ev || ev->button != 1) return FALSE;
+                auto* s = static_cast<SwatchAnimState*>(g_object_get_data(G_OBJECT(areaPtr), "swatch-anim-state"));
+                gboolean animEnabled = TRUE;
+                if (GtkSettings* gs = gtk_settings_get_default()) {
+                    g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+                }
+                if (!s || !animEnabled) return FALSE;
+                s->pressed = true;
+                s->scaleSpring.retarget(0.85);
+                startSwatchTick(s);
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "button-release-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                if (!ev || ev->button != 1) return FALSE;
+                auto* s = static_cast<SwatchAnimState*>(g_object_get_data(G_OBJECT(areaPtr), "swatch-anim-state"));
+                if (!s) return FALSE;
+                const bool wasPressed = s->pressed;
+                s->pressed = false;
+                gboolean animEnabled = TRUE;
+                if (GtkSettings* gs = gtk_settings_get_default()) {
+                    g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+                }
+                if (!animEnabled) {
+                    s->scaleSpring.snap(1.0);
+                    if (s->area) gtk_widget_queue_draw(s->area);
+                    return FALSE;
+                }
+                s->scaleSpring.retarget(1.0);
+                if (wasPressed) {
+                    s->scaleSpring.impulse(2.8, 10.0);
+                }
+                startSwatchTick(s);
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "toggled",
+            G_CALLBACK(+[](GtkToggleButton* b, gpointer areaPtr) {
+                auto* s = static_cast<SwatchAnimState*>(g_object_get_data(G_OBJECT(areaPtr), "swatch-anim-state"));
+                if (!s) return;
+                const bool nowActive = gtk_toggle_button_get_active(b);
+                gboolean animEnabled = TRUE;
+                if (GtkSettings* gs = gtk_settings_get_default()) {
+                    g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+                }
+                if (nowActive && !s->wasActive && animEnabled) {
+                    s->rippleProgress = 0.0;
+                    s->scaleSpring.retarget(1.0);
+                    s->scaleSpring.impulse(2.8, 10.0);
+                } else {
+                    s->rippleProgress = 1.0;
+                }
+                s->wasActive = nowActive;
+                if (!animEnabled) {
+                    s->activeProgress = nowActive ? 1.0 : 0.0;
+                    s->scaleSpring.snap(1.0);
+                    if (s->area) gtk_widget_queue_draw(s->area);
+                } else {
+                    startSwatchTick(s);
+                }
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "enter-notify-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer areaPtr) -> gboolean {
+                auto* s = static_cast<SwatchAnimState*>(g_object_get_data(G_OBJECT(areaPtr), "swatch-anim-state"));
+                if (!s) return FALSE;
+                s->hovered = true;
+                gboolean animEnabled = TRUE;
+                if (GtkSettings* gs = gtk_settings_get_default()) {
+                    g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+                }
+                if (!animEnabled) {
+                    s->hoverProgress = 1.0;
+                    if (s->area) gtk_widget_queue_draw(s->area);
+                } else {
+                    startSwatchTick(s);
+                }
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "leave-notify-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer areaPtr) -> gboolean {
+                auto* s = static_cast<SwatchAnimState*>(g_object_get_data(G_OBJECT(areaPtr), "swatch-anim-state"));
+                if (!s) return FALSE;
+                s->hovered = false;
+                s->pressed = false;
+                gboolean animEnabled = TRUE;
+                if (GtkSettings* gs = gtk_settings_get_default()) {
+                    g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+                }
+                if (!animEnabled) {
+                    s->hoverProgress = 0.0;
+                    s->scaleSpring.snap(1.0);
+                    if (s->area) gtk_widget_queue_draw(s->area);
+                } else {
+                    s->scaleSpring.retarget(1.0);
+                    startSwatchTick(s);
+                }
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
 
     gtk_widget_show(area);
     return area;
@@ -435,6 +523,8 @@ void ColorToolItem::setPaletteMode(bool isHighlighter, bool animate, bool flatHi
                     st->shapeMorph = targetShape;
                     st->fromShape = targetShape;
                     st->targetShape = targetShape;
+                    st->morphSpring.snap(targetShape);
+                    st->scaleSpring.snap(1.0);
                     st->morphProgress = 1.0;
                     if (inst.btn) {
                         st->wasActive = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(inst.btn));
@@ -446,6 +536,7 @@ void ColorToolItem::setPaletteMode(bool isHighlighter, bool animate, bool flatHi
                     st->targetColor = nextColor;
                     st->fromShape = st->shapeMorph;
                     st->targetShape = targetShape;
+                    st->morphSpring.retarget(targetShape);
                     st->morphProgress = 0.0;
                     st->morphStartUs = g_get_monotonic_time();
                     startSwatchTick(st);

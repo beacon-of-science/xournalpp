@@ -8,6 +8,7 @@
 #include <gtk/gtk.h>
 
 #include "control/actions/ActionDatabase.h"
+#include "gui/StudioSpring.h"
 #include "gui/toolbarMenubar/icon/ColorIcon.h"  // for ColorIcon
 #include "util/GtkUtil.h"                       // for fixActionableInitialSensitivity
 #include "util/gtk4_helper.h"                   // for gtk_button_set_child
@@ -24,7 +25,11 @@ struct ColorRingData {
     double shapeMorph = 0.0;
     double fromShape = 0.0;
     double targetShape = 0.0;
+    bool morphActive = false;
     gint64 morphStartUs = 0;
+    StudioSpring::State radialScale{1.0, 0.0, 1.0};
+    bool pressed = false;
+    gint64 lastSpringUs = 0;
     guint tickId = 0;
 };
 
@@ -43,19 +48,53 @@ void drawRingCenterShape(cairo_t* cr, double cx, double cy, double w, double h, 
     cairo_close_path(cr);
 }
 
-gboolean onColorRingTick(GtkWidget* widget, GdkFrameClock*, gpointer ptr) {
+gboolean onColorRingTick(GtkWidget* widget, GdkFrameClock* clock, gpointer ptr) {
     auto* d = static_cast<ColorRingData*>(ptr);
-    const double rawT = std::clamp(static_cast<double>(g_get_monotonic_time() - d->morphStartUs) / RING_MORPH_US, 0.0, 1.0);
-    const double inv = 1.0 - rawT;
-    const double ease = 1.0 - inv * inv * inv;
-    d->shapeMorph = d->fromShape + (d->targetShape - d->fromShape) * ease;
+    bool morphDone = true;
+    if (d->morphActive) {
+        const double rawT = std::clamp(
+                static_cast<double>(StudioSpring::frameTimeUs(clock) - d->morphStartUs) / RING_MORPH_US, 0.0, 1.0);
+        const double inv = 1.0 - rawT;
+        const double ease = 1.0 - inv * inv * inv;
+        d->shapeMorph = d->fromShape + (d->targetShape - d->fromShape) * ease;
+        if (rawT >= 1.0) {
+            d->shapeMorph = d->targetShape;
+            d->morphActive = false;
+        } else {
+            morphDone = false;
+        }
+    }
+
+    const double dt = StudioSpring::computeDt(d->lastSpringUs, clock);
+    if (dt > 0.0) {
+        d->radialScale.step(dt, d->pressed ? StudioSpring::Settle : StudioSpring::Pop);
+    }
+    const bool scaleDone = d->radialScale.settled(0.0015, 0.025);
+    if (scaleDone) {
+        d->radialScale.snap(d->radialScale.target);
+    }
+
     gtk_widget_queue_draw(widget);
-    if (rawT >= 1.0) {
-        d->shapeMorph = d->targetShape;
+    if (morphDone && scaleDone) {
         d->tickId = 0;
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
+}
+
+void ensureColorRingTick(ColorRingData* d) {
+    if (d && d->tickId == 0 && d->area) {
+        d->lastSpringUs = 0;
+        d->tickId = gtk_widget_add_tick_callback(d->area, onColorRingTick, d, nullptr);
+    }
+}
+
+bool isColorRingAnimEnabled() {
+    gboolean animEnabled = TRUE;
+    if (GtkSettings* gs = gtk_settings_get_default()) {
+        g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+    }
+    return animEnabled != FALSE;
 }
 
 gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
@@ -64,6 +103,12 @@ gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     const int height = gtk_widget_get_allocated_height(w);
     const double cx = width * 0.5;
     const double cy = height * 0.5;
+
+    const double rScale = std::clamp(d->radialScale.x, 0.84, 1.15);
+    cairo_save(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_scale(cr, rScale, rScale);
+    cairo_translate(cr, -cx, -cy);
 
     const double outerR = 10.6;
     const double ringW = 3.2;
@@ -140,6 +185,7 @@ gboolean onColorWheelDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
         cairo_set_line_width(cr, 1.6);
         cairo_stroke(cr);
     }
+    cairo_restore(cr);
     return FALSE;
 }
 
@@ -148,7 +194,8 @@ GtkWidget* createColorWheelWidget(GAction* action, Color initialColor) {
     gtk_widget_set_size_request(area, RING_WIDGET_SIZE, RING_WIDGET_SIZE);
 
     auto* data = new ColorRingData{area, action, initialColor, g_globalRingHighlighter ? 1.0 : 0.0,
-                                   g_globalRingHighlighter ? 1.0 : 0.0, g_globalRingHighlighter ? 1.0 : 0.0, 0, 0};
+                                   g_globalRingHighlighter ? 1.0 : 0.0, g_globalRingHighlighter ? 1.0 : 0.0,
+                                   false, 0, {1.0, 0.0, 1.0}, false, 0, 0};
     g_colorRings.push_back(data);
 
     g_signal_connect_data(
@@ -206,14 +253,17 @@ void ColorSelectorToolItem::setGlobalHighlighterMode(bool isHighlighter, bool an
             d->shapeMorph = target;
             d->fromShape = target;
             d->targetShape = target;
+            d->morphActive = false;
+            d->radialScale.snap(1.0);
             gtk_widget_queue_draw(d->area);
         } else {
             d->fromShape = d->shapeMorph;
             d->targetShape = target;
+            d->morphActive = true;
             d->morphStartUs = g_get_monotonic_time();
-            if (d->tickId == 0) {
-                d->tickId = gtk_widget_add_tick_callback(d->area, onColorRingTick, d, nullptr);
-            }
+            d->radialScale.retarget(1.0);
+            d->radialScale.impulse(1.9, 7.0);
+            ensureColorRingTick(d);
         }
     }
 }
@@ -227,7 +277,58 @@ auto ColorSelectorToolItem::createItem(bool) -> xoj::util::WidgetSPtr {
     gtk_style_context_add_class(gtk_widget_get_style_context(btn), "modern-color-swatch");
     xoj::util::GVariantSPtr v(g_action_get_state(G_ACTION(gAction.get())), xoj::util::adopt);
     Color initialColor = getGVariantValue<Color>(v.get());
-    gtk_button_set_child(GTK_BUTTON(btn), createColorWheelWidget(G_ACTION(gAction.get()), initialColor));
+    GtkWidget* wheelArea = createColorWheelWidget(G_ACTION(gAction.get()), initialColor);
+    gtk_button_set_child(GTK_BUTTON(btn), wheelArea);
+    gtk_widget_add_events(btn, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_LEAVE_NOTIFY_MASK);
+    g_signal_connect_object(
+            btn, "button-press-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                if (!ev || ev->button != 1) return FALSE;
+                auto* d = static_cast<ColorRingData*>(g_object_get_data(G_OBJECT(areaPtr), "ring-data"));
+                if (!d || !isColorRingAnimEnabled()) return FALSE;
+                d->pressed = true;
+                d->radialScale.retarget(0.91);
+                ensureColorRingTick(d);
+                return FALSE;
+            }),
+            wheelArea, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "button-release-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                if (!ev || ev->button != 1) return FALSE;
+                auto* d = static_cast<ColorRingData*>(g_object_get_data(G_OBJECT(areaPtr), "ring-data"));
+                if (!d) return FALSE;
+                const bool wasPressed = d->pressed;
+                d->pressed = false;
+                if (!isColorRingAnimEnabled()) {
+                    d->radialScale.snap(1.0);
+                    gtk_widget_queue_draw(d->area);
+                    return FALSE;
+                }
+                d->radialScale.retarget(1.0);
+                if (wasPressed) {
+                    d->radialScale.impulse(2.1, 7.5);
+                }
+                ensureColorRingTick(d);
+                return FALSE;
+            }),
+            wheelArea, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "leave-notify-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer areaPtr) -> gboolean {
+                auto* d = static_cast<ColorRingData*>(g_object_get_data(G_OBJECT(areaPtr), "ring-data"));
+                if (!d || !d->pressed) return FALSE;
+                d->pressed = false;
+                if (!isColorRingAnimEnabled()) {
+                    d->radialScale.snap(1.0);
+                    gtk_widget_queue_draw(d->area);
+                    return FALSE;
+                }
+                d->radialScale.retarget(1.0);
+                ensureColorRingTick(d);
+                return FALSE;
+            }),
+            wheelArea, GConnectFlags(0));
 
     gtk_widget_set_tooltip_text(btn, this->getToolDisplayName().c_str());
     gtk_widget_set_sensitive(btn, g_action_get_enabled(G_ACTION(gAction.get())));

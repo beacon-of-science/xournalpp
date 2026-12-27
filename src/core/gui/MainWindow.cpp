@@ -1487,11 +1487,14 @@ GtkWidget* makeHeaderGlyphArea(MainWindow* win, HeaderGlyph glyph) {
                         break;
                     }
                     case HeaderGlyph::ThemeToggle: {
-                        // Smoothly morph between crescent moon (p=0) and radiating sun (p=1)
+                        // Smoothly morph between crescent moon (p=0) and radiating sun (p=1) with subtle pop & tilt
                         const double p = d->win ? std::clamp(d->win->getThemeGlyphProgress(), 0.0, 1.0) : (dark ? 1.0 : 0.0);
+                        const double gScale = d->win ? std::clamp(d->win->getThemeGlyphScale(), 0.82, 1.15) : 1.0;
+                        const double extraRot = d->win ? d->win->getThemeGlyphExtraRot() : 0.0;
                         cairo_save(cr);
                         cairo_translate(cr, cx, cy);
-                        cairo_rotate(cr, (p - 1.0) * (M_PI * 0.42));
+                        cairo_rotate(cr, (p - 1.0) * (M_PI * 0.42) + extraRot);
+                        cairo_scale(cr, gScale, gScale);
 
                         if (p >= 0.45) {
                             const double sp = std::clamp((p - 0.45) / 0.55, 0.0, 1.0);
@@ -2781,7 +2784,8 @@ void MainWindow::initXournalWidget() {
         gtk_widget_set_halign(this->topPillShelf, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(this->topPillShelf, GTK_ALIGN_START);
         gtk_widget_set_hexpand(this->topPillShelf, FALSE);
-        gtk_widget_set_margin_top(this->topPillShelf, 10);
+        // Positioned via onCanvasOverlayChildPosition so Float spring drop-in never fights margin_top
+        gtk_widget_set_margin_top(this->topPillShelf, 0);
         gtk_overlay_add_overlay(canvasOverlay, this->topPillShelf);
         gtk_widget_show_all(this->topPillShelf);
         gtk_widget_set_no_show_all(this->topPillShelf, TRUE);
@@ -4514,6 +4518,24 @@ gboolean MainWindow::onCanvasOverlayChildPosition(GtkOverlay* overlay, GtkWidget
         return TRUE;
     }
 
+    if (widget == self->topPillShelf) {
+        GtkRequisition nat{};
+        gtk_widget_get_preferred_size(widget, nullptr, &nat);
+        const int availW = ((self->rightAiDrawerVisible || self->rightAiClosingAnim) &&
+                            self->rightAiLayoutTier == RightAiLayoutTier::OverlayDrawer)
+                                   ? std::max(80, ovW - self->rightAiOverlayCurVisW)
+                                   : ovW;
+        const int pw = std::min(availW, std::max(1, nat.width));
+        const int ph = std::max(1, nat.height);
+        const int baseY = StudioDpi::dp(10.0, self->window);
+        const int offY = self->lastAllocatedTopPillOffset;
+        alloc->x = std::max(0, (availW - pw) / 2);
+        alloc->y = std::max(0, baseY + offY);
+        alloc->width = pw;
+        alloc->height = ph;
+        return TRUE;
+    }
+
     if (widget == self->lassoAiPillBox) {
         GtkRequisition nat{};
         gtk_widget_get_preferred_size(widget, nullptr, &nat);
@@ -4535,8 +4557,13 @@ gboolean MainWindow::onCanvasOverlayChildPosition(GtkOverlay* overlay, GtkWidget
         }
         int py = (side > 0) ? (self->lassoAiAnchorBottomY + gap) : (self->lassoAiAnchorY - gap - ph);
         py = std::clamp(py, topSafe, std::max(topSafe, bottomSafe - ph));
+        const int dir = (side > 0) ? -1 : 1;
+        const int offY = dir * static_cast<int>(
+                                       std::lround((1.0 - self->lassoAiSlideProgress) *
+                                                   StudioDpi::dp(6.0, self->window)));
+        self->lassoAiLastOffsetPx = offY;
         alloc->x = px;
-        alloc->y = py;
+        alloc->y = std::clamp(py + offY, 2, std::max(2, ovH - ph - 2));
         alloc->width = pw;
         alloc->height = ph;
         return TRUE;
@@ -4597,7 +4624,8 @@ void MainWindow::applyRightAiOverlayWidth(int width) {
     const int ovW = this->canvasOverlayWidget ? gtk_widget_get_allocated_width(GTK_WIDGET(this->canvasOverlayWidget))
                                               : this->rightAiAnimTargetPanW;
     if (this->topPillShelf) {
-        gtk_widget_set_margin_end(this->topPillShelf, this->rightAiOverlayCurVisW);
+        // Keep margin_end at 0: onCanvasOverlayChildPosition() already subtracts rightAiOverlayCurVisW
+        gtk_widget_set_margin_end(this->topPillShelf, 0);
     }
     if (this->floatingHud && this->floatingHud->getWidget()) {
         const int hudMargin = (this->rightAiOverlayCurVisW > 0)
@@ -6042,7 +6070,6 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
             }
             self->modeSegAnimTickId = 0;
             self->modeSegTempInkTickId = 0;
-            self->topPillAnimTickId = 0;
         };
         g_signal_connect(this->modeSegmentArea, "destroy", G_CALLBACK(onModeSegDestroy), this);
 
@@ -7288,6 +7315,8 @@ void MainWindow::stopThemeGlyphAnimation() {
         }
         this->themeGlyphTickId = 0;
     }
+    this->themeGlyphScale = 1.0;
+    this->themeGlyphExtraRot = 0.0;
 }
 
 void MainWindow::startThemeGlyphAnimation(bool toDark) {
@@ -7306,16 +7335,29 @@ void MainWindow::startThemeGlyphAnimation(bool toDark) {
             gtk_widget_add_tick_callback(this->themeToggleIconArea, onThemeGlyphTick, this, nullptr);
 }
 
-gboolean MainWindow::onThemeGlyphTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+gboolean MainWindow::onThemeGlyphTick(GtkWidget* widget, GdkFrameClock* clk, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
-    const gint64 elapsed = g_get_monotonic_time() - self->themeGlyphStartUs;
-    const double t = std::clamp(static_cast<double>(elapsed) / 360000.0, 0.0, 1.0);
+    const gint64 elapsed = StudioSpring::frameTimeUs(clk) - self->themeGlyphStartUs;
+    const double sec = std::max(0.0, static_cast<double>(elapsed) / 1000000.0);
+    const double t = std::clamp(sec / 0.34, 0.0, 1.0);
     const double inv = 1.0 - t;
     const double ease = 1.0 - inv * inv * inv;
+    // Keep morph [0,1] monotonic; add crisp Pop scale dip->bloom and 16deg spring tilt settle
     self->themeGlyphProgress = self->themeGlyphFrom + (self->themeGlyphTarget - self->themeGlyphFrom) * ease;
+    if (sec < 0.075) {
+        const double dipT = sec / 0.075;
+        self->themeGlyphScale = 1.0 - 0.12 * std::sin(dipT * M_PI * 0.5);
+    } else {
+        const double pop = StudioSpring::sample(sec - 0.075, StudioSpring::Pop);
+        self->themeGlyphScale = 0.88 + 0.12 * pop;
+    }
+    const double dir = (self->themeGlyphTarget >= self->themeGlyphFrom) ? 1.0 : -1.0;
+    self->themeGlyphExtraRot = dir * (1.0 - StudioSpring::sample(sec, StudioSpring::Pop)) * (16.0 * M_PI / 180.0);
     gtk_widget_queue_draw(widget);
     if (t >= 1.0) {
         self->themeGlyphProgress = self->themeGlyphTarget;
+        self->themeGlyphScale = 1.0;
+        self->themeGlyphExtraRot = 0.0;
         self->themeGlyphTickId = 0;
         return G_SOURCE_REMOVE;
     }
@@ -7341,6 +7383,11 @@ gboolean MainWindow::onToolToastDotDraw(GtkWidget* widget, cairo_t* cr, gpointer
     if (!self) {
         return FALSE;
     }
+    const double dScale = std::clamp(self->toolToastDotScale.x, 0.80, 1.24);
+    cairo_save(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_scale(cr, dScale, dScale);
+    cairo_translate(cr, -cx, -cy);
     if (self->toolToastIsEraser) {
         cairo_arc(cr, cx, cy, 7.2, 0.0, 2.0 * M_PI);
         cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.25);
@@ -7362,17 +7409,21 @@ gboolean MainWindow::onToolToastDotDraw(GtkWidget* widget, cairo_t* cr, gpointer
                              self->toolToastColor.blue / 255.0);
         cairo_fill(cr);
     }
+    cairo_restore(cr);
     return FALSE;
 }
 
-gboolean MainWindow::onToolToastTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+gboolean MainWindow::onToolToastTick(GtkWidget* widget, GdkFrameClock* clk, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
-    const gint64 elapsedUs = g_get_monotonic_time() - self->toolToastStartUs;
+    const gint64 nowUs = StudioSpring::frameTimeUs(clk);
+    const double dt = StudioSpring::computeDt(self->toolToastLastUs, clk);
+    const gint64 elapsedUs = nowUs - self->toolToastStartUs;
     const double ms = static_cast<double>(elapsedUs) / 1000.0;
-    // 0..130ms fade in, 130..580ms hold, 580..760ms (180ms) fade out
+    const double sec = std::max(0.0, ms / 1000.0);
+    // 0..110ms fade in + Float spring drop-in, 110..580ms hold, 580..760ms monotonic fade out
     double opacity = 1.0;
-    if (ms < 130.0) {
-        const double t = ms / 130.0;
+    if (ms < 110.0) {
+        const double t = std::clamp(ms / 110.0, 0.0, 1.0);
         opacity = 1.0 - (1.0 - t) * (1.0 - t);
     } else if (ms > 580.0) {
         const double t = std::clamp((ms - 580.0) / 180.0, 0.0, 1.0);
@@ -7380,8 +7431,32 @@ gboolean MainWindow::onToolToastTick(GtkWidget* widget, GdkFrameClock*, gpointer
     }
     gtk_widget_set_opacity(widget, opacity);
 
+    if (!self->isReduceMotionEnabled()) {
+        if (ms < 250.0) {
+            const double p = StudioSpring::sample(sec, StudioSpring::Float);
+            const int dropPx = static_cast<int>(std::lround((1.0 - p) * StudioDpi::dp(5.0, self->window)));
+            const int nextTop = std::max(0, self->toolToastBaseMarginTop - dropPx);
+            if (nextTop != self->toolToastLastMarginTop) {
+                self->toolToastLastMarginTop = nextTop;
+                gtk_widget_set_margin_top(widget, nextTop);
+            }
+        } else if (self->toolToastLastMarginTop != self->toolToastBaseMarginTop) {
+            self->toolToastLastMarginTop = self->toolToastBaseMarginTop;
+            gtk_widget_set_margin_top(widget, self->toolToastBaseMarginTop);
+        }
+        if (dt > 0.0) {
+            self->toolToastDotScale.step(dt, StudioSpring::Pop);
+            if (self->toolToastDotScale.settled(0.002, 0.03)) {
+                self->toolToastDotScale.snap(1.0);
+            } else if (self->toolToastDot) {
+                gtk_widget_queue_draw(self->toolToastDot);
+            }
+        }
+    }
+
     if (ms >= 850.0) {
         self->toolToastTickId = 0;
+        self->toolToastDotScale.snap(1.0);
         gtk_widget_set_opacity(widget, 0.0);
         gtk_widget_hide(widget);
         if (self->mainOverlayWidget) {
@@ -7426,22 +7501,42 @@ void MainWindow::showQuickToolToast(const std::string& label, Color accentColor,
             topOffset += StudioDpi::dp(50.0, this->window);
         }
     }
-    gtk_widget_set_margin_top(this->toolToastWidget, topOffset);
-
+    this->toolToastBaseMarginTop = topOffset;
     if (isReduceMotionEnabled()) {
         stopToolToastAnimation();
+        this->toolToastDotScale.snap(1.0);
+        this->toolToastLastMarginTop = topOffset;
+        gtk_widget_set_margin_top(this->toolToastWidget, topOffset);
         gtk_widget_set_opacity(this->toolToastWidget, 1.0);
         gtk_widget_show_all(this->toolToastWidget);
         this->toolToastStartUs = g_get_monotonic_time() - 130000;
+        this->toolToastLastUs = 0;
         this->toolToastTickId = gtk_widget_add_tick_callback(this->toolToastWidget, onToolToastTick, this, nullptr);
         return;
     }
 
     const bool alreadyVisible = this->toolToastTickId != 0 && gtk_widget_get_visible(this->toolToastWidget);
     if (alreadyVisible) {
-        // Keep current opacity on rapid E presses instead of flashing back to 0
-        this->toolToastStartUs = g_get_monotonic_time() - 130000;
+        // Keep current opacity & position on rapid E presses; pop only the color dot (throttled 80ms)
+        const gint64 now = g_get_monotonic_time();
+        this->toolToastStartUs = now - 250000;
+        if (now - this->toolToastPulseLastUs >= 80000) {
+            this->toolToastPulseLastUs = now;
+            this->toolToastDotScale.retarget(1.0);
+            this->toolToastDotScale.impulse(3.2, 7.0);
+            if (this->toolToastDot) {
+                gtk_widget_queue_draw(this->toolToastDot);
+            }
+        }
     } else {
+        const int initTop = std::max(0, topOffset - StudioDpi::dp(5.0, this->window));
+        this->toolToastLastMarginTop = initTop;
+        this->toolToastDotScale.snap(0.88);
+        this->toolToastDotScale.retarget(1.0);
+        this->toolToastDotScale.impulse(2.6, 6.5);
+        this->toolToastLastUs = 0;
+        this->toolToastPulseLastUs = g_get_monotonic_time();
+        gtk_widget_set_margin_top(this->toolToastWidget, initTop);
         gtk_widget_set_opacity(this->toolToastWidget, 0.0);
         gtk_widget_show_all(this->toolToastWidget);
         stopToolToastAnimation();
@@ -7673,7 +7768,25 @@ bool MainWindow::showModalSheet(const std::string& markupMain, const std::string
 
     stopModalSheetAnimation();
     this->modalAnimAlpha = 0.0;
+    gtk_widget_set_margin_top(this->modalCardBox, 8);
+    gtk_widget_set_margin_bottom(this->modalCardBox, 8);
+    if (isReduceMotionEnabled()) {
+        this->modalAnimAlpha = 1.0;
+        gtk_widget_set_opacity(this->modalCardBox, 1.0);
+        gtk_widget_show(this->modalScrimEventBox);
+        gtk_grab_add(this->modalScrimEventBox);
+        this->modalGrabbed = true;
+        if (this->modalDefaultBtn) {
+            gtk_widget_grab_focus(this->modalDefaultBtn);
+        }
+        gtk_widget_queue_draw(this->modalScrimEventBox);
+        return true;
+    }
     gtk_widget_set_opacity(this->modalCardBox, 0.0);
+    const int initOff = StudioDpi::dp(6.0, this->window);
+    const int baseM = 8;
+    gtk_widget_set_margin_top(this->modalCardBox, std::clamp(baseM + initOff, 0, baseM * 2));
+    gtk_widget_set_margin_bottom(this->modalCardBox, std::clamp(baseM - initOff, 0, baseM * 2));
     gtk_widget_show(this->modalScrimEventBox);
     gtk_grab_add(this->modalScrimEventBox);
     this->modalGrabbed = true;
@@ -7714,21 +7827,35 @@ void MainWindow::dismissModalSheet(int response) {
     }
 }
 
-gboolean MainWindow::onModalSheetTick(GtkWidget* widget, GdkFrameClock*, gpointer userData) {
+gboolean MainWindow::onModalSheetTick(GtkWidget* widget, GdkFrameClock* clk, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
-    const gint64 elapsedUs = g_get_monotonic_time() - self->modalAnimStartUs;
-    const double t = std::clamp(static_cast<double>(elapsedUs) / 140000.0, 0.0, 1.0);
-    const double inv = 1.0 - t;
-    const double ease = 1.0 - inv * inv * inv;
+    const gint64 elapsedUs = StudioSpring::frameTimeUs(clk) - self->modalAnimStartUs;
+    const double sec = std::max(0.0, static_cast<double>(elapsedUs) / 1000000.0);
+    const double alphaT = std::clamp(sec / 0.13, 0.0, 1.0);
+    const double alphaInv = 1.0 - alphaT;
+    const double alphaEase = 1.0 - alphaInv * alphaInv * alphaInv;
 
-    self->modalAnimAlpha = ease;
+    self->modalAnimAlpha = alphaEase;
     if (self->modalCardBox) {
-        gtk_widget_set_opacity(self->modalCardBox, ease);
+        gtk_widget_set_opacity(self->modalCardBox, alphaEase);
+        if (!self->isReduceMotionEnabled()) {
+            const double lift = StudioSpring::sample(sec, StudioSpring::Float);
+            const int off = static_cast<int>(std::lround((1.0 - lift) * StudioDpi::dp(6.0, self->window)));
+            // Symmetrical margins keep total requested height constant so card + child text lift coherently
+            const int baseM = 8;
+            gtk_widget_set_margin_top(self->modalCardBox, std::clamp(baseM + off, 0, baseM * 2));
+            gtk_widget_set_margin_bottom(self->modalCardBox, std::clamp(baseM - off, 0, baseM * 2));
+        }
     }
     gtk_widget_queue_draw(widget);
 
-    if (t >= 1.0) {
+    if (sec >= 0.27) {
         self->modalAnimAlpha = 1.0;
+        if (self->modalCardBox) {
+            gtk_widget_set_opacity(self->modalCardBox, 1.0);
+            gtk_widget_set_margin_top(self->modalCardBox, 8);
+            gtk_widget_set_margin_bottom(self->modalCardBox, 8);
+        }
         self->modalAnimTickId = 0;
         return G_SOURCE_REMOVE;
     }
@@ -9060,9 +9187,13 @@ void MainWindow::initTargetPulseOverlay(GtkOverlay* overlay) {
                 if (!self || self->targetPulseTickId == 0 || !self->xournal || !self->xournal->getWidget()) {
                     return FALSE;
                 }
-                const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->targetPulseStartUs) / 1000.0;
-                const double t = std::clamp(elapsedMs / 600.0, 0.0, 1.0);
-                const double alpha = (t < 0.25) ? (t / 0.25) : (1.0 - (t - 0.25) / 0.75);
+                const double elapsedMs =
+                        static_cast<double>(g_get_monotonic_time() - self->targetPulseStartUs) / 1000.0;
+                const double sec = std::max(0.0, elapsedMs / 1000.0);
+                const double t = std::clamp(elapsedMs / 650.0, 0.0, 1.0);
+                const double alpha = (elapsedMs < 90.0)
+                                             ? (elapsedMs / 90.0)
+                                             : ((elapsedMs < 360.0) ? 1.0 : std::clamp(1.0 - (elapsedMs - 360.0) / 290.0, 0.0, 1.0));
                 if (alpha <= 0.01) {
                     return FALSE;
                 }
@@ -9088,7 +9219,12 @@ void MainWindow::initTargetPulseOverlay(GtkOverlay* overlay) {
                 if (!gtk_widget_translate_coordinates(sw, w, vx1, vy1, &ox, &oy)) {
                     return FALSE;
                 }
-                const double expand = 3.0 + t * 5.0;
+                // Camera viewfinder snap-focus: 7dp outer frame springs inward to 2dp with ~0.9dp micro-lock bounce
+                const double snap = StudioSpring::sample(sec, StudioSpring::Pop);
+                const double startPad = StudioDpi::dp(7.0, self->window);
+                const double restPad = StudioDpi::dp(2.0, self->window);
+                const double expand = std::max(0.5, startPad + (restPad - startPad) * snap);
+                (void)t;
                 const double rx = ox - expand;
                 const double ry = oy - expand;
                 const double rw = std::max(12.0, static_cast<double>(vx2 - vx1) + expand * 2.0);
@@ -9986,25 +10122,45 @@ void MainWindow::syncLassoAiActionBar() {
             if (isReduceMotionEnabled() || !gtk_widget_get_mapped(this->window)) {
                 stopLassoAiAnim();
                 this->lassoAiOpacity = 1.0;
+                this->lassoAiSlideProgress = 1.0;
+                this->lassoAiLastOffsetPx = 0;
                 gtk_widget_set_opacity(this->lassoAiPillBox, 1.0);
                 gtk_widget_show(this->lassoAiPillBox);
             } else {
                 stopLassoAiAnim();
                 this->lassoAiFromOpacity = this->lassoAiOpacity;
+                this->lassoAiSlideProgress = 0.0;
+                this->lassoAiLastOffsetPx = 0;
                 this->lassoAiAnimStartUs = g_get_monotonic_time();
                 gtk_widget_show(this->lassoAiPillBox);
                 this->lassoAiAnimTickId = gtk_widget_add_tick_callback(
                         this->lassoAiPillBox,
-                        +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
+                        +[](GtkWidget* w, GdkFrameClock* clk, gpointer sp) -> gboolean {
                             auto* self = static_cast<MainWindow*>(sp);
-                            const double ms = static_cast<double>(g_get_monotonic_time() - self->lassoAiAnimStartUs) / 1000.0;
-                            const double rawT = std::clamp(ms / 130.0, 0.0, 1.0);
-                            const double inv = 1.0 - rawT;
-                            const double ease = 1.0 - inv * inv * inv;
-                            self->lassoAiOpacity = self->lassoAiFromOpacity + (1.0 - self->lassoAiFromOpacity) * ease;
-                            gtk_widget_set_opacity(w, self->lassoAiOpacity);
-                            if (rawT >= 1.0) {
+                            const double ms =
+                                    static_cast<double>(StudioSpring::frameTimeUs(clk) - self->lassoAiAnimStartUs) /
+                                    1000.0;
+                            const double sec = std::max(0.0, ms / 1000.0);
+                            const double opT = std::clamp(ms / 110.0, 0.0, 1.0);
+                            const double inv = 1.0 - opT;
+                            const double opEase = 1.0 - inv * inv * inv;
+                            self->lassoAiOpacity = self->lassoAiFromOpacity + (1.0 - self->lassoAiFromOpacity) * opEase;
+                            self->lassoAiSlideProgress = StudioSpring::sample(sec, StudioSpring::Float);
+                            gtk_widget_set_opacity(w, std::clamp(self->lassoAiOpacity, 0.0, 1.0));
+                            const int dir = (self->lassoAiLockedSide > 0) ? -1 : 1;
+                            const int offY = dir * static_cast<int>(
+                                                           std::lround((1.0 - self->lassoAiSlideProgress) *
+                                                                       StudioDpi::dp(6.0, self->window)));
+                            if (self->canvasOverlayWidget && offY != self->lassoAiLastOffsetPx) {
+                                gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
+                            }
+                            if (ms >= 250.0) {
                                 self->lassoAiOpacity = 1.0;
+                                self->lassoAiSlideProgress = 1.0;
+                                gtk_widget_set_opacity(w, 1.0);
+                                if (self->canvasOverlayWidget && self->lassoAiLastOffsetPx != 0) {
+                                    gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
+                                }
                                 self->lassoAiAnimTickId = 0;
                                 return G_SOURCE_REMOVE;
                             }
@@ -10074,7 +10230,7 @@ void MainWindow::flashTargetRect(size_t pageIdx, const XojPdfRectangle& pdfRect)
                 auto* self = static_cast<MainWindow*>(p);
                 const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->targetPulseStartUs) / 1000.0;
                 gtk_widget_queue_draw(w);
-                if (elapsedMs >= 600.0) {
+                if (elapsedMs >= 650.0) {
                     self->targetPulseTickId = 0;
                     gtk_widget_hide(w);
                     return G_SOURCE_REMOVE;
@@ -10962,21 +11118,40 @@ void MainWindow::startMiniInkAnim(double targetOpacity, double targetMarginTop, 
 
     this->miniInkAnimTickId = gtk_widget_add_tick_callback(
             this->miniInkEventBox,
-            +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+            +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
                 auto* self = static_cast<MainWindow*>(p);
-                const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->miniInkAnimStartUs) / 1000.0;
-                const double rawT = std::clamp(elapsedMs / std::max(1.0, self->miniInkAnimDurationMs), 0.0, 1.0);
-                // Smooth ease-out cubic
-                const double t = 1.0 - (1.0 - rawT) * (1.0 - rawT) * (1.0 - rawT);
+                const double elapsedMs =
+                        static_cast<double>(StudioSpring::frameTimeUs(clk) - self->miniInkAnimStartUs) / 1000.0;
+                const bool showing = self->miniInkTargetOpacity > 0.01;
+                const double dur = showing ? 240.0 : std::max(1.0, self->miniInkAnimDurationMs);
+                const double rawT = std::clamp(elapsedMs / dur, 0.0, 1.0);
+                double posEase = 0.0;
+                double opEase = 0.0;
+                if (showing) {
+                    const double sec = std::max(0.0, elapsedMs / 1000.0);
+                    posEase = StudioSpring::sample(sec, StudioSpring::Float);
+                    const double opT = std::clamp(elapsedMs / 105.0, 0.0, 1.0);
+                    opEase = 1.0 - (1.0 - opT) * (1.0 - opT) * (1.0 - opT);
+                } else {
+                    posEase = 1.0 - (1.0 - rawT) * (1.0 - rawT) * (1.0 - rawT);
+                    opEase = posEase;
+                }
                 self->miniInkOpacity =
-                        self->miniInkStartOpacity + (self->miniInkTargetOpacity - self->miniInkStartOpacity) * t;
+                        std::clamp(self->miniInkStartOpacity + (self->miniInkTargetOpacity - self->miniInkStartOpacity) * opEase,
+                                   0.0, 1.0);
                 const double marginTop =
-                        self->miniInkStartMargin + (self->miniInkTargetMargin - self->miniInkStartMargin) * t;
+                        self->miniInkStartMargin + (self->miniInkTargetMargin - self->miniInkStartMargin) * posEase;
                 gtk_widget_set_opacity(w, self->miniInkOpacity);
-                gtk_widget_set_margin_top(w, static_cast<gint>(std::lround(marginTop)));
+                const gint nextM = static_cast<gint>(std::max(0L, std::lround(marginTop)));
+                if (gtk_widget_get_margin_top(w) != nextM) {
+                    gtk_widget_set_margin_top(w, nextM);
+                }
                 if (rawT >= 1.0) {
+                    self->miniInkOpacity = self->miniInkTargetOpacity;
+                    gtk_widget_set_opacity(w, self->miniInkTargetOpacity);
+                    gtk_widget_set_margin_top(w, static_cast<gint>(std::max(0L, std::lround(self->miniInkTargetMargin))));
                     self->miniInkAnimTickId = 0;
-                    if (self->miniInkTargetOpacity <= 0.01) {
+                    if (!showing) {
                         self->miniInkVisible = false;
                         if (self->mainOverlayWidget) {
                             gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(self->mainOverlayWidget), w, TRUE);
@@ -11547,35 +11722,49 @@ void MainWindow::applyHeaderModeSegLayoutForTier(int tier) {
 void MainWindow::startModeSegSliderAnim(double target, bool immediate) {
     if (!this->modeSegmentArea) {
         this->modeSegProgress = target;
+        this->modeSegSpring.snap(target);
         return;
     }
-    if (this->modeSegAnimTickId != 0) {
-        gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegAnimTickId);
-        this->modeSegAnimTickId = 0;
-    }
     this->modeSegAnimTarget = target;
-    if (immediate || isReduceMotionEnabled() || std::fabs(this->modeSegProgress - target) < 0.001) {
+    if (immediate || isReduceMotionEnabled()) {
+        if (this->modeSegAnimTickId != 0) {
+            gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegAnimTickId);
+            this->modeSegAnimTickId = 0;
+        }
         this->modeSegProgress = target;
+        this->modeSegSpring.snap(target);
         gtk_widget_queue_draw(this->modeSegmentArea);
         return;
     }
-    this->modeSegAnimFrom = this->modeSegProgress;
-    this->modeSegAnimStartUs = g_get_monotonic_time();
-    auto onTick = +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
-        auto* self = static_cast<MainWindow*>(p);
-        const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->modeSegAnimStartUs) / 1000.0;
-        const double rawT = std::clamp(elapsedMs / 160.0, 0.0, 1.0);
-        const double eased = evalCubicBezierMode(rawT, 0.2, 0.75, 0.25, 1.0);
-        self->modeSegProgress = self->modeSegAnimFrom + (self->modeSegAnimTarget - self->modeSegAnimFrom) * eased;
-        gtk_widget_queue_draw(w);
-        if (rawT >= 1.0) {
-            self->modeSegProgress = self->modeSegAnimTarget;
-            self->modeSegAnimTickId = 0;
-            return G_SOURCE_REMOVE;
-        }
-        return G_SOURCE_CONTINUE;
-    };
-    this->modeSegAnimTickId = gtk_widget_add_tick_callback(this->modeSegmentArea, onTick, this, nullptr);
+    // Preserve live velocity when rapidly toggled mid-flight (Ctrl+R / clicks)
+    this->modeSegSpring.retarget(target);
+    if (this->modeSegSpring.settled(0.001, 0.025)) {
+        this->modeSegProgress = target;
+        this->modeSegSpring.snap(target);
+        gtk_widget_queue_draw(this->modeSegmentArea);
+        return;
+    }
+    if (this->modeSegAnimTickId == 0) {
+        this->modeSegLastFrameUs = 0;
+        auto onTick = +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
+            auto* self = static_cast<MainWindow*>(p);
+            const double dt = StudioSpring::computeDt(self->modeSegLastFrameUs, clk);
+            if (dt <= 0.0) {
+                return G_SOURCE_CONTINUE;
+            }
+            self->modeSegSpring.step(dt, StudioSpring::Glide);
+            self->modeSegProgress = self->modeSegSpring.x;
+            gtk_widget_queue_draw(w);
+            if (self->modeSegSpring.settled(0.001, 0.025)) {
+                self->modeSegSpring.snap(self->modeSegSpring.target);
+                self->modeSegProgress = self->modeSegSpring.target;
+                self->modeSegAnimTickId = 0;
+                return G_SOURCE_REMOVE;
+            }
+            return G_SOURCE_CONTINUE;
+        };
+        this->modeSegAnimTickId = gtk_widget_add_tick_callback(this->modeSegmentArea, onTick, this, nullptr);
+    }
 }
 
 void MainWindow::setModeSegTempInkActive(bool active) {
@@ -11586,18 +11775,47 @@ void MainWindow::setModeSegTempInkActive(bool active) {
         g_source_remove(this->modeSegTempInkHoldTimerId);
         this->modeSegTempInkHoldTimerId = 0;
     }
-    if (this->modeSegTempInkTickId != 0) {
-        gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegTempInkTickId);
-        this->modeSegTempInkTickId = 0;
-    }
     if (active) {
         if (!isReaderMode()) {
             return;
         }
+        // Unconditionally cancel any in-flight glow fade-out so a new stroke never gets erased mid-stroke
+        if (this->modeSegTempInkTickId != 0) {
+            gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegTempInkTickId);
+            this->modeSegTempInkTickId = 0;
+        }
+        const bool freshStroke = (this->modeSegTempInkGlow <= 0.01);
         this->modeSegTempInkGlow = 1.0;
-        gtk_widget_queue_draw(this->modeSegmentArea);
+        if (freshStroke && !isReduceMotionEnabled()) {
+            this->modeSegTempInkPulseStartUs = g_get_monotonic_time();
+            this->modeSegTempInkPulse = 0.01;
+            auto onPulseTick = +[](GtkWidget* w, GdkFrameClock* clk, gpointer sp) -> gboolean {
+                auto* win = static_cast<MainWindow*>(sp);
+                const double sec = std::max(
+                        0.0, static_cast<double>(StudioSpring::frameTimeUs(clk) - win->modeSegTempInkPulseStartUs) /
+                                     1000000.0);
+                if (sec >= 0.28) {
+                    win->modeSegTempInkPulse = 0.0;
+                    win->modeSegTempInkTickId = 0;
+                    gtk_widget_queue_draw(w);
+                    return G_SOURCE_REMOVE;
+                }
+                win->modeSegTempInkPulse = std::max(0.0, 1.0 - sec / 0.28);
+                gtk_widget_queue_draw(w);
+                return G_SOURCE_CONTINUE;
+            };
+            this->modeSegTempInkTickId =
+                    gtk_widget_add_tick_callback(this->modeSegmentArea, onPulseTick, this, nullptr);
+        } else {
+            gtk_widget_queue_draw(this->modeSegmentArea);
+        }
         return;
     }
+    if (this->modeSegTempInkTickId != 0) {
+        gtk_widget_remove_tick_callback(this->modeSegmentArea, this->modeSegTempInkTickId);
+        this->modeSegTempInkTickId = 0;
+    }
+    this->modeSegTempInkPulse = 0.0;
     if (this->modeSegTempInkGlow <= 0.01) {
         return;
     }
@@ -11654,38 +11872,39 @@ void MainWindow::startTopPillSlideAnim(bool show, bool immediate) {
     if (!this->topPillShelf || !this->canvasOverlayWidget) {
         return;
     }
-    if (!this->topPillShelf || !this->canvasOverlayWidget) {
-        return;
-    }
     this->topPillTargetVisible = show;
     stopTopPillSlideAnim();
 
     const double targetOpacity = show ? 1.0 : 0.0;
-    const double targetMargin = 10.0;
     if (immediate) {
         this->topPillAnimOpacity = targetOpacity;
-        this->topPillAnimMargin = targetMargin;
+        this->topPillSlideOffsetPx = 0.0;
+        this->lastAllocatedTopPillOffset = 0;
         if (gtk_widget_get_realized(this->topPillShelf)) {
             gtk_widget_set_opacity(this->topPillShelf, targetOpacity);
         }
-        gtk_widget_set_margin_top(this->topPillShelf, static_cast<gint>(std::lround(targetMargin)));
         gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->topPillShelf, !show);
         gtk_widget_set_visible(this->topPillShelf, show);
+        gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
         return;
     }
 
+    const int dropStart = -StudioDpi::dp(9.0, this->window);
     if (show && !gtk_widget_get_visible(this->topPillShelf)) {
         this->topPillAnimOpacity = 0.0;
-        this->topPillAnimMargin = targetMargin;
+        this->topPillSlideOffsetPx = dropStart;
+        this->lastAllocatedTopPillOffset = dropStart;
         gtk_widget_set_opacity(this->topPillShelf, 0.0);
-        gtk_widget_set_margin_top(this->topPillShelf, static_cast<gint>(std::lround(targetMargin)));
         gtk_widget_show(this->topPillShelf);
+        gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
     }
     gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->topPillShelf, !show);
 
-    if (std::fabs(this->topPillAnimOpacity - targetOpacity) < 0.01) {
+    if (std::fabs(this->topPillAnimOpacity - targetOpacity) < 0.01 &&
+        std::abs(this->lastAllocatedTopPillOffset) == 0) {
         this->topPillAnimOpacity = targetOpacity;
-        this->topPillAnimMargin = targetMargin;
+        this->topPillSlideOffsetPx = 0.0;
+        this->lastAllocatedTopPillOffset = 0;
         gtk_widget_set_opacity(this->topPillShelf, targetOpacity);
         if (!show) {
             gtk_widget_hide(this->topPillShelf);
@@ -11694,27 +11913,53 @@ void MainWindow::startTopPillSlideAnim(bool show, bool immediate) {
     }
 
     this->topPillFromOpacity = this->topPillAnimOpacity;
-    this->topPillFromMargin = targetMargin;
     this->topPillTargetOpacity = targetOpacity;
-    this->topPillTargetMargin = targetMargin;
-    // Reading -> Handwriting: fade in during 40..200ms; Handwriting -> Reading: fade out 0..160ms
+    // Preserve interrupted vertical offset for smooth reversal on rapid Ctrl+R toggles
+    this->topPillFromMargin = this->topPillSlideOffsetPx;
+    // Reading -> Handwriting: 40ms stagger then Float drop-in; Handwriting -> Reading: crisp 125ms monotonic exit
     this->topPillAnimDelayMs = (show && this->topPillAnimOpacity < 0.05) ? 40.0 : 0.0;
-    this->topPillAnimDurationMs = 160.0;
+    this->topPillAnimDurationMs = show ? 260.0 : 125.0;
     this->topPillAnimStartUs = g_get_monotonic_time();
 
-    auto onPillTick = +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+    auto onPillTick = +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
         auto* self = static_cast<MainWindow*>(p);
-        const double elapsedMs = static_cast<double>(g_get_monotonic_time() - self->topPillAnimStartUs) / 1000.0;
+        const double elapsedMs =
+                static_cast<double>(StudioSpring::frameTimeUs(clk) - self->topPillAnimStartUs) / 1000.0;
         if (elapsedMs < self->topPillAnimDelayMs) {
             return G_SOURCE_CONTINUE;
         }
-        const double rawT = std::clamp((elapsedMs - self->topPillAnimDelayMs) / self->topPillAnimDurationMs, 0.0, 1.0);
-        const double eased = evalCubicBezierMode(rawT, 0.2, 0.75, 0.25, 1.0);
-        self->topPillAnimOpacity =
-                self->topPillFromOpacity + (self->topPillTargetOpacity - self->topPillFromOpacity) * eased;
-        gtk_widget_set_opacity(w, self->topPillAnimOpacity);
-        if (rawT >= 1.0) {
+        const double localMs = elapsedMs - self->topPillAnimDelayMs;
+        const double sec = std::max(0.0, localMs / 1000.0);
+        if (self->topPillTargetVisible) {
+            const double opT = std::clamp(localMs / 110.0, 0.0, 1.0);
+            const double opInv = 1.0 - opT;
+            const double opEase = 1.0 - opInv * opInv * opInv;
+            self->topPillAnimOpacity =
+                    self->topPillFromOpacity + (self->topPillTargetOpacity - self->topPillFromOpacity) * opEase;
+            const double drop = StudioSpring::sample(sec, StudioSpring::Float);
+            self->topPillSlideOffsetPx = self->topPillFromMargin * (1.0 - drop);
+        } else {
+            const double rawT = std::clamp(localMs / self->topPillAnimDurationMs, 0.0, 1.0);
+            const double ease = rawT * rawT * (3.0 - 2.0 * rawT);
+            self->topPillAnimOpacity =
+                    self->topPillFromOpacity + (self->topPillTargetOpacity - self->topPillFromOpacity) * ease;
+            const double hideTarget = -static_cast<double>(StudioDpi::dp(5.0, self->window));
+            self->topPillSlideOffsetPx = self->topPillFromMargin + (hideTarget - self->topPillFromMargin) * ease;
+        }
+        gtk_widget_set_opacity(w, std::clamp(self->topPillAnimOpacity, 0.0, 1.0));
+        const int nextOff = static_cast<int>(std::lround(self->topPillSlideOffsetPx));
+        if (self->canvasOverlayWidget && nextOff != self->lastAllocatedTopPillOffset) {
+            self->lastAllocatedTopPillOffset = nextOff;
+            gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
+        }
+        if (localMs >= self->topPillAnimDurationMs) {
             self->topPillAnimOpacity = self->topPillTargetOpacity;
+            self->topPillSlideOffsetPx = 0.0;
+            self->lastAllocatedTopPillOffset = 0;
+            gtk_widget_set_opacity(w, self->topPillTargetOpacity);
+            if (self->canvasOverlayWidget) {
+                gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
+            }
             self->topPillAnimTickId = 0;
             if (!self->topPillTargetVisible) {
                 gtk_widget_hide(w);
@@ -11743,7 +11988,14 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
     const double thumbW = (w - pad * 2.0) * 0.5;
     const double thumbH = h - pad * 2.0;
     const double p = std::clamp(self->modeSegProgress, 0.0, 1.0);
-    const double thumbX = pad + p * thumbW;
+    const double rawP = self->modeSegProgress;
+    const double energy = self->isReduceMotionEnabled() ? 0.0 : std::tanh(std::abs(self->modeSegSpring.v) / 8.0);
+    const double stretchW = thumbW * 0.065 * energy;
+    const double drawThumbW = thumbW + stretchW;
+    const double drawThumbH = thumbH * (1.0 - 0.02 * energy);
+    const double rawThumbX = pad + rawP * thumbW;
+    const double thumbX = StudioSpring::softClamp(rawThumbX, pad, pad + thumbW, 1.6 * uiS) - stretchW * 0.5;
+    const double thumbY = pad + (thumbH - drawThumbH) * 0.5;
 
     // Track pill background (#CAD5E4 light / #263040 dark)
     roundedRectPathMode(cr, 0.0, 0.0, w, h, 9.5 * uiS);
@@ -11755,7 +12007,7 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
     cairo_fill(cr);
 
     // Subtle elevation shadow under sliding white thumb
-    roundedRectPathMode(cr, thumbX, pad + 0.8 * uiS, thumbW, thumbH, 7.4 * uiS);
+    roundedRectPathMode(cr, thumbX, thumbY + 0.8 * uiS, drawThumbW, drawThumbH, 7.4 * uiS);
     if (dark) {
         cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.30);
     } else {
@@ -11763,8 +12015,8 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
     }
     cairo_fill(cr);
 
-    // Sliding active thumb
-    roundedRectPathMode(cr, thumbX, pad, thumbW, thumbH, 7.4 * uiS);
+    // Sliding active thumb (liquid Glide spring with soft-clamped overshoot)
+    roundedRectPathMode(cr, thumbX, thumbY, drawThumbW, drawThumbH, 7.4 * uiS);
     if (dark) {
         cairo_set_source_rgb(cr, 0x3B / 255.0, 0x46 / 255.0, 0x5B / 255.0);
     } else {
@@ -11835,7 +12087,7 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
         const double startX = segMidX - totalW * 0.5;
         const double iconCx = startX + iconSz * 0.5;
 
-        // Soft blue glow halo behind pen icon during SmartInk stroke in Reading mode
+        // Soft blue glow halo + one-shot expanding pulse behind pen icon during SmartInk stroke in Reading mode
         if (side == 1 && iconGlow > 0.01 && activeWeight < 0.5) {
             cairo_arc(cr, iconCx, segMidY, 9.0 * uiS, 0.0, 2.0 * M_PI);
             if (dark) {
@@ -11844,6 +12096,15 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
                 cairo_set_source_rgba(cr, 0x19 / 255.0, 0x56 / 255.0, 0xC3 / 255.0, 0.13 * iconGlow);
             }
             cairo_fill(cr);
+            if (self->modeSegTempInkPulse > 0.01) {
+                const double pt = 1.0 - self->modeSegTempInkPulse;
+                cairo_arc(cr, iconCx, segMidY, (9.0 + pt * 5.2) * uiS, 0.0, 2.0 * M_PI);
+                cairo_set_source_rgba(cr, dark ? 0x7A / 255.0 : 0x29 / 255.0,
+                                      dark ? 0xA7 / 255.0 : 0x5F / 255.0,
+                                      dark ? 1.0 : 0xCF / 255.0, 0.36 * self->modeSegTempInkPulse);
+                cairo_set_line_width(cr, 1.4 * uiS);
+                cairo_stroke(cr);
+            }
         }
 
         const double effectiveIconWeight = std::max(activeWeight, (side == 1) ? iconGlow : 0.0);

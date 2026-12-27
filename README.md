@@ -48,7 +48,7 @@
 
 - **In-place Editable PDF**: Save directly back to `.pdf` with standard `/Subtype /Ink` vector strokes (`/BM /Multiply` highlighters) and lossless round-trip highlights, underlines, squigglies, strike-outs, and sticky notes.
 - **Tablet-grade Ink & Layer Blending**: Independent pen/highlighter palettes, Flat/Round highlighter tips with Multiply compositing, 4 pressure curves with zoom-normalized tapering, 4 favorite pen slots (`1–4`), an `11×11` pixel-grid eyedropper (`I`), single-stroke shape recognition, and layer blend modes (`Normal / Multiply / Screen`) with locking and opacity sliders (`5%–100%`).
-- **Dual Handwriting / Reader Workspace**: Instant segmented toggle with per-document memory, two-column aware selection toolbar, hover-activated SmartInk bar, 4 eye-care paper tones, and dark mode with automatic mist-grey paper memory.
+- **Dual Handwriting / Reader Workspace & Spring Motion Engine**: Instant segmented toggle with per-document memory, two-column aware selection toolbar, hover-activated SmartInk bar, 4 eye-care paper tones, dark mode with automatic mist-grey paper memory, and a frame-rate-independent analytical damped-spring motion system (`60–165 Hz`, liquid sliding capsules with velocity preservation on capsule tracks, tactile stationery press-and-pop, viewfinder citation snap-focus, and `ReduceMotion` support).
 - **Instant 0 ms Local OCR & Cloud Re-OCR**: Four explicit OCR entry points (`Ctrl+Shift+O`, toolbar `+ Insert & Tools`, zero-bleed lasso crop, and scanned-PDF search hint), instant local text-layer extraction with an on-demand **Cloud Re-OCR** button, an `18s` hard async deadline with explicit error reporting, and one-click insertion of editable canvas text boxes.
 - **Multimodal AI Academic Assistant & 70k Offline Dictionary**: Zero-key offline science dictionary (`70,000+` entries) alongside optional OpenAI-compatible multimodal Q&A, document digests with clickable `[↗ P.x]` jumps, and DPAPI-encrypted local API keys.
 - **Crash-safe Atomic Save & Native Win10/11 HiDPI UX**: Journaled atomic save transactions (`XOPPTX1`) for `.xopp` and autosave, explicit page-order mappings for in-place PDF rewrites, leaf-locked undo safety, high-refresh scrolling, dynamic DPI scaling (`100%–250%+`), and native Windows 11 Snap Layout flyouts.
@@ -116,6 +116,7 @@
 ### 手写与阅读双模态工作台
 
 - **双模式切换与快捷笔条**：顶栏无边框分段按钮在**手写创作**与**沉浸阅读**之间一键切换（按文档自动记忆工作模式）。阅读模式下划词具备双栏 PDF 分栏感知并弹出 `38px` 紧凑批注浮条；数位笔悬停或落笔时自动唤醒快捷笔条，随时切换钢笔、荧光笔、橡皮擦及笔头形状与颜色，落笔完毕即回到流畅浏览。
+- **全栈物理弹簧动效（Studio 2.0）**：内置零依赖解析解二阶阻尼弹簧引擎（`Pop / Glide / Float / Settle` 四档，适配 `60–165 Hz` 高刷帧时钟，胶囊轨道打断反向时保留连续速度）。主工具岛与粗细槽选中胶囊、`手写 | 阅读` 与 `译 速查 | ✦ AI 助手` 分段滑块以及侧栏指示线均带液态速度拉伸与微过冲回弹；钢笔、荧光笔、橡皮、色块与粗细圆点具备按压蓄力与松手 Q 弹反馈；浮条、翻译卡、模态确认窗与保存完成对勾采用轻量落定入场（退场保持快速单调无拖泥带水）；AI 原文引用跳转改为取景框向内收拢对焦。开启系统或应用内「减少动态效果」时，关闭弹性位移与缩放动画（快速工具提示仅保留自动淡出）；笔迹坐标、滚动视口与分栏宽度严禁过冲，确保书写跟手无延迟。
 - **清爽人体工学布局**：顶栏右侧精简为 **OCR、AI/速查、搜索、设置、专注** 5 枚核心高频图标（左键 `✦` 开合双态面板，右键直达词典速查）；图片、LaTeX 公式、框选 OCR、三角板、圆规与抓手整合进工具岛 **`⊕ 插入与工具`** 弹出菜单（浮动工具栏模式直铺常用工具，核心画笔继续支持右下角热区与长按唤出属性卡）；套索悬浮条将水平/垂直翻转与置顶/置底归入 `2×2` 变换图标菜单，右侧收敛为 `OCR / 公式 / 批改`。
 - **4 款护眼纸色与深色自动雾灰联动**：内置原白、象牙白（`#FFFEFA`）、暖米白（`#F8F3E8`）、雾灰白（`#F1F3F5`）4 款纸色，与深浅色界面无缝联动；主题切换整合进顶栏 `⚙` 快捷设置（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>），开启「深色界面自动搭配柔和雾灰纸色」后自动持久记忆原纸色，重启后切回浅色仍无损恢复。
 
@@ -144,6 +145,7 @@
 ## 工程架构与数据安全
 
 - **零模型体积膨胀与本机密钥加密**：不捆绑任何本地大模型权重或新增第三方网络库，完全复用 Windows 原生异步 `WinHTTP`、`Cairo` 与 `GTK3`；OCR 网络栈采用合规的异步状态回调与 `HANDLE_CLOSING` 托管机制，实现严格的 `18s` 墙钟超时；API Key 采用 **Windows DPAPI** 本机用户态加密保存，绝不明文落盘。
+- **高刷动效与静态定位缓存**：弹簧动效统一使用闭式解析解驱动（消除帧率差异与挂起补播），PDF 选区浮条缓存静态避让矩形避免入场动画逐帧重算包围盒，浮动工具箱拖动与吸附改走轻量级位置分配，在保持弹性手感的同时控制布局开销。
 - **崩溃安全的原子保存事务**：PDF 原位保存、`.xopp` 手动保存与后台自动保存统一采用同目录临时文件暂存、硬链接/副本非破坏性备份、`XOPPTX1` 幂等回滚日志与 `MoveFileExW(..., MOVEFILE_WRITE_THROUGH)` 原子替换；结合三态路径探针与回滚失败备份保留机制，并在重排或删页撤销时精准维护底稿页码映射与伴随 `.bg.pdf` 基线，防止异常中断造成文档损坏；撤销栈使用纯叶子互斥锁与编辑版本号令牌，消除跨线程死锁并杜绝撤销/重做或拖动合并期间误标已自动保存。
 - **Windows 10/11 原生高刷、高分屏与中文环境兼容**：滚动期间维持帧时钟泵，搭配四边窄条阴影加速与非阻塞异步 PDF 缓存；右下角提供完整展开、紧凑胶囊与窄窗折叠三态悬浮页码/缩放 HUD；支持 `100%–250%+` 动态 DPI 缩放与 `860×660` 窄窗多级折叠；无边框窗口完整支持拖顶最大化、Aero Snap 与 **Win11 悬停最大化按钮 4 组 11 格分屏布局浮窗**（磨砂预览）；自动区分鼠标浏览平移与数位笔落笔即写；便携版支持解压至任意中文/非 ASCII 路径，内置 Poppler 未嵌入 `Symbol` 字体替代修复（解决数学讲义减号 `U+2212` 显示异常），随附 `libsqlite3-0.dll` 等全部运行时依赖。
 
@@ -151,7 +153,7 @@
 
 ## 下载与快速上手
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v1.3.8-studio.5-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v2.0.0-studio-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装，已随附 GTK3 / Poppler / QPDF / SQLite / Fontconfig 全部运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选「始终使用」。

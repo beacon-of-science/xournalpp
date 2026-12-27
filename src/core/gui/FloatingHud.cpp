@@ -1,4 +1,5 @@
 #include "FloatingHud.h"
+#include "StudioSpring.h"
 
 #include <algorithm>
 #include <cmath>
@@ -532,6 +533,11 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                     cairo_stroke(cr);
                     const double p = std::clamp(self->saveCheckProgress, 0.0, 1.0);
                     if (p > 0.01) {
+                        const double chkScale = std::clamp(self->saveCheckScale, 0.85, 1.20);
+                        cairo_save(cr);
+                        cairo_translate(cr, 12.2, 10.6);
+                        cairo_scale(cr, chkScale, chkScale);
+                        cairo_translate(cr, -12.2, -10.6);
                         if (p < 0.99) cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
                         const double p1 = std::min(1.0, p / 0.42);
                         const double p2 = std::clamp((p - 0.42) / 0.58, 0.0, 1.0);
@@ -539,6 +545,7 @@ FloatingHud::FloatingHud(MainWindow* mainWindow, GtkOverlay* overlay, Control* c
                         cairo_line_to(cr, 9.0 + 2.3 * p1, 10.6 + 2.2 * p1);
                         if (p2 > 0.01) cairo_line_to(cr, 11.3 + 4.4 * p2, 12.8 - 4.4 * p2);
                         cairo_stroke(cr);
+                        cairo_restore(cr);
                     }
                 }
                 cairo_restore(cr);
@@ -1133,6 +1140,13 @@ void FloatingHud::releasePopoversAndTicks() {
         }
         this->saveCheckTickId = 0;
     }
+    if (this->jumpBackPulseTickId != 0) {
+        if (this->jumpBackBtn && GTK_IS_WIDGET(this->jumpBackBtn) &&
+            !gtk_widget_in_destruction(this->jumpBackBtn)) {
+            gtk_widget_remove_tick_callback(this->jumpBackBtn, this->jumpBackPulseTickId);
+        }
+        this->jumpBackPulseTickId = 0;
+    }
     if (this->paperPopover) {
         if (GTK_IS_POPOVER(this->paperPopover)) {
             gtk_popover_set_relative_to(GTK_POPOVER(this->paperPopover), nullptr);
@@ -1159,6 +1173,16 @@ FloatingHud::~FloatingHud() {
     if (this->jumpBackTimerId != 0) {
         g_source_remove(this->jumpBackTimerId);
         this->jumpBackTimerId = 0;
+    }
+    if (this->jumpBackPulseTickId != 0) {
+        if (this->jumpBackBtn && GTK_IS_WIDGET(this->jumpBackBtn) &&
+            !gtk_widget_in_destruction(this->jumpBackBtn)) {
+            gtk_widget_remove_tick_callback(this->jumpBackBtn, this->jumpBackPulseTickId);
+        }
+        this->jumpBackPulseTickId = 0;
+        if (this->jumpBackBtn && GTK_IS_WIDGET(this->jumpBackBtn)) {
+            gtk_widget_set_margin_start(this->jumpBackBtn, 0);
+        }
     }
     if (this->container && G_IS_OBJECT(this->container)) {
         g_signal_handlers_disconnect_by_data(this->container, this);
@@ -1200,6 +1224,9 @@ void FloatingHud::setDisplayStateInternal(DisplayState state) {
 
 void FloatingHud::setDisplayState(DisplayState state) {
     this->autoCollapsedForNarrow = false;
+    if (this->stateStack) {
+        gtk_stack_set_transition_duration(GTK_STACK(this->stateStack), isReduceMotionEnabled() ? 0 : 140);
+    }
     setDisplayStateInternal(state);
 }
 
@@ -1249,24 +1276,37 @@ void FloatingHud::notifySaveState(bool isSaved, bool hasDiskPath, bool animateCh
         else if (hasDiskPath) gtk_label_set_text(GTK_LABEL(this->saveLabel), "已保存");
         else gtk_label_set_text(GTK_LABEL(this->saveLabel), "新文档");
     }
-    if (animateCheck && isSaved && !isReduceMotionEnabled() && this->saveIconArea) {
-        if (this->saveCheckTickId != 0) {
+    if (this->saveCheckTickId != 0) {
+        if (this->saveIconArea && GTK_IS_WIDGET(this->saveIconArea) &&
+            !gtk_widget_in_destruction(this->saveIconArea)) {
             gtk_widget_remove_tick_callback(this->saveIconArea, this->saveCheckTickId);
-            this->saveCheckTickId = 0;
         }
+        this->saveCheckTickId = 0;
+    }
+    if (animateCheck && isSaved && !isReduceMotionEnabled() && this->saveIconArea) {
         this->saveCheckProgress = 0.0;
+        this->saveCheckScale = 0.92;
         this->saveCheckStartUs = g_get_monotonic_time();
         this->saveCheckTickId = gtk_widget_add_tick_callback(
                 this->saveIconArea,
-                +[](GtkWidget* w, GdkFrameClock*, gpointer selfPtr) -> gboolean {
+                +[](GtkWidget* w, GdkFrameClock* clk, gpointer selfPtr) -> gboolean {
                     auto* self = static_cast<FloatingHud*>(selfPtr);
-                    const double t = std::clamp(
-                            static_cast<double>(g_get_monotonic_time() - self->saveCheckStartUs) / 240000.0, 0.0, 1.0);
+                    const double sec = std::max(
+                            0.0, static_cast<double>(StudioSpring::frameTimeUs(clk) - self->saveCheckStartUs) /
+                                         1000000.0);
+                    const double t = std::clamp(sec / 0.14, 0.0, 1.0);
                     const double inv = 1.0 - t;
                     self->saveCheckProgress = 1.0 - inv * inv * inv;
+                    if (sec >= 0.085) {
+                        const double pop = StudioSpring::sample(sec - 0.085, StudioSpring::Pop);
+                        self->saveCheckScale = 0.92 + 0.08 * pop + 0.09 * std::max(0.0, pop - 1.0) * 6.0;
+                    } else {
+                        self->saveCheckScale = 0.92;
+                    }
                     gtk_widget_queue_draw(w);
-                    if (t >= 1.0) {
+                    if (sec >= 0.30) {
                         self->saveCheckProgress = 1.0;
+                        self->saveCheckScale = 1.0;
                         self->saveCheckTickId = 0;
                         return G_SOURCE_REMOVE;
                     }
@@ -1275,6 +1315,7 @@ void FloatingHud::notifySaveState(bool isSaved, bool hasDiskPath, bool animateCh
                 this, nullptr);
     } else {
         this->saveCheckProgress = isSaved ? 1.0 : 0.0;
+        this->saveCheckScale = 1.0;
         if (this->saveIconArea) gtk_widget_queue_draw(this->saveIconArea);
     }
 }
@@ -1425,6 +1466,31 @@ void FloatingHud::showJumpBack(size_t fromPageIdx) {
         gtk_revealer_set_transition_duration(GTK_REVEALER(this->compactJumpBackRevealer), dur);
         gtk_revealer_set_reveal_child(GTK_REVEALER(this->compactJumpBackRevealer), TRUE);
     }
+    if (!isReduceMotionEnabled() && this->jumpBackBtn && gtk_widget_get_realized(this->jumpBackBtn)) {
+        if (this->jumpBackPulseTickId != 0) {
+            gtk_widget_remove_tick_callback(this->jumpBackBtn, this->jumpBackPulseTickId);
+            this->jumpBackPulseTickId = 0;
+        }
+        this->jumpBackPulseStartUs = g_get_monotonic_time();
+        this->jumpBackPulseTickId = gtk_widget_add_tick_callback(
+                this->jumpBackBtn,
+                +[](GtkWidget* w, GdkFrameClock* clk, gpointer selfPtr) -> gboolean {
+                    auto* self = static_cast<FloatingHud*>(selfPtr);
+                    const double sec = std::max(
+                            0.0, static_cast<double>(StudioSpring::frameTimeUs(clk) - self->jumpBackPulseStartUs) /
+                                         1000000.0);
+                    const double wave = std::sin(std::clamp(sec / 0.20, 0.0, 1.0) * M_PI);
+                    const int pullPx = static_cast<int>(std::lround(wave * 2.5));
+                    gtk_widget_set_margin_start(w, std::max(0, 2 - pullPx));
+                    if (sec >= 0.20) {
+                        gtk_widget_set_margin_start(w, 0);
+                        self->jumpBackPulseTickId = 0;
+                        return G_SOURCE_REMOVE;
+                    }
+                    return G_SOURCE_CONTINUE;
+                },
+                this, nullptr);
+    }
     if (this->jumpBackTimerId != 0) g_source_remove(this->jumpBackTimerId);
     this->jumpBackTimerId = g_timeout_add(
             8000,
@@ -1441,6 +1507,16 @@ void FloatingHud::hideJumpBack() {
     if (this->jumpBackTimerId != 0) {
         g_source_remove(this->jumpBackTimerId);
         this->jumpBackTimerId = 0;
+    }
+    if (this->jumpBackPulseTickId != 0) {
+        if (this->jumpBackBtn && GTK_IS_WIDGET(this->jumpBackBtn) &&
+            !gtk_widget_in_destruction(this->jumpBackBtn)) {
+            gtk_widget_remove_tick_callback(this->jumpBackBtn, this->jumpBackPulseTickId);
+        }
+        this->jumpBackPulseTickId = 0;
+        if (this->jumpBackBtn && GTK_IS_WIDGET(this->jumpBackBtn)) {
+            gtk_widget_set_margin_start(this->jumpBackBtn, 0);
+        }
     }
     const int dur = isReduceMotionEnabled() ? 0 : 150;
     if (this->jumpBackRevealer) {

@@ -7,6 +7,7 @@
 #include <glib.h>     // for gboolean
 #include <gtk/gtk.h>  // for GtkButton, GtkOverlay
 
+#include "gui/StudioSpring.h"
 #include "model/XojPage.h"          // for PdfMarkupKind
 #include "pdf/base/XojPdfPage.h"    // for XojPdfPageSelectionStyle
 #include "util/Color.h"             // for Color
@@ -143,12 +144,26 @@ private:
     gulong hAdjHandlerId = 0;
     gulong vAdjHandlerId = 0;
 
-    // Smooth micro-overlay reveal/fade animation (130ms in / 95ms out + 6dp slide)
+    // Smooth micro-overlay reveal/fade animation (Float spring entry / 95ms monotonic exit)
     double revealProgress = 0.0;
+    double revealOpacity = 0.0;
     double animFromProgress = 0.0;
+    double animFromOpacity = 0.0;
     bool animShowing = false;
     gint64 animStartUs = 0;
     guint animTickId = 0;
+    gulong overlayPosHandlerId = 0;
+
+    // Cached static placement so spring animation never re-runs text-rect & obstacle avoidance
+    void invalidateBasePlacement() { this->basePlacementValid = false; }
+    bool basePlacementValid = false;
+    int cachedBaseX = 0;
+    int cachedBaseY = 0;
+    int cachedBaseW = 0;
+    int cachedBaseH = 0;
+    int cachedSwW = 0;
+    int cachedSwH = 0;
+    int lastAppliedOffsetPx = 0;
 
     GtkWidget* pillBox = nullptr;
     GtkWidget* pillSep = nullptr;

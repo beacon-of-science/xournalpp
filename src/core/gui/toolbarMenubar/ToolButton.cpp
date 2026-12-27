@@ -9,6 +9,7 @@
 #include <glib.h>
 #include <gtk/gtk.h>
 
+#include "gui/StudioSpring.h"
 #include "gui/toolbarMenubar/AbstractToolItem.h"  // for AbstractToolItem
 #include "control/ToolEnums.h"
 #include "util/GVariantTemplate.h"
@@ -18,7 +19,6 @@
 
 namespace {
 constexpr gint64 THICKNESS_MORPH_US = 150000;
-constexpr gint64 STATIONERY_LIFT_US = 160000;
 constexpr guint TOOL_LONG_PRESS_MS = 320;
 constexpr double CORNER_HOTZONE_PX = 20.0;
 
@@ -148,10 +148,10 @@ struct StationeryIconData {
     CustomToolIconKind kind = CustomToolIconKind::None;
     bool hasPopover = false;
     bool isShapePicker = false;
-    double lift = 0.0;      // 0 = recessed (+4px), 1 = lifted (-4px)
-    double fromLift = 0.0;
-    double targetLift = 0.0;
-    gint64 animStartUs = 0;
+    StudioSpring::State liftSpring{};
+    StudioSpring::State scaleSpring{1.0, 0.0, 1.0};
+    bool pressed = false;
+    gint64 lastTickUs = 0;
     guint tickId = 0;
 };
 
@@ -496,20 +496,40 @@ void drawCommandLineIconCairo(cairo_t* cr, CustomToolIconKind kind, bool active,
     }
 }
 
-gboolean onStationeryTick(GtkWidget* widget, GdkFrameClock*, gpointer ptr) {
+bool isStationeryReduceMotion() {
+    if (g_stationeryColorProvider && g_stationeryColorProvider().reduceMotion) {
+        return true;
+    }
+    gboolean animEnabled = TRUE;
+    if (GtkSettings* gs = gtk_settings_get_default()) {
+        g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+    }
+    return !animEnabled;
+}
+
+gboolean onStationeryTick(GtkWidget* widget, GdkFrameClock* clock, gpointer ptr) {
     auto* d = static_cast<StationeryIconData*>(ptr);
-    const double rawT =
-            std::clamp(static_cast<double>(g_get_monotonic_time() - d->animStartUs) / STATIONERY_LIFT_US, 0.0, 1.0);
-    const double inv = 1.0 - rawT;
-    const double ease = 1.0 - inv * inv * inv;
-    d->lift = d->fromLift + (d->targetLift - d->fromLift) * ease;
+    const double dt = StudioSpring::computeDt(d->lastTickUs, clock);
+    if (dt <= 0.0) {
+        return G_SOURCE_CONTINUE;
+    }
+    d->liftSpring.step(dt, StudioSpring::Pop);
+    d->scaleSpring.step(dt, d->pressed ? StudioSpring::Settle : StudioSpring::Pop);
     gtk_widget_queue_draw(widget);
-    if (rawT >= 1.0) {
-        d->lift = d->targetLift;
+    if (d->liftSpring.settled(0.002, 0.03) && d->scaleSpring.settled(0.0015, 0.025)) {
+        d->liftSpring.snap(d->liftSpring.target);
+        d->scaleSpring.snap(d->scaleSpring.target);
         d->tickId = 0;
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
+}
+
+void ensureStationeryTick(StationeryIconData* d) {
+    if (d && d->tickId == 0 && d->area) {
+        d->lastTickUs = 0;
+        d->tickId = gtk_widget_add_tick_callback(d->area, onStationeryTick, d, nullptr);
+    }
 }
 
 gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
@@ -554,8 +574,22 @@ gboolean onStationeryDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
                                   : (isStationeryKind(d->kind) ? std::min(std::min(ww, hh) * 0.94, 37.0)
                                                                : std::min(std::min(ww, hh) * 0.86, 29.5));
     const double sc = iconSz / 24.0;
-    const double liftY = isStationeryKind(d->kind) ? (-0.6 - 1.4 * std::clamp(d->lift, 0.0, 1.0)) : 0.0;
-    cairo_translate(cr, (ww - 24.0 * sc) * 0.5, (hh - 24.0 * sc) * 0.5 + liftY);
+    const double liftVal =
+            isStationeryKind(d->kind) ? StudioSpring::softClamp(d->liftSpring.x, -0.25, 1.25, 0.25) : 0.0;
+    const double popScale = std::clamp(d->scaleSpring.x, 0.82, 1.18);
+    const double pressSinkY = (1.0 - std::min(1.0, popScale)) * 8.0;
+    const double liftY = isStationeryKind(d->kind) ? (-0.6 - 1.55 * liftVal + pressSinkY) : pressSinkY;
+    const double tiltRad = (d->kind == CustomToolIconKind::FountainPen || d->kind == CustomToolIconKind::Highlighter)
+                                   ? std::clamp(d->liftSpring.v * 0.0085, -0.055, 0.055)
+                                   : 0.0;
+    const double pivotX = ww * 0.5;
+    const double pivotY = hh * 0.58;
+    cairo_translate(cr, pivotX, pivotY + liftY);
+    if (std::abs(tiltRad) > 0.0005) {
+        cairo_rotate(cr, tiltRad);
+    }
+    cairo_scale(cr, popScale, popScale);
+    cairo_translate(cr, -12.0 * sc, -13.92 * sc);
     cairo_scale(cr, sc, sc);
     switch (d->kind) {
         case CustomToolIconKind::FountainPen:
@@ -610,9 +644,8 @@ GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind,
     d->hasPopover = hasPopover;
     d->isShapePicker = isShapePicker;
     const bool initActive = btn && gtk_toggle_button_get_active(btn);
-    d->lift = initActive ? 1.0 : 0.0;
-    d->fromLift = d->lift;
-    d->targetLift = d->lift;
+    d->liftSpring.snap(initActive ? 1.0 : 0.0);
+    d->scaleSpring.snap(1.0);
     g_stationeryIcons.push_back(d);
     g_object_set_data(G_OBJECT(area), "stationery-icon-data", d);
 
@@ -631,6 +664,59 @@ GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind,
             GConnectFlags(0));
 
     if (btn) {
+        gtk_widget_add_events(GTK_WIDGET(btn), GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_LEAVE_NOTIFY_MASK);
+        g_signal_connect_object(
+                btn, "button-press-event",
+                G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                    if (!ev || ev->button != 1) return FALSE;
+                    auto* sd = static_cast<StationeryIconData*>(
+                            g_object_get_data(G_OBJECT(areaPtr), "stationery-icon-data"));
+                    if (!sd || !sd->area || isStationeryReduceMotion()) return FALSE;
+                    sd->pressed = true;
+                    sd->scaleSpring.retarget(0.90);
+                    ensureStationeryTick(sd);
+                    return FALSE;
+                }),
+                area, GConnectFlags(0));
+        g_signal_connect_object(
+                btn, "button-release-event",
+                G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                    if (!ev || ev->button != 1) return FALSE;
+                    auto* sd = static_cast<StationeryIconData*>(
+                            g_object_get_data(G_OBJECT(areaPtr), "stationery-icon-data"));
+                    if (!sd || !sd->area) return FALSE;
+                    const bool wasPressed = sd->pressed;
+                    sd->pressed = false;
+                    if (isStationeryReduceMotion()) {
+                        sd->scaleSpring.snap(1.0);
+                        gtk_widget_queue_draw(sd->area);
+                        return FALSE;
+                    }
+                    sd->scaleSpring.retarget(1.0);
+                    if (wasPressed) {
+                        sd->scaleSpring.impulse(2.2, 8.0);
+                    }
+                    ensureStationeryTick(sd);
+                    return FALSE;
+                }),
+                area, GConnectFlags(0));
+        g_signal_connect_object(
+                btn, "leave-notify-event",
+                G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer areaPtr) -> gboolean {
+                    auto* sd = static_cast<StationeryIconData*>(
+                            g_object_get_data(G_OBJECT(areaPtr), "stationery-icon-data"));
+                    if (!sd || !sd->area || !sd->pressed) return FALSE;
+                    sd->pressed = false;
+                    if (isStationeryReduceMotion()) {
+                        sd->scaleSpring.snap(1.0);
+                        gtk_widget_queue_draw(sd->area);
+                        return FALSE;
+                    }
+                    sd->scaleSpring.retarget(1.0);
+                    ensureStationeryTick(sd);
+                    return FALSE;
+                }),
+                area, GConnectFlags(0));
         g_signal_connect_object(
                 btn, "toggled",
                 G_CALLBACK(+[](GtkToggleButton* b, gpointer areaPtr) {
@@ -639,22 +725,20 @@ GtkWidget* createStationeryWidget(GtkToggleButton* btn, CustomToolIconKind kind,
                     if (!sd || !sd->area) {
                         return;
                     }
-                    const double tgt = gtk_toggle_button_get_active(b) ? 1.0 : 0.0;
-                    const bool reduce = g_stationeryColorProvider ? g_stationeryColorProvider().reduceMotion : false;
-                    if (!isStationeryKind(sd->kind) || reduce) {
-                        sd->lift = tgt;
-                        sd->fromLift = tgt;
-                        sd->targetLift = tgt;
+                    const bool active = gtk_toggle_button_get_active(b);
+                    const double tgt = active ? 1.0 : 0.0;
+                    if (!isStationeryKind(sd->kind) || isStationeryReduceMotion()) {
+                        sd->liftSpring.snap(tgt);
+                        sd->scaleSpring.snap(1.0);
                         gtk_widget_queue_draw(sd->area);
                         return;
                     }
-                    if (std::abs(sd->targetLift - tgt) > 0.01) {
-                        sd->fromLift = sd->lift;
-                        sd->targetLift = tgt;
-                        sd->animStartUs = g_get_monotonic_time();
-                        if (sd->tickId == 0) {
-                            sd->tickId = gtk_widget_add_tick_callback(sd->area, onStationeryTick, sd, nullptr);
+                    if (std::abs(sd->liftSpring.target - tgt) > 0.01) {
+                        sd->liftSpring.retarget(tgt);
+                        if (active) {
+                            sd->liftSpring.impulse(1.8, 6.0);
                         }
+                        ensureStationeryTick(sd);
                     }
                 }),
                 area, GConnectFlags(0));
@@ -740,28 +824,69 @@ struct ThicknessGlyphData {
     bool darkMode = false;
     std::vector<double> dashes;
 
+    bool morphActive = false;
     gint64 animStartUs = 0;
+    StudioSpring::State popScale{1.0, 0.0, 1.0};
+    bool pressed = false;
+    bool wasActive = false;
+    gint64 lastSpringUs = 0;
     guint tickId = 0;
 };
 
 static std::vector<ThicknessGlyphData*> g_thicknessGlyphs;
 
-gboolean onThicknessTick(GtkWidget* widget, GdkFrameClock*, gpointer ptr) {
+bool isThicknessReduceMotion() {
+    if (g_thicknessPreviewProvider && g_thicknessPreviewProvider().reduceMotion) {
+        return true;
+    }
+    gboolean animEnabled = TRUE;
+    if (GtkSettings* gs = gtk_settings_get_default()) {
+        g_object_get(gs, "gtk-enable-animations", &animEnabled, nullptr);
+    }
+    return !animEnabled;
+}
+
+gboolean onThicknessTick(GtkWidget* widget, GdkFrameClock* clock, gpointer ptr) {
     auto* d = static_cast<ThicknessGlyphData*>(ptr);
-    const double rawT =
-            std::clamp(static_cast<double>(g_get_monotonic_time() - d->animStartUs) / THICKNESS_MORPH_US, 0.0, 1.0);
-    const double inv = 1.0 - rawT;
-    const double ease = 1.0 - inv * inv * inv;
-    d->displayColor = lerpColor(d->fromColor, d->targetColor, ease);
-    d->hlMorph = lerpD(d->fromHlMorph, d->targetHlMorph, ease);
+    bool morphDone = true;
+    if (d->morphActive) {
+        const double rawT = std::clamp(
+                static_cast<double>(StudioSpring::frameTimeUs(clock) - d->animStartUs) / THICKNESS_MORPH_US, 0.0, 1.0);
+        const double inv = 1.0 - rawT;
+        const double ease = 1.0 - inv * inv * inv;
+        d->displayColor = lerpColor(d->fromColor, d->targetColor, ease);
+        d->hlMorph = lerpD(d->fromHlMorph, d->targetHlMorph, ease);
+        if (rawT >= 1.0) {
+            d->displayColor = d->targetColor;
+            d->hlMorph = d->targetHlMorph;
+            d->morphActive = false;
+        } else {
+            morphDone = false;
+        }
+    }
+
+    const double dt = StudioSpring::computeDt(d->lastSpringUs, clock);
+    if (dt > 0.0) {
+        d->popScale.step(dt, d->pressed ? StudioSpring::Settle : StudioSpring::Pop);
+    }
+    const bool scaleDone = d->popScale.settled(0.0015, 0.025);
+    if (scaleDone) {
+        d->popScale.snap(d->popScale.target);
+    }
+
     gtk_widget_queue_draw(widget);
-    if (rawT >= 1.0) {
-        d->displayColor = d->targetColor;
-        d->hlMorph = d->targetHlMorph;
+    if (morphDone && scaleDone) {
         d->tickId = 0;
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
+}
+
+void ensureThicknessTick(ThicknessGlyphData* d) {
+    if (d && d->tickId == 0 && d->area) {
+        d->lastSpringUs = 0;
+        d->tickId = gtk_widget_add_tick_callback(d->area, onThicknessTick, d, nullptr);
+    }
 }
 
 gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
@@ -775,6 +900,12 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
     GtkWidget* toplevel = gtk_widget_get_toplevel(w);
     const bool dark =
             d->darkMode || (toplevel && gtk_style_context_has_class(gtk_widget_get_style_context(toplevel), "darkMode"));
+
+    const double pScale = std::clamp(d->popScale.x, 0.80, 1.22);
+    cairo_save(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_scale(cr, pScale, pScale);
+    cairo_translate(cr, -cx, -cy);
 
     // Eraser mode: draw crisp hollow circular size ring matching actual eraser diameter ladder
     if (d->isEraser) {
@@ -796,6 +927,7 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
         }
         cairo_set_line_width(cr, active ? 1.8 : 1.45);
         cairo_stroke(cr);
+        cairo_restore(cr);
         cairo_restore(cr);
         return FALSE;
     }
@@ -911,6 +1043,7 @@ gboolean onThicknessDraw(GtkWidget* w, cairo_t* cr, gpointer ptr) {
         cairo_restore(cr);
     }
 
+    cairo_restore(cr);
     return FALSE;
 }
 
@@ -941,7 +1074,10 @@ GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string&
         data->dashes = st.dashes;
     }
 
+    data->wasActive = btn && gtk_toggle_button_get_active(btn);
+    data->popScale.snap(1.0);
     g_thicknessGlyphs.push_back(data);
+    g_object_set_data(G_OBJECT(area), "thickness-glyph-data", data);
 
     g_signal_connect_data(
             area, "draw", G_CALLBACK(onThicknessDraw), data,
@@ -957,7 +1093,71 @@ GtkWidget* createThicknessSegmentWidget(GtkToggleButton* btn, const std::string&
             },
             GConnectFlags(0));
 
-    g_signal_connect_object(btn, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer areaPtr) {
+    gtk_widget_add_events(GTK_WIDGET(btn), GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_LEAVE_NOTIFY_MASK);
+    g_signal_connect_object(
+            btn, "button-press-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                if (!ev || ev->button != 1) return FALSE;
+                auto* d = static_cast<ThicknessGlyphData*>(
+                        g_object_get_data(G_OBJECT(areaPtr), "thickness-glyph-data"));
+                if (!d || isThicknessReduceMotion()) return FALSE;
+                d->pressed = true;
+                d->popScale.retarget(0.87);
+                ensureThicknessTick(d);
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "button-release-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventButton* ev, gpointer areaPtr) -> gboolean {
+                if (!ev || ev->button != 1) return FALSE;
+                auto* d = static_cast<ThicknessGlyphData*>(
+                        g_object_get_data(G_OBJECT(areaPtr), "thickness-glyph-data"));
+                if (!d) return FALSE;
+                const bool wasPressed = d->pressed;
+                d->pressed = false;
+                if (isThicknessReduceMotion()) {
+                    d->popScale.snap(1.0);
+                    gtk_widget_queue_draw(d->area);
+                    return FALSE;
+                }
+                d->popScale.retarget(1.0);
+                if (wasPressed) {
+                    d->popScale.impulse(2.4, 9.0);
+                }
+                ensureThicknessTick(d);
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(
+            btn, "leave-notify-event",
+            G_CALLBACK(+[](GtkWidget*, GdkEventCrossing*, gpointer areaPtr) -> gboolean {
+                auto* d = static_cast<ThicknessGlyphData*>(
+                        g_object_get_data(G_OBJECT(areaPtr), "thickness-glyph-data"));
+                if (!d || !d->pressed) return FALSE;
+                d->pressed = false;
+                if (isThicknessReduceMotion()) {
+                    d->popScale.snap(1.0);
+                    gtk_widget_queue_draw(d->area);
+                    return FALSE;
+                }
+                d->popScale.retarget(1.0);
+                ensureThicknessTick(d);
+                return FALSE;
+            }),
+            area, GConnectFlags(0));
+    g_signal_connect_object(btn, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer areaPtr) {
+                                auto* d = static_cast<ThicknessGlyphData*>(
+                                        g_object_get_data(G_OBJECT(areaPtr), "thickness-glyph-data"));
+                                const bool nowActive = gtk_toggle_button_get_active(b);
+                                if (d && nowActive && !d->wasActive && !isThicknessReduceMotion()) {
+                                    d->popScale.retarget(1.0);
+                                    d->popScale.impulse(2.4, 9.0);
+                                    ensureThicknessTick(d);
+                                }
+                                if (d) {
+                                    d->wasActive = nowActive;
+                                }
                                 gtk_widget_queue_draw(GTK_WIDGET(areaPtr));
                             }),
                             area, GConnectFlags(0));
@@ -1293,16 +1493,17 @@ void ToolButton::queueRepaintThicknessButtons() {
             d->hlMorph = targetHl;
             d->fromHlMorph = targetHl;
             d->targetHlMorph = targetHl;
+            d->morphActive = false;
+            d->popScale.snap(1.0);
             gtk_widget_queue_draw(d->area);
         } else if (needMorph) {
             d->fromColor = d->displayColor;
             d->targetColor = st.color;
             d->fromHlMorph = d->hlMorph;
             d->targetHlMorph = targetHl;
+            d->morphActive = true;
             d->animStartUs = now;
-            if (d->tickId == 0) {
-                d->tickId = gtk_widget_add_tick_callback(d->area, onThicknessTick, d, nullptr);
-            }
+            ensureThicknessTick(d);
         } else {
             gtk_widget_queue_draw(d->area);
         }

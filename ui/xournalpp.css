@@ -3083,6 +3083,29 @@ window.darkMode button.panel-mode-seg-btn:checked {
     box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35);
 }
 
+.panel-mode-seg.spring-pill-ready button.panel-mode-seg-btn:checked,
+window.darkMode .panel-mode-seg.spring-pill-ready button.panel-mode-seg-btn:checked {
+    background-color: transparent;
+    box-shadow: none;
+}
+
+/* Tactile spring press/pop feedback strictly on native GTK icon images (monotonic colors unchanged) */
+button.modern-header-btn image,
+button.floating-search-btn image,
+button.translate-sel-btn image,
+button.pdf-sel-action-btn image {
+    -gtk-icon-transform: scale(1);
+    transition: -gtk-icon-transform 210ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+button.modern-header-btn:active image,
+button.floating-search-btn:active image,
+button.translate-sel-btn:active image,
+button.pdf-sel-action-btn:active image {
+    -gtk-icon-transform: scale(0.90);
+    transition: -gtk-icon-transform 55ms ease-out;
+}
+
 button.ai-provider-chip {
     min-height: 28px;
     padding: 2px 10px;

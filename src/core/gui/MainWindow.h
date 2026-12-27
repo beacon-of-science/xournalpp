@@ -33,6 +33,7 @@
 #include "util/raii/GObjectSPtr.h"
 
 #include "GladeGui.h"            // for GladeGui
+#include "StudioSpring.h"        // for StudioSpring
 #include "ToolbarDefinitions.h"  // for TOOLBAR_DEFINITIONS_LEN
 
 class Control;
@@ -187,6 +188,8 @@ public:
     void refreshQuickSettingsPopover();
     GtkWidget* getQuickSettingsPopover() const { return quickSettingsPopover; }
     double getThemeGlyphProgress() const { return themeGlyphProgress; }
+    double getThemeGlyphScale() const { return themeGlyphScale; }
+    double getThemeGlyphExtraRot() const { return themeGlyphExtraRot; }
     bool showModalSheet(const std::string& markupMain, const std::string& secondary,
                         const std::vector<XojMsgBox::Button>& buttons,
                         xoj::util::move_only_function<void(int)>& callback);
@@ -441,6 +444,8 @@ private:
     bool lassoAiShowing = false;
     double lassoAiOpacity = 0.0;
     double lassoAiFromOpacity = 0.0;
+    double lassoAiSlideProgress = 1.0;
+    int lassoAiLastOffsetPx = 0;
     gint64 lassoAiAnimStartUs = 0;
     guint lassoAiAnimTickId = 0;
     int lassoAiAnchorX = 0;
@@ -523,6 +528,8 @@ private:
     double themeGlyphProgress = 0.0;
     double themeGlyphFrom = 0.0;
     double themeGlyphTarget = 0.0;
+    double themeGlyphScale = 1.0;
+    double themeGlyphExtraRot = 0.0;
     gint64 themeGlyphStartUs = 0;
     guint themeGlyphTickId = 0;
 
@@ -532,7 +539,12 @@ private:
     GtkWidget* toolToastLabel = nullptr;
     Color toolToastColor{0xFF295FCFU};
     bool toolToastIsEraser = false;
+    int toolToastBaseMarginTop = 0;
+    int toolToastLastMarginTop = -1;
+    StudioSpring::State toolToastDotScale{1.0, 0.0, 1.0};
+    gint64 toolToastLastUs = 0;
     gint64 toolToastStartUs = 0;
+    gint64 toolToastPulseLastUs = 0;
     guint toolToastTickId = 0;
 
     // Persistent interactive Draw Line mode badge at canvas top-center
@@ -563,19 +575,25 @@ private:
     int modeSegTier = 0;
     double appliedUiDpiScale = -1.0;
     double modeSegProgress = 1.0;
+    StudioSpring::State modeSegSpring{1.0, 0.0, 1.0};
+    gint64 modeSegLastFrameUs = 0;
     double modeSegAnimFrom = 1.0;
     double modeSegAnimTarget = 1.0;
     gint64 modeSegAnimStartUs = 0;
     guint modeSegAnimTickId = 0;
     double modeSegTempInkGlow = 0.0;
     double modeSegTempInkGlowFrom = 0.0;
+    double modeSegTempInkPulse = 0.0;
+    gint64 modeSegTempInkPulseStartUs = 0;
     gint64 modeSegTempInkStartUs = 0;
     guint modeSegTempInkHoldTimerId = 0;
     guint modeSegTempInkTickId = 0;
 
-    // Top floating pill island coordinated slide animation (40..200ms in, 0..160ms out)
+    // Top floating pill island coordinated slide animation (Float spring drop-in / 125ms monotonic hide)
     double topPillAnimOpacity = 1.0;
     double topPillAnimMargin = 10.0;
+    double topPillSlideOffsetPx = 0.0;
+    int lastAllocatedTopPillOffset = 0;
     double topPillFromOpacity = 1.0;
     double topPillTargetOpacity = 1.0;
     double topPillFromMargin = 10.0;
