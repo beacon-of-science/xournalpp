@@ -91,6 +91,9 @@ public:
      */
     void ensureRectIsVisible(int x, int y, int width, int height);
 
+    /// Returns the fixed horizontal padding (including column gaps) and unscaled content width for fit-width zoom.
+    void getFitWidthMetrics(double fallbackPageWidth, int& outFixedPaddingPx, double& outUnscaledContentWidth) const;
+
     /// Returns the height of the entire Layout - including centering padding
     int getTotalPixelHeight() const;
 

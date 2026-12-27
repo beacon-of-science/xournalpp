@@ -33,7 +33,7 @@ class ZoomListener;
 class ZoomControl: public DocumentListener {
 public:
     ZoomControl() = default;
-    ~ZoomControl() override = default;
+    ~ZoomControl() override;
 
     /**
      * Zoom one step
@@ -155,6 +155,16 @@ public:
 
     void animateZoomTo(double targetZoom, xoj::util::Point<double> zoomCenter);
     void stopZoomAnimation();
+    void invalidatePassiveResizeAnchor();
+
+    /// Snapshot/retain reading anchor before GtkXournal updates adjustment page-size values.
+    void beginViewportResizeCycle();
+
+    /// Synchronously apply passive ZoomFit / ZoomPresentation after viewport allocation completes.
+    void onViewportResized(int allocWidth, int allocHeight);
+
+    /// Cancel pending passive debounce timer and immediately unblock crisp PDF tile rerendering.
+    void flushPassiveZoomRerender();
 
     /// Clear all stored data from startZoomSequence()
     void endZoomSequence();
@@ -192,6 +202,10 @@ private:
      * @param stepSize Size of the step to take
      * @return The new zoom if a step is taken in the given direction.
      */
+    double computeFitZoomForViewportWidth(double viewportWidth, size_t pageNo = 0) const;
+    void schedulePassiveZoomRerenderUnblock();
+    void attachAnimWidget(GtkWidget* widget);
+    void detachAnimWidget();
     double withZoomStep(ZoomDirection direction, double stepSize) const;
 
     static gboolean onZoomAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
@@ -245,6 +259,16 @@ private:
     size_t current_page = static_cast<size_t>(-1);
     size_t last_page = static_cast<size_t>(-1);
     bool isZoomFittingNow = false;
+    bool inViewportAllocation = false;
+    bool passiveAnchorValid = false;
+    double passiveAnchorRatioY = 0.5;
+    xoj::util::Point<double> passiveDocAnchor{0.0, 0.0};
+    xoj::util::Point<double> passiveFixedPadding{0.0, 0.0};
+    xoj::util::Point<double> lastPassiveScrollPos{0.0, 0.0};
+    int lastPassiveFitPadPx = -1;
+    double lastPassiveContentW = -1.0;
+    gint64 lastPassiveResizeUs = 0;
+    guint passiveZoomUnblockTimerId = 0;
 
     // 60/120fps damped zoom animation state
     bool zoomAnimating = false;

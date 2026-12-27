@@ -886,6 +886,22 @@ auto Layout::getPageWithRelativePosition(size_t referencePageNumber, int columnO
     return pc.mapper.at({as_unsigned(as_signed(pos.col) + columnOffset), as_unsigned(as_signed(pos.row) + rowOffset)});
 }
 
+void Layout::getFitWidthMetrics(double fallbackPageWidth, int& outFixedPaddingPx,
+                                double& outUnscaledContentWidth) const {
+    std::lock_guard g{pc.m};
+    const size_t cols = std::max<size_t>(1, pc.mapper.getColumns());
+    auto* settings = this->view->getControl()->getSettings();
+    int baseHorizPad = 2 * XOURNAL_PADDING;
+    if (!settings || !settings->getUnlimitedScrolling()) {
+        baseHorizPad = pc.paddingLeft + pc.paddingRight;
+    }
+    const int colGap = static_cast<int>(cols - 1) * XOURNAL_PADDING_BETWEEN;
+    outFixedPaddingPx = baseHorizPad + colGap;
+    outUnscaledContentWidth = (cols > 1 && !pc.stretchableHorizontalPixelsAfterColumn.empty())
+                                      ? pc.stretchableHorizontalPixelsAfterColumn.back()
+                                      : fallbackPageWidth;
+}
+
 auto Layout::getTotalPixelHeight() const -> int {
     std::lock_guard g{pc.m};
     return getTotalPixelHeightUnsafe();

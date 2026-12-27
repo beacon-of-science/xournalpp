@@ -133,7 +133,7 @@
 ### 多模态 AI 学术助手与 7 万词离线词典
 
 - **免配置离线理工词库与多引擎翻译**：内置 **70,000+ 词条离线理工/学术双语词库**、常见物理量单位识别与本地 SQLite 缓存，无需任何 API Key 开箱即查；同时支持百度翻译、有道翻译、OpenAI 兼容流式接口与本地 Ollama，自动识别中英互译（EN↔ZH），配备一键隐私开关与完整支持中文输入法（IME）的跨页绿色高亮搜索卡。
-- **`译 速查 | ✦ AI 助手` 双态面板**：按 <kbd>Ctrl</kbd>+<kbd>J</kbd> 唤醒，支持悬浮对照卡（未钉住时滚动或落笔自动收起）与侧栏停靠两种视图，公式富文本随深浅主题动态切换配色（含 `Cambria Math` 数学算子回退）。
+- **`译 速查 | ✦ AI 助手` 双态面板**：按 <kbd>Ctrl</kbd>+<kbd>J</kbd> 唤醒，支持悬浮对照卡（未钉住时滚动或落笔自动收起）与侧栏停靠两种视图。右侧停靠栏采用固定内宽裁剪动画，开启适应页宽时，PDF 画布随侧栏同步缩放并保持阅读位置，减少开合过程中的文字重排和画面跳动；公式富文本随深浅主题动态切换配色（含 `Cambria Math` 数学算子回退）。
 - **三大精读工作流**：
   - **全文导读与本页精讲**：自动抽样目录书签、首页、末页及代表页生成结构化导读并附可点击 `[↗ P.x]` 跳转胶囊；纯扫描或手写页自动渲染含笔迹高清图交由视觉模型讲解。
   - **划词随手问**：阅读模式划词浮条点击 `✦ 问 AI`（或按 <kbd>Q</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>），自动挂载文档背景与局部上下文，提供 `讲通俗点 / 推导逻辑 / 举个例子` 快捷追问与流式停止。
@@ -153,7 +153,7 @@
 
 ## 下载与快速上手
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v2.0.0-studio-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v2.0.1-studio-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装，已随附 GTK3 / Poppler / QPDF / SQLite / Fontconfig 全部运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选「始终使用」。

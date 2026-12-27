@@ -423,19 +423,29 @@ private:
     int rightAiAnimFromW = 0;
     int rightAiAnimToW = 0;
     int rightAiAnimTargetPanW = 0;
+    int rightAiSplitCurVisW = 0;
+    int rightAiSplitTargetW = 0;
     int rightAiOverlayCurVisW = 0;
     int rightAiOverlayTargetW = 0;
+    bool pendingRightAiRelayout = false;
     double rightAiSheetSlideProgress = 1.0;
     bool rightAiAnimOverlayMode = false;
     bool rightAiAnimSheetMode = false;
     bool hudSuppressedBySheet = false;
     gint64 rightAiAnimStartUs = 0;
-    gint64 rightAiAnimDurationUs = 200000;
+    gint64 rightAiAnimDurationUs = 210000;
     guint rightAiAnimTickId = 0;
+    gint64 lastSharedAnimFrameCounter = -1;
+    gint64 lastSharedAnimTimestampUs = 0;
+    int queryPanedHandleSize(GtkWidget* paned) const;
+    int computeExpectedRightAiPanedAvailWidth(gint64 frameTimeUs) const;
+    gint64 resolveSharedAnimNowUs(GdkFrameClock* clock);
+    void refreshCanvasChromeAfterDrawerSettle();
     void stopRightAiAnimation();
     void finalizeRightAiHide();
     void applyRightAiOverlayWidth(int width);
-    void startRightAiWidthAnim(int fromW, int toW, int panW, bool overlayMode, bool sheetMode, gint64 durationUs);
+    void startRightAiWidthAnim(int fromW, int toW, int panW, bool overlayMode, bool sheetMode, gint64 durationUs,
+                               gint64 sharedStartUs = 0);
     static gboolean onRightAiAnimTick(GtkWidget* widget, GdkFrameClock* clock, gpointer userData);
 
     // Floating Lasso-to-AI action capsule over active EditSelection

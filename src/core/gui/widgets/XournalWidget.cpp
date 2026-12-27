@@ -13,6 +13,7 @@
 #include "control/Control.h"                // for Control
 #include "control/settings/Settings.h"      // for Settings
 #include "control/tools/EditSelection.h"    // for EditSelection
+#include "control/zoom/ZoomControl.h"       // for ZoomControl
 #include "gui/Layout.h"                     // for Layout
 #include "gui/LegacyRedrawable.h"           // for Redrawable
 #include "gui/MainWindow.h"                 // for MainWindow
@@ -200,11 +201,25 @@ static void gtk_xournal_size_allocate(GtkWidget* widget, GtkAllocation* allocati
     }
 
     GtkXournal* xournal = GTK_XOURNAL(widget);
+    const double prevW = gtk_adjustment_get_page_size(xournal->hadjustment);
+    const double prevH = gtk_adjustment_get_page_size(xournal->vadjustment);
+    const bool viewportChanged =
+            (std::abs(prevW - allocation->width) > 0.5) || (std::abs(prevH - allocation->height) > 0.5);
+    ZoomControl* zoom = (xournal->view && xournal->view->getControl())
+                                ? xournal->view->getControl()->getZoomControl()
+                                : nullptr;
+    if (viewportChanged && zoom) {
+        zoom->beginViewportResizeCycle();
+    }
 
     gtk_adjustment_set_page_size(xournal->hadjustment, allocation->width);
     gtk_adjustment_set_page_size(xournal->vadjustment, allocation->height);
 
     gtk_xournal_get_layout(widget)->recomputeCenteringPadding(allocation->width, allocation->height);
+
+    if (viewportChanged && zoom) {
+        zoom->onViewportResized(allocation->width, allocation->height);
+    }
 }
 
 static void gtk_xournal_realize(GtkWidget* widget) {

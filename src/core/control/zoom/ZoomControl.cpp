@@ -174,11 +174,46 @@ auto ZoomControl::withZoomStep(ZoomDirection direction, double zoomStep) const -
     return newZoom;
 }
 
-void ZoomControl::stopZoomAnimation() {
-    if (this->animTickId != 0 && this->animWidget) {
-        gtk_widget_remove_tick_callback(this->animWidget, this->animTickId);
+ZoomControl::~ZoomControl() {
+    stopZoomAnimation();
+    if (this->passiveZoomUnblockTimerId != 0) {
+        g_source_remove(this->passiveZoomUnblockTimerId);
+        this->passiveZoomUnblockTimerId = 0;
+    }
+}
+
+void ZoomControl::attachAnimWidget(GtkWidget* widget) {
+    if (this->animWidget == widget) {
+        return;
+    }
+    detachAnimWidget();
+    if (widget) {
+        this->animWidget = widget;
+        g_object_add_weak_pointer(G_OBJECT(widget), reinterpret_cast<gpointer*>(&this->animWidget));
+    }
+}
+
+void ZoomControl::detachAnimWidget() {
+    if (this->animWidget) {
+        if (this->animTickId != 0) {
+            gtk_widget_remove_tick_callback(this->animWidget, this->animTickId);
+            this->animTickId = 0;
+        }
+        g_object_remove_weak_pointer(G_OBJECT(this->animWidget), reinterpret_cast<gpointer*>(&this->animWidget));
+        this->animWidget = nullptr;
+    } else {
         this->animTickId = 0;
     }
+}
+
+void ZoomControl::invalidatePassiveResizeAnchor() {
+    this->passiveAnchorValid = false;
+    this->lastPassiveFitPadPx = -1;
+    this->lastPassiveContentW = -1.0;
+}
+
+void ZoomControl::stopZoomAnimation() {
+    detachAnimWidget();
     if (this->zoomAnimating) {
         this->zoomAnimating = false;
         if (isZoomSequenceActive()) {
@@ -200,7 +235,7 @@ void ZoomControl::animateZoomTo(double targetZoom, xoj::util::Point<double> zoom
         return;
     }
 
-    this->animWidget = this->view->getWidget();
+    attachAnimWidget(this->view->getWidget());
     this->animTargetZoom = targetZoom;
 
     if (!this->zoomAnimating) {
@@ -237,6 +272,7 @@ gboolean ZoomControl::onZoomAnimTick(GtkWidget*, GdkFrameClock*, gpointer userDa
         self->zoomSequenceChange(self->animTargetZoom, false);
         self->zoomAnimating = false;
         self->animTickId = 0;
+        self->detachAnimWidget();
         self->endZoomSequence();
         if (self->control && self->control->getScheduler()) {
             self->control->getScheduler()->unblockRerenderZoom();
@@ -374,23 +410,180 @@ void ZoomControl::removeZoomListener(ZoomListener* l) {
     }
 }
 
+void ZoomControl::flushPassiveZoomRerender() {
+    if (this->passiveZoomUnblockTimerId != 0) {
+        g_source_remove(this->passiveZoomUnblockTimerId);
+        this->passiveZoomUnblockTimerId = 0;
+    }
+    if (this->control && this->control->getScheduler()) {
+        this->control->getScheduler()->unblockRerenderZoom();
+    }
+}
+
+void ZoomControl::schedulePassiveZoomRerenderUnblock() {
+    if (this->passiveZoomUnblockTimerId != 0) {
+        g_source_remove(this->passiveZoomUnblockTimerId);
+        this->passiveZoomUnblockTimerId = 0;
+    }
+    auto onTimeout = +[](gpointer selfPtr) -> gboolean {
+        auto* self = static_cast<ZoomControl*>(selfPtr);
+        self->passiveZoomUnblockTimerId = 0;
+        if (self->control && self->control->getScheduler()) {
+            self->control->getScheduler()->unblockRerenderZoom();
+        }
+        return G_SOURCE_REMOVE;
+    };
+    this->passiveZoomUnblockTimerId = g_timeout_add(110, onTimeout, this);
+}
+
+auto ZoomControl::computeFitZoomForViewportWidth(double viewportWidth, size_t pageNo) const -> double {
+    if (!this->view || !this->view->getLayout() || !std::isfinite(viewportWidth) || viewportWidth <= 1.0) {
+        return -1.0;
+    }
+    if (pageNo == 0) {
+        pageNo = this->view->getCurrentPage();
+    }
+    XojPageView* page = this->view->getViewFor(pageNo);
+    if (!page) {
+        return -1.0;
+    }
+    int fixedPadPx = 0;
+    double contentW = 0.0;
+    this->view->getLayout()->getFitWidthMetrics(page->getWidth(), fixedPadPx, contentW);
+    if (!std::isfinite(contentW) || contentW <= 1.0) {
+        return -1.0;
+    }
+    // Reserve 2px slack so ceil_cast<int>(contentW * zoom) + fixedPadPx never exceeds viewportWidth
+    const double availW = std::max(32.0, viewportWidth - static_cast<double>(fixedPadPx) - 2.0);
+    return std::clamp(availW / contentW, this->zoomMin, this->zoomMax);
+}
+
+void ZoomControl::beginViewportResizeCycle() {
+    this->inViewportAllocation = true;
+    if (!this->view || !this->view->getLayout()) {
+        return;
+    }
+    // Do not disturb active pinch-to-zoom gestures
+    if (!this->isZoomFitMode() || (isZoomSequenceActive() && !this->zoomAnimating)) {
+        this->passiveAnchorValid = false;
+        return;
+    }
+    if (this->zoomAnimating) {
+        stopZoomAnimation();
+    }
+    const gint64 nowUs = g_get_monotonic_time();
+    const auto rect = getVisibleRect();
+    int curFitPadPx = 0;
+    double curContentW = 0.0;
+    if (XojPageView* pg = this->view->getViewFor(this->view->getCurrentPage())) {
+        this->view->getLayout()->getFitWidthMetrics(pg->getWidth(), curFitPadPx, curContentW);
+    }
+    const bool reuseLocked = this->passiveAnchorValid && (nowUs - this->lastPassiveResizeUs) < 250000 &&
+                             std::abs(rect.y - this->lastPassiveScrollPos.y) <= 2.0 &&
+                             std::abs(rect.x - this->lastPassiveScrollPos.x) <= 2.0 &&
+                             curFitPadPx == this->lastPassiveFitPadPx &&
+                             std::abs(curContentW - this->lastPassiveContentW) <= 0.5;
+    if (reuseLocked) {
+        return;
+    }
+    this->passiveAnchorRatioY = (rect.y <= 24.0) ? 0.0 : 0.5;
+    const xoj::util::Point<double> oldWidgetAnchor{rect.width * 0.5, rect.height * this->passiveAnchorRatioY};
+    const xoj::util::Point<double> oldViewPos{rect.x, rect.y};
+    const auto fixedPad = this->view->getLayout()->getFixedPaddingBeforePoint(oldViewPos + oldWidgetAnchor);
+    const auto centerPad = this->view->getLayout()->getCenteringPadding();
+    this->passiveFixedPadding = {static_cast<double>(fixedPad.x), static_cast<double>(fixedPad.y)};
+    this->passiveDocAnchor = (oldViewPos + oldWidgetAnchor - this->passiveFixedPadding -
+                              xoj::util::Point<double>(centerPad.x, centerPad.y)) /
+                             this->zoom;
+    this->lastPassiveFitPadPx = curFitPadPx;
+    this->lastPassiveContentW = curContentW;
+    this->passiveAnchorValid = true;
+}
+
+void ZoomControl::onViewportResized(int allocWidth, int allocHeight) {
+    struct ResetAllocGuard {
+        bool& flag;
+        ~ResetAllocGuard() { flag = false; }
+    } resetAlloc{this->inViewportAllocation};
+
+    if (this->isZoomFittingNow || !this->view || allocWidth <= 1 || allocHeight <= 1) {
+        return;
+    }
+
+    struct ResetFitGuard {
+        bool& flag;
+        ~ResetFitGuard() { flag = false; }
+    } resetFit{this->isZoomFittingNow};
+    this->isZoomFittingNow = true;
+
+    // Update presentation and fit zoom targets against the exact new viewport allocation
+    if (XojPageView* page = this->view->getViewFor(this->view->getCurrentPage())) {
+        const double zfw = static_cast<double>(allocWidth) / (page->getWidth() + 14.0);
+        const double zfh = static_cast<double>(allocHeight) / (page->getHeight() + 14.0);
+        this->zoomPresentationValue = std::clamp(zfw < zfh ? zfw : zfh, this->zoomMin, this->zoomMax);
+    }
+    const double newFitZoom = computeFitZoomForViewportWidth(static_cast<double>(allocWidth), 0);
+    if (newFitZoom > 0.0) {
+        this->zoomFitValue = newFitZoom;
+        fireZoomRangeValueChanged();
+    }
+
+    if (isZoomSequenceActive() && !this->zoomAnimating) {
+        return;
+    }
+
+    if (this->zoomPresentationMode) {
+        if (std::abs(this->zoom - this->zoomPresentationValue) > 1e-6) {
+            stopZoomAnimation();
+            zoomPresentation();
+            schedulePassiveZoomRerenderUnblock();
+        }
+        return;
+    }
+
+    if (!this->isZoomFitMode()) {
+        return;
+    }
+
+    stopZoomAnimation();
+    if (std::isfinite(this->zoomFitValue) && std::abs(this->zoom - this->zoomFitValue) > 1e-6) {
+        if (!this->passiveAnchorValid) {
+            const auto rect = getVisibleRect();
+            const double anchorY = (rect.y <= 24.0) ? 0.0 : (static_cast<double>(allocHeight) * 0.5);
+            startZoomSequence({static_cast<double>(allocWidth) * 0.5, anchorY});
+        } else {
+            this->zoomSequenceStart = this->zoom;
+            this->zoomWidgetPos = {static_cast<double>(allocWidth) * 0.5,
+                                   static_cast<double>(allocHeight) * this->passiveAnchorRatioY};
+            this->unscaledPixels = this->passiveFixedPadding;
+            this->scrollPosition = this->passiveDocAnchor;
+        }
+        setZoom(this->zoomFitValue);
+        endZoomSequence();
+        const auto afterRect = getVisibleRect();
+        this->lastPassiveScrollPos = {afterRect.x, afterRect.y};
+        this->lastPassiveResizeUs = g_get_monotonic_time();
+        schedulePassiveZoomRerenderUnblock();
+    }
+}
+
 void ZoomControl::initZoomHandler(GtkWidget* window, GtkWidget* widget, XournalView* v, Control* c) {
     this->control = c;
     this->view = v;
     gtk_widget_add_events(widget, GDK_TOUCHPAD_GESTURE_MASK);
     g_signal_connect(widget, "scroll-event", xoj::util::wrap_for_g_callback_v<onScrolledwindowMainScrollEvent>, this);
     g_signal_connect(widget, "event", xoj::util::wrap_for_g_callback_v<onTouchpadPinchEvent>, this);
-    g_signal_connect(v->getScrollHandling()->getHorizontal(), "notify::page-size",
-                     G_CALLBACK(+[](GObject*, GParamSpec*, gpointer self) {
-                         static_cast<ZoomControl*>(self)->updateZoomFitValue();
-                         static_cast<ZoomControl*>(self)->updateZoomPresentationValue();
-                     }),
-                     this);
-    g_signal_connect(v->getScrollHandling()->getVertical(), "notify::page-size",
-                     G_CALLBACK(+[](GObject*, GParamSpec*, gpointer self) {
-                         static_cast<ZoomControl*>(self)->updateZoomPresentationValue();
-                     }),
-                     this);
+    auto onFallbackPageSize = +[](GObject*, GParamSpec*, gpointer self) {
+        auto* z = static_cast<ZoomControl*>(self);
+        if (z->inViewportAllocation) {
+            return;
+        }
+        z->invalidatePassiveResizeAnchor();
+        const auto rect = z->getVisibleRect();
+        z->onViewportResized(static_cast<int>(std::lround(rect.width)), static_cast<int>(std::lround(rect.height)));
+    };
+    g_signal_connect(v->getScrollHandling()->getHorizontal(), "notify::page-size", G_CALLBACK(onFallbackPageSize), this);
+    g_signal_connect(v->getScrollHandling()->getVertical(), "notify::page-size", G_CALLBACK(onFallbackPageSize), this);
 
     registerListener(this->control);
 }
@@ -440,18 +633,12 @@ void ZoomControl::setZoom100Value(double zoom100Val) {
 }
 
 auto ZoomControl::updateZoomFitValue(size_t pageNo) -> bool {
-    if (pageNo == 0) {
-        pageNo = view->getCurrentPage();
-    }
-    XojPageView* page = view->getViewFor(pageNo);
-    if (!page) {  // no page
+    const double fitZoom = computeFitZoomForViewportWidth(getVisibleRect().width, pageNo);
+    if (fitZoom <= 0.0) {  // no page
         return false;
     }
 
-    xoj::util::Rectangle<double> widget_rect = getVisibleRect();
-    double zoom_fit_width = widget_rect.width / (page->getWidth() + 20.0);
-
-    this->zoomFitValue = std::clamp(zoom_fit_width, this->zoomMin, this->zoomMax);
+    this->zoomFitValue = fitZoom;
     fireZoomRangeValueChanged();
     if (this->isZoomFitMode() && !this->zoomPresentationMode) {
         this->zoomFit();

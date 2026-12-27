@@ -1232,12 +1232,17 @@ void AcademicTranslatePopover::buildUi() {
         // Show clean onboarding welcome card instead of raw API form when unconfigured
         self->aiConfigOpen = false;
         self->aiEditingConfig = false;
+        const bool wasAlreadyOpen = self->visible && !self->dockedClosing;
+        self->dockedClosing = false;
+        if (self->card) gtk_widget_set_sensitive(self->card, TRUE);
         if (!self->pinnedRight && !self->userPrefersFloatingAi) {
+            self->prepareDockedStyleBeforeOpen();
+            self->applyPanelModeUi(wasAlreadyOpen);
             self->setDockedMode(true, false);
         } else {
             self->lockedPlacementSide = 0;
+            self->applyPanelModeUi(wasAlreadyOpen);
         }
-        self->applyPanelModeUi();
         if (self->aiPromptEntry && !self->aiConfigOpen && self->hasUsableAiConfig(nullptr)) {
             gtk_widget_grab_focus(self->aiPromptEntry);
         }
@@ -2942,7 +2947,7 @@ void AcademicTranslatePopover::buildDockedPanel() {
     // Legacy separate dockedPanel retired in V10: single unified card handles both floating & docked modes.
 }
 
-void AcademicTranslatePopover::applyPanelModeUi() {
+void AcademicTranslatePopover::applyPanelModeUi(bool allowTransition) {
     const bool isAi = (this->panelMode == PanelMode::AiAssistant);
     this->syncingUi = true;
     if (this->btnTabTranslate) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnTabTranslate), !isAi);
@@ -2957,9 +2962,9 @@ void AcademicTranslatePopover::applyPanelModeUi() {
         const char* cur = gtk_label_get_text(GTK_LABEL(this->headerTitleLabel));
         gtk_widget_set_visible(this->headerTitleLabel, !isAi && cur && *cur);
     }
+    const int stackDur = (!allowTransition || isReduceMotionEnabled()) ? 0 : 130;
     if (this->bodyModeStack) {
-        const int dur = isReduceMotionEnabled() ? 0 : 130;
-        gtk_stack_set_transition_duration(GTK_STACK(this->bodyModeStack), dur);
+        gtk_stack_set_transition_duration(GTK_STACK(this->bodyModeStack), stackDur);
         gtk_stack_set_visible_child_name(GTK_STACK(this->bodyModeStack), isAi ? "ai" : "translate");
     }
     if (this->translateBodyBox) gtk_widget_set_visible(this->translateBodyBox, TRUE);
@@ -2974,8 +2979,7 @@ void AcademicTranslatePopover::applyPanelModeUi() {
         const bool showTranscript = !hideBody && (this->pinnedRight || hasTurns);
         const bool showFooter = !hideBody && !this->aiStreaming && !this->aiHistory.empty();
         if (this->aiSubViewStack) {
-            const int dur = isReduceMotionEnabled() ? 0 : 130;
-            gtk_stack_set_transition_duration(GTK_STACK(this->aiSubViewStack), dur);
+            gtk_stack_set_transition_duration(GTK_STACK(this->aiSubViewStack), stackDur);
             gtk_stack_set_visible_child_name(GTK_STACK(this->aiSubViewStack),
                                              showConfig ? "config" : (showWelcome ? "welcome" : "chat"));
         }
@@ -4469,14 +4473,22 @@ void AcademicTranslatePopover::resumeFromMarginAnchor(size_t pageIdx, const std:
     this->aiLastResponseText = noteBody;
     this->aiConfigOpen = false;
     this->aiEditingConfig = false;
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->visible = true;
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
     recordAnalyzedPage1(pageIdx + 1);
     if (!this->userPrefersFloatingAi) {
+        prepareDockedStyleBeforeOpen();
+        applyPanelModeUi(wasAlreadyOpen);
         setDockedMode(true, false);
     } else {
+        if (this->pinnedRight) {
+            setDockedMode(false, false);
+        }
+        applyPanelModeUi(wasAlreadyOpen);
         animateFloatingCardShow();
     }
-    applyPanelModeUi();
     refreshAiPageJumpChips(noteBody);
     if (this->aiPromptEntry) {
         gtk_widget_grab_focus(this->aiPromptEntry);
@@ -4655,14 +4667,18 @@ void AcademicTranslatePopover::saveTextToStickyNote(const std::string& noteBody,
 
 void AcademicTranslatePopover::openAiConfigInDrawer() {
     ensureScrollListeners();
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->panelMode = PanelMode::AiAssistant;
     this->lastWasLookupOnly = true;
     this->aiConfigOpen = true;
     this->visible = true;
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
     syncAiConfigUiFromSettings();
     updateAiProviderChip();
+    prepareDockedStyleBeforeOpen();
+    applyPanelModeUi(wasAlreadyOpen);
     setDockedMode(true, false);
-    applyPanelModeUi();
     // Avoid jarring full-text blue selection highlight on pre-filled encrypted API key
     if (this->aiKeyEntry) {
         const char* cur = gtk_entry_get_text(GTK_ENTRY(this->aiKeyEntry));
@@ -4699,13 +4715,23 @@ void AcademicTranslatePopover::showAiHome() {
     // Never dump raw API key form on first open; show friendly onboarding welcome card instead
     this->aiConfigOpen = false;
     this->aiEditingConfig = false;
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->visible = true;
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
     if (!this->userPrefersFloatingAi) {
+        prepareDockedStyleBeforeOpen();
+        applyPanelModeUi(wasAlreadyOpen);
         setDockedMode(true, false);
-    } else if (this->card) {
-        animateFloatingCardShow();
+    } else {
+        if (this->pinnedRight) {
+            setDockedMode(false, false);
+        }
+        applyPanelModeUi(wasAlreadyOpen);
+        if (this->card) {
+            animateFloatingCardShow();
+        }
     }
-    applyPanelModeUi();
     if (this->aiPromptEntry && hasUsableAiConfig(nullptr)) {
         gtk_widget_grab_focus(this->aiPromptEntry);
     }
@@ -4754,15 +4780,25 @@ void AcademicTranslatePopover::showAiForSelection(size_t pageIdx, size_t pdfPage
     this->aiConfigOpen = false;
     this->aiEditingConfig = false;
     const bool hasKey = hasUsableAiConfig(nullptr);
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->visible = true;
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
     this->lockedPlacementSide = 0;
     recordAnalyzedPage1(pageIdx + 1);
     if (!this->userPrefersFloatingAi) {
+        prepareDockedStyleBeforeOpen();
+        applyPanelModeUi(wasAlreadyOpen);
         setDockedMode(true, false);
-    } else if (this->card) {
-        animateFloatingCardShow();
+    } else {
+        if (this->pinnedRight) {
+            setDockedMode(false, false);
+        }
+        applyPanelModeUi(wasAlreadyOpen);
+        if (this->card) {
+            animateFloatingCardShow();
+        }
     }
-    applyPanelModeUi();
 
     if (autoSendDefault && hasKey && !this->currentCleanedText.empty()) {
         sendAiUserPrompt("请结合上下文简要解释这段内容的核心意思与关键点：\n> " + this->currentCleanedText,
@@ -5237,7 +5273,10 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
     this->hasManualPos = false;
     this->anchorWidgetX = widgetX;
     this->anchorWidgetY = widgetY;
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->visible = true;
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
     this->lockedPlacementSide = 0;
 
     if (autoOcr) {
@@ -5246,11 +5285,18 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
         this->aiEditingConfig = false;
         this->ocrActive = true;
         if (!this->userPrefersFloatingAi) {
+            prepareDockedStyleBeforeOpen();
+            applyPanelModeUi(wasAlreadyOpen);
             setDockedMode(true, false);
-        } else if (this->card) {
-            animateFloatingCardShow();
+        } else {
+            if (this->pinnedRight) {
+                setDockedMode(false, false);
+            }
+            applyPanelModeUi(wasAlreadyOpen);
+            if (this->card) {
+                animateFloatingCardShow();
+            }
         }
-        applyPanelModeUi();
         startIndependentOcr(pageIdx, pdfPageNr, pngBase64, fallbackText, anchorRect);
         return;
     }
@@ -5274,11 +5320,18 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
     const bool hasKey = hasUsableAiConfig(nullptr);
     recordAnalyzedPage1(pageIdx + 1);
     if (!this->userPrefersFloatingAi) {
+        prepareDockedStyleBeforeOpen();
+        applyPanelModeUi(wasAlreadyOpen);
         setDockedMode(true, false);
-    } else if (this->card) {
-        animateFloatingCardShow();
+    } else {
+        if (this->pinnedRight) {
+            setDockedMode(false, false);
+        }
+        applyPanelModeUi(wasAlreadyOpen);
+        if (this->card) {
+            animateFloatingCardShow();
+        }
     }
-    applyPanelModeUi();
 
     if (autoSendDefault && hasKey && !pngBase64.empty()) {
         sendAiUserPrompt("请识别并解析截图中的公式、图表或手写演算内容。", AcademicTranslate::AiTaskKind::VisionAsk,
@@ -5323,12 +5376,91 @@ void AcademicTranslatePopover::syncDockedPanelContent() {
     updateAiProviderChip();
 }
 
+void AcademicTranslatePopover::prepareDockedStyleBeforeOpen() {
+    this->pinnedRight = true;
+    this->dockedClosing = false;
+    if (!this->card) {
+        return;
+    }
+    gtk_widget_set_sensitive(this->card, TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->card), "docked-right-drawer");
+    if (this->aiTranscriptScroll) {
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), FALSE);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), -1);
+        gtk_widget_set_vexpand(this->aiTranscriptScroll, TRUE);
+    }
+    if (this->resultScroll) {
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->resultScroll), FALSE);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->resultScroll), -1);
+        gtk_widget_set_vexpand(this->resultScroll, TRUE);
+    }
+}
+
+void AcademicTranslatePopover::detachDockedCardToOverlay() {
+    if (!this->card) {
+        return;
+    }
+    gtk_style_context_remove_class(gtk_widget_get_style_context(this->card), "docked-right-drawer");
+    gtk_widget_set_sensitive(this->card, TRUE);
+    if (this->overlay && gtk_widget_get_parent(this->card) != GTK_WIDGET(this->overlay)) {
+        g_object_ref(this->card);
+        if (GtkWidget* oldParent = gtk_widget_get_parent(this->card)) {
+            gtk_container_remove(GTK_CONTAINER(oldParent), this->card);
+        }
+        gtk_overlay_add_overlay(this->overlay, this->card);
+        gtk_overlay_set_overlay_pass_through(this->overlay, this->card, FALSE);
+        g_object_unref(this->card);
+    }
+    GtkWidget* wref = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
+    if (this->aiTranscriptScroll) {
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), TRUE);
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll),
+                                                   StudioDpi::dp(160.0, wref));
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll),
+                                                   StudioDpi::dp(380.0, wref));
+        gtk_widget_set_vexpand(this->aiTranscriptScroll, FALSE);
+    }
+    if (this->resultScroll) {
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->resultScroll), TRUE);
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(this->resultScroll),
+                                                   StudioDpi::dp(72.0, wref));
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->resultScroll),
+                                                   StudioDpi::dp(240.0, wref));
+        gtk_widget_set_vexpand(this->resultScroll, FALSE);
+    }
+}
+
+void AcademicTranslatePopover::onDockedCloseAnimationFinished() {
+    if (!this->dockedClosing || this->visible) {
+        this->dockedClosing = false;
+        if (this->card) {
+            gtk_widget_set_sensitive(this->card, TRUE);
+        }
+        return;
+    }
+    this->dockedClosing = false;
+    this->pinnedRight = false;
+    this->syncingUi = true;
+    if (this->btnPin) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnPin), FALSE);
+        gtk_widget_set_tooltip_text(this->btnPin, "停靠右侧宽幅伴读栏");
+        gtk_widget_queue_draw(this->btnPin);
+    }
+    this->syncingUi = false;
+    stopCardRevealAnim();
+    if (this->card) {
+        gtk_widget_hide(this->card);
+    }
+    detachDockedCardToOverlay();
+}
+
 void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
     if (!this->mainWindow || !this->card) {
         this->pinnedRight = dock;
         return;
     }
     this->pinnedRight = dock;
+    this->dockedClosing = false;
     this->syncingUi = true;
     if (this->btnPin) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->btnPin), dock);
@@ -5337,61 +5469,25 @@ void AcademicTranslatePopover::setDockedMode(bool dock, bool reopenFloating) {
     }
     this->syncingUi = false;
 
-    GtkStyleContext* cardSc = gtk_widget_get_style_context(this->card);
     if (dock) {
         stopCardRevealAnim();
         this->cardRevealProgress = 1.0;
         this->cardRevealOpacity = 1.0;
         gtk_widget_set_opacity(this->card, 1.0);
+        prepareDockedStyleBeforeOpen();
         gtk_widget_show(this->card);
-        gtk_style_context_add_class(cardSc, "docked-right-drawer");
-        if (this->aiTranscriptScroll) {
-            gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), FALSE);
-            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), -1);
-            gtk_widget_set_vexpand(this->aiTranscriptScroll, TRUE);
-        }
-        if (this->resultScroll) {
-            gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->resultScroll), FALSE);
-            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->resultScroll), -1);
-            gtk_widget_set_vexpand(this->resultScroll, TRUE);
-        }
         this->mainWindow->setRightAiDrawerVisible(true, this->card);
         gtk_widget_queue_draw(this->card);
     } else {
-        gtk_style_context_remove_class(cardSc, "docked-right-drawer");
+        // Detach card back to floating overlay FIRST so MainWindow collapses the now-empty drawer synchronously
+        detachDockedCardToOverlay();
         this->mainWindow->setRightAiDrawerVisible(false, nullptr);
-        if (this->overlay && gtk_widget_get_parent(this->card) != GTK_WIDGET(this->overlay)) {
-            g_object_ref(this->card);
-            if (GtkWidget* oldParent = gtk_widget_get_parent(this->card)) {
-                gtk_container_remove(GTK_CONTAINER(oldParent), this->card);
-            }
-            gtk_overlay_add_overlay(this->overlay, this->card);
-            gtk_overlay_set_overlay_pass_through(this->overlay, this->card, FALSE);
-            g_object_unref(this->card);
-        }
-        GtkWidget* wref = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
-        if (this->aiTranscriptScroll) {
-            gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll), TRUE);
-            gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll),
-                                                       StudioDpi::dp(160.0, wref));
-            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll),
-                                                       StudioDpi::dp(380.0, wref));
-            gtk_widget_set_vexpand(this->aiTranscriptScroll, FALSE);
-        }
-        if (this->resultScroll) {
-            gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(this->resultScroll), TRUE);
-            gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(this->resultScroll),
-                                                       StudioDpi::dp(72.0, wref));
-            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(this->resultScroll),
-                                                       StudioDpi::dp(240.0, wref));
-            gtk_widget_set_vexpand(this->resultScroll, FALSE);
-        }
         if (reopenFloating && this->visible) {
             stopCardRevealAnim();
             this->cardRevealProgress = 1.0;
             this->cardRevealOpacity = 1.0;
             gtk_widget_set_opacity(this->card, 1.0);
-            applyPanelModeUi();
+            applyPanelModeUi(false);
             gtk_widget_show(this->card);
             updateOverlayPlacement();
         }
@@ -5861,12 +5957,19 @@ void AcademicTranslatePopover::showForSelection(size_t pageIdx, size_t pdfPageNr
         gtk_widget_set_visible(this->selectionActionBox, hasSel);
     }
     syncModeAndTogglesFromSettings();
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->visible = true;
-    applyPanelModeUi();
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
     if (this->pinnedRight) {
+        prepareDockedStyleBeforeOpen();
+        applyPanelModeUi(wasAlreadyOpen);
         setDockedMode(true, false);
-    } else if (this->card) {
-        animateFloatingCardShow();
+    } else {
+        applyPanelModeUi(wasAlreadyOpen);
+        if (this->card) {
+            animateFloatingCardShow();
+        }
     }
     if (this->mainWindow) this->mainWindow->refreshAiHeaderActiveState();
     executeCurrentTranslation();
@@ -5897,11 +6000,21 @@ void AcademicTranslatePopover::showSettingsOnly() {
     gtk_widget_hide(this->btnPinTerm);
     gtk_widget_hide(this->btnMoreOnlineDict);
     gtk_widget_hide(this->btnSaveNote);
+    const bool wasAlreadyOpen = this->visible && !this->dockedClosing;
     this->visible = true;
-    applyPanelModeUi();
-    if (this->card) {
-        animateFloatingCardShow();
+    this->dockedClosing = false;
+    if (this->card) gtk_widget_set_sensitive(this->card, TRUE);
+    if (this->pinnedRight) {
+        prepareDockedStyleBeforeOpen();
+        applyPanelModeUi(wasAlreadyOpen);
+        setDockedMode(true, false);
+    } else {
+        applyPanelModeUi(wasAlreadyOpen);
+        if (this->card) {
+            animateFloatingCardShow();
+        }
     }
+    if (this->mainWindow) this->mainWindow->refreshAiHeaderActiveState();
     gtk_widget_grab_focus(this->lookupEntry);
 }
 
@@ -5913,11 +6026,17 @@ void AcademicTranslatePopover::hide() {
     this->aiStreaming = false;
     this->engine.cancel();
     if (this->pinnedRight) {
-        setDockedMode(false, false);
         this->visible = false;
+        this->dockedClosing = true;
         stopCardRevealAnim();
+        // Keep card mounted, opaque, and styled until the drawer slide-out animation completes
         if (this->card) {
-            gtk_widget_hide(this->card);
+            gtk_widget_set_sensitive(this->card, FALSE);
+        }
+        if (this->mainWindow) {
+            this->mainWindow->setRightAiDrawerVisible(false, nullptr);
+        } else {
+            onDockedCloseAnimationFinished();
         }
     } else {
         this->visible = false;

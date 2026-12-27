@@ -1860,9 +1860,21 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                                 +[](gpointer sp) -> gboolean {
                                     auto* w = static_cast<MainWindow*>(sp);
                                     w->rightAiRelayoutIdleId = 0;
-                                    if (w->rightAiDrawerVisible && !w->isDestroying) {
-                                        w->syncRightAiResponsiveLayout(true);
+                                    if (!w->rightAiDrawerVisible || w->isDestroying) {
+                                        return G_SOURCE_REMOVE;
                                     }
+                                    if (w->rightAiClosingAnim) {
+                                        return G_SOURCE_REMOVE;
+                                    }
+                                    if (w->rightAiAnimating) {
+                                        const int curWinW = w->window ? gtk_widget_get_allocated_width(w->window) : 0;
+                                        if (curWinW > 100 &&
+                                            w->computeAiLayoutTierForWidth(curWinW) == w->rightAiLayoutTier) {
+                                            w->pendingRightAiRelayout = true;
+                                            return G_SOURCE_REMOVE;
+                                        }
+                                    }
+                                    w->syncRightAiResponsiveLayout(true);
                                     return G_SOURCE_REMOVE;
                                 },
                                 win);
@@ -2411,6 +2423,9 @@ MainWindow::~MainWindow() {
     }
     stopSidebarAnimation();
     stopRightAiAnimation();
+    if (this->control && this->control->getZoomControl()) {
+        this->control->getZoomControl()->stopZoomAnimation();
+    }
     stopTopPillSlideAnim();
     stopMiniInkAnim();
     stopModeSegAnimations();
@@ -3027,26 +3042,54 @@ void MainWindow::stopSidebarAnimation() {
         this->sidebarAnimTickId = 0;
     }
     this->sidebarAnimating = false;
+    if (this->panedContainerWidget && GTK_IS_PANED(this->panedContainerWidget.get()) && this->sidebarWidget &&
+        gtk_widget_get_parent(this->sidebarWidget.get()) == this->panedContainerWidget.get()) {
+        gtk_widget_set_size_request(this->sidebarWidget.get(), -1, -1);
+        gtk_container_child_set(GTK_CONTAINER(this->panedContainerWidget.get()), this->sidebarWidget.get(), "shrink",
+                                FALSE, nullptr);
+    }
     if (this->control && this->control->getSidebar()) {
         this->control->getSidebar()->setAnimating(false);
     }
 }
 
 void MainWindow::finalizeSidebarHide() {
-    const int contentW = std::max(this->sidebarAnimContentW, gtk_widget_get_width(this->boxContainerWidget.get()));
+    const int outerW = std::max(this->sidebarAnimContentW, gtk_widget_get_width(this->boxContainerWidget.get()));
+    const int outerHandle = queryPanedHandleSize(this->panedContainerWidget.get());
+    const int availW = std::max(0, outerW - outerHandle);
     const bool sidebarRight = control->getSettings()->isSidebarOnRight();
-    gtk_paned_set_position(GTK_PANED(panedContainerWidget.get()), sidebarRight ? contentW : 0);
+    gtk_paned_set_position(GTK_PANED(panedContainerWidget.get()), sidebarRight ? availW : 0);
+    if (this->sidebarWidget && gtk_widget_get_parent(this->sidebarWidget.get()) == this->panedContainerWidget.get()) {
+        gtk_widget_set_size_request(this->sidebarWidget.get(), -1, -1);
+        gtk_container_child_set(GTK_CONTAINER(this->panedContainerWidget.get()), this->sidebarWidget.get(), "shrink",
+                                FALSE, nullptr);
+    }
     gtk_widget_set_visible(sidebarWidget.get(), false);
     this->sidebarVisible = false;
     this->sidebarAnimating = false;
     if (this->control && this->control->getSidebar()) {
         this->control->getSidebar()->setAnimating(false);
     }
+    refreshCanvasChromeAfterDrawerSettle();
 }
 
-gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+gint64 MainWindow::resolveSharedAnimNowUs(GdkFrameClock* clock) {
+    if (clock) {
+        const gint64 counter = gdk_frame_clock_get_frame_counter(clock);
+        if (counter > 0 && counter == this->lastSharedAnimFrameCounter && this->lastSharedAnimTimestampUs > 0) {
+            return this->lastSharedAnimTimestampUs;
+        }
+        this->lastSharedAnimFrameCounter = counter;
+    }
+    const gint64 nowUs = g_get_monotonic_time();
+    this->lastSharedAnimTimestampUs = nowUs;
+    return nowUs;
+}
+
+gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock* clock, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
-    const gint64 elapsed = g_get_monotonic_time() - self->sidebarAnimStartUs;
+    const gint64 nowUs = self->resolveSharedAnimNowUs(clock);
+    const gint64 elapsed = std::max<gint64>(0, nowUs - self->sidebarAnimStartUs);
     const double t =
             std::clamp(static_cast<double>(elapsed) / static_cast<double>(self->sidebarAnimDurationUs), 0.0, 1.0);
     const double inv = 1.0 - t;
@@ -3055,13 +3098,16 @@ gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
 
     const int currSidebarW = static_cast<int>(
             std::lround(self->sidebarAnimFromW + (self->sidebarAnimToW - self->sidebarAnimFromW) * ease));
-    const int contentW = std::max(self->sidebarAnimContentW, gtk_widget_get_width(self->boxContainerWidget.get()));
+    const int allocW = gtk_widget_get_width(self->panedContainerWidget.get());
+    const int outerW = (allocW > 100) ? allocW : self->sidebarAnimContentW;
+    const int outerHandle = self->queryPanedHandleSize(self->panedContainerWidget.get());
+    const int availW = std::max(0, outerW - outerHandle);
     const bool sidebarRight = self->control->getSettings()->isSidebarOnRight();
 
     if (sidebarRight) {
-        gtk_paned_set_position(GTK_PANED(self->panedContainerWidget.get()), std::max(0, contentW - currSidebarW));
+        gtk_paned_set_position(GTK_PANED(self->panedContainerWidget.get()), std::max(0, availW - currSidebarW));
     } else {
-        gtk_paned_set_position(GTK_PANED(self->panedContainerWidget.get()), currSidebarW);
+        gtk_paned_set_position(GTK_PANED(self->panedContainerWidget.get()), std::clamp(currSidebarW, 0, availW));
     }
 
     if (t >= 1.0) {
@@ -3070,10 +3116,17 @@ gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
             self->finalizeSidebarHide();
         } else {
             self->sidebarAnimating = false;
+            if (self->sidebarWidget &&
+                gtk_widget_get_parent(self->sidebarWidget.get()) == self->panedContainerWidget.get()) {
+                gtk_widget_set_size_request(self->sidebarWidget.get(), -1, -1);
+                gtk_container_child_set(GTK_CONTAINER(self->panedContainerWidget.get()), self->sidebarWidget.get(),
+                                        "shrink", FALSE, nullptr);
+            }
             self->control->getSettings()->setSidebarWidth(std::max(180, self->sidebarSavedWidth));
             if (self->control && self->control->getSidebar()) {
                 self->control->getSidebar()->setAnimating(false);
             }
+            self->refreshCanvasChromeAfterDrawerSettle();
         }
         return G_SOURCE_REMOVE;
     }
@@ -3106,14 +3159,18 @@ void MainWindow::setSidebarVisible(bool visible) {
         return;
     }
 
-    const int contentWidth = gtk_widget_get_width(boxContainerWidget.get());
+    const int contentWidth = gtk_widget_get_width(panedContainerWidget.get()) > 100
+                                     ? gtk_widget_get_width(panedContainerWidget.get())
+                                     : gtk_widget_get_width(boxContainerWidget.get());
+    const int outerHandle = queryPanedHandleSize(this->panedContainerWidget.get());
+    const int availW = std::max(0, contentWidth - outerHandle);
     const bool sidebarRight = control->getSettings()->isSidebarOnRight();
     const int savedW = std::max(290, control->getSettings()->getSidebarWidth());
 
     int currentW = 0;
     if (this->sidebarVisible && gtk_widget_get_visible(sidebarWidget.get())) {
         const int pos = gtk_paned_get_position(GTK_PANED(panedContainerWidget.get()));
-        currentW = sidebarRight ? std::max(0, contentWidth - pos) : std::max(0, pos);
+        currentW = sidebarRight ? std::max(0, availW - pos) : std::max(0, pos);
     }
 
     stopSidebarAnimation();
@@ -3130,14 +3187,23 @@ void MainWindow::setSidebarVisible(bool visible) {
             this->sidebarVisible = true;
             currentW = 0;
         }
+        const int lockedW = std::max(currentW, savedW);
+        gtk_container_child_set(GTK_CONTAINER(this->panedContainerWidget.get()), this->sidebarWidget.get(), "shrink",
+                                TRUE, nullptr);
+        gtk_widget_set_size_request(this->sidebarWidget.get(), lockedW, -1);
         gtk_paned_set_position(GTK_PANED(panedContainerWidget.get()),
-                               sidebarRight ? std::max(0, contentWidth - currentW) : currentW);
+                               sidebarRight ? std::max(0, availW - currentW) : std::clamp(currentW, 0, availW));
         gtk_widget_set_visible(sidebarWidget.get(), true);
         this->sidebarAnimFromW = currentW;
         this->sidebarAnimToW = savedW;
         this->sidebarAnimDurationUs = 220000;
     } else {
-        this->sidebarAnimFromW = currentW > 0 ? currentW : savedW;
+        const int startW = currentW > 0 ? currentW : savedW;
+        const int lockedW = std::max(startW, gtk_widget_get_width(this->sidebarWidget.get()));
+        gtk_container_child_set(GTK_CONTAINER(this->panedContainerWidget.get()), this->sidebarWidget.get(), "shrink",
+                                TRUE, nullptr);
+        gtk_widget_set_size_request(this->sidebarWidget.get(), lockedW, -1);
+        this->sidebarAnimFromW = startW;
         this->sidebarAnimToW = 0;
         this->sidebarAnimDurationUs = 180000;
     }
@@ -4572,6 +4638,86 @@ gboolean MainWindow::onCanvasOverlayChildPosition(GtkOverlay* overlay, GtkWidget
     return FALSE;
 }
 
+int MainWindow::queryPanedHandleSize(GtkWidget* paned) const {
+    if (!paned || !GTK_IS_PANED(paned)) {
+        return 0;
+    }
+    gint handleSize = 1;
+    gtk_widget_style_get(paned, "handle-size", &handleSize, nullptr);
+    return std::max(0, static_cast<int>(handleSize));
+}
+
+int MainWindow::computeExpectedRightAiPanedAvailWidth(gint64 frameTimeUs) const {
+    int expectedPanedW = 0;
+    const int outerW = (this->panedContainerWidget && GTK_IS_WIDGET(this->panedContainerWidget.get()))
+                               ? gtk_widget_get_allocated_width(this->panedContainerWidget.get())
+                               : 0;
+    if (outerW > 100) {
+        const bool sidebarShown = this->sidebarWidget && gtk_widget_get_visible(this->sidebarWidget.get());
+        if (sidebarShown) {
+            const int outerHandle = queryPanedHandleSize(this->panedContainerWidget.get());
+            int currSidebarW = 0;
+            if (this->sidebarAnimating && this->sidebarAnimDurationUs > 0) {
+                const gint64 elapsed = std::max<gint64>(0, frameTimeUs - this->sidebarAnimStartUs);
+                const double t = std::clamp(
+                        static_cast<double>(elapsed) / static_cast<double>(this->sidebarAnimDurationUs), 0.0, 1.0);
+                const double inv = 1.0 - t;
+                const double ease = 1.0 - inv * inv * inv * inv;
+                currSidebarW = std::max(
+                        0, static_cast<int>(std::lround(this->sidebarAnimFromW +
+                                                        (this->sidebarAnimToW - this->sidebarAnimFromW) * ease)));
+            } else {
+                const int pos = gtk_paned_get_position(GTK_PANED(this->panedContainerWidget.get()));
+                const bool sidebarRight =
+                        this->control && this->control->getSettings() && this->control->getSettings()->isSidebarOnRight();
+                currSidebarW = sidebarRight ? std::max(0, outerW - outerHandle - pos) : std::max(0, pos);
+            }
+            expectedPanedW = std::max(120, outerW - currSidebarW - outerHandle);
+        } else {
+            expectedPanedW = outerW;
+        }
+    } else if (this->rightAiPaned) {
+        expectedPanedW = gtk_widget_get_allocated_width(this->rightAiPaned);
+    }
+    if (expectedPanedW <= 100 && this->window) {
+        expectedPanedW = gtk_widget_get_allocated_width(this->window);
+    }
+    const int innerHandle = (this->rightAiDrawerBox && gtk_widget_get_visible(this->rightAiDrawerBox))
+                                    ? queryPanedHandleSize(this->rightAiPaned)
+                                    : 0;
+    return std::max(0, expectedPanedW - innerHandle);
+}
+
+void MainWindow::refreshCanvasChromeAfterDrawerSettle() {
+    if (this->isDestroying) {
+        return;
+    }
+    if (this->control && this->control->getZoomControl()) {
+        this->control->getZoomControl()->flushPassiveZoomRerender();
+    }
+    if (this->winXournal && gtk_widget_get_mapped(this->winXournal)) {
+        const int vpW = gtk_widget_get_allocated_width(this->winXournal);
+        if (vpW > 0) {
+            scheduleTopPillScaleTierForWidth(vpW);
+            if (this->floatingHud) {
+                this->floatingHud->refreshForDpiAndWidth(vpW);
+            }
+        }
+        if (this->miniInkVisible && this->miniInkEventBox && this->mainOverlayWidget) {
+            int cx = 0;
+            int cy = 0;
+            if (gtk_widget_translate_coordinates(this->winXournal, GTK_WIDGET(this->mainOverlayWidget), 0, 0, &cx,
+                                                 &cy)) {
+                const int ovW = gtk_widget_get_allocated_width(GTK_WIDGET(this->mainOverlayWidget));
+                const int canvasW = gtk_widget_get_allocated_width(this->winXournal);
+                const int rightGap = std::max(0, ovW - (cx + canvasW));
+                gtk_widget_set_margin_start(this->miniInkEventBox, std::max(0, cx));
+                gtk_widget_set_margin_end(this->miniInkEventBox, rightGap);
+            }
+        }
+    }
+}
+
 void MainWindow::stopRightAiAnimation() {
     if (this->rightAiAnimTickId != 0) {
         if (this->boxContainerWidget && GTK_IS_WIDGET(this->boxContainerWidget.get()) &&
@@ -4588,11 +4734,21 @@ void MainWindow::finalizeRightAiHide() {
     this->rightAiClosingAnim = false;
     this->rightAiPanedInitDone = false;
     this->lastRightAiRelayoutWinW = 0;
+    this->rightAiSplitCurVisW = 0;
+    this->rightAiSplitTargetW = 0;
     this->rightAiOverlayCurVisW = 0;
     this->rightAiOverlayTargetW = 0;
+    this->preAiSidebarSaved = false;
+    this->pendingRightAiRelayout = false;
     this->rightAiSheetSlideProgress = 1.0;
     if (this->rightAiDrawerBox && GTK_IS_WIDGET(this->rightAiDrawerBox)) {
+        if (this->rightAiPaned && GTK_IS_PANED(this->rightAiPaned) &&
+            gtk_widget_get_parent(this->rightAiDrawerBox) == this->rightAiPaned) {
+            gtk_container_child_set(GTK_CONTAINER(this->rightAiPaned), this->rightAiDrawerBox, "shrink", FALSE,
+                                    nullptr);
+        }
         gtk_widget_set_size_request(this->rightAiDrawerBox, -1, -1);
+        gtk_widget_set_opacity(this->rightAiDrawerBox, 1.0);
         gtk_widget_hide(this->rightAiDrawerBox);
     }
     if (this->rightAiOverlayBox && GTK_IS_WIDGET(this->rightAiOverlayBox)) {
@@ -4613,7 +4769,9 @@ void MainWindow::finalizeRightAiHide() {
     }
     if (this->translatePopover) {
         this->translatePopover->onResponsiveTierChanged(0);
+        this->translatePopover->onDockedCloseAnimationFinished();
     }
+    refreshCanvasChromeAfterDrawerSettle();
 }
 
 void MainWindow::applyRightAiOverlayWidth(int width) {
@@ -4638,17 +4796,18 @@ void MainWindow::applyRightAiOverlayWidth(int width) {
     }
 }
 
-gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer userData) {
+gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock* clock, gpointer userData) {
     auto* self = static_cast<MainWindow*>(userData);
     if (!self || self->isDestroying) {
         if (self) self->rightAiAnimTickId = 0;
         return G_SOURCE_REMOVE;
     }
-    const gint64 elapsed = g_get_monotonic_time() - self->rightAiAnimStartUs;
+    const gint64 nowUs = self->resolveSharedAnimNowUs(clock);
+    const gint64 elapsed = std::max<gint64>(0, nowUs - self->rightAiAnimStartUs);
     const double t =
             std::clamp(static_cast<double>(elapsed) / static_cast<double>(self->rightAiAnimDurationUs), 0.0, 1.0);
     const double inv = 1.0 - t;
-    // Shared quartic ease-out curve with left sidebar drawer (200ms open / 180ms close)
+    // Shared quartic ease-out curve with left sidebar drawer (210ms open / 180ms close)
     const double ease = 1.0 - inv * inv * inv * inv;
     const int curW = static_cast<int>(
             std::lround(self->rightAiAnimFromW + (self->rightAiAnimToW - self->rightAiAnimFromW) * ease));
@@ -4664,8 +4823,9 @@ gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
     } else if (self->rightAiAnimOverlayMode && self->rightAiOverlayBox) {
         self->applyRightAiOverlayWidth(curW);
     } else if (self->rightAiPaned) {
-        const int panW = std::max(self->rightAiAnimTargetPanW, gtk_widget_get_allocated_width(self->rightAiPaned));
-        gtk_paned_set_position(GTK_PANED(self->rightAiPaned), std::max(0, panW - curW));
+        self->rightAiSplitCurVisW = std::max(0, curW);
+        const int availW = self->computeExpectedRightAiPanedAvailWidth(nowUs);
+        gtk_paned_set_position(GTK_PANED(self->rightAiPaned), std::max(0, availW - self->rightAiSplitCurVisW));
     }
 
     if (t >= 1.0) {
@@ -4675,9 +4835,25 @@ gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
             self->finalizeRightAiHide();
         } else if (self->rightAiAnimOverlayMode && self->rightAiOverlayBox) {
             self->applyRightAiOverlayWidth(self->rightAiAnimToW);
+            self->refreshCanvasChromeAfterDrawerSettle();
         } else if (self->rightAiAnimSheetMode && self->rightAiOverlayBox) {
             self->rightAiSheetSlideProgress = 1.0;
             gtk_widget_set_opacity(self->rightAiOverlayBox, 1.0);
+            self->refreshCanvasChromeAfterDrawerSettle();
+        } else if (self->rightAiPaned && self->rightAiDrawerBox) {
+            self->rightAiSplitCurVisW = self->rightAiSplitTargetW;
+            const int minSide = StudioDpi::dp(320.0, self->window);
+            // Set min size BEFORE restoring shrink=FALSE so user dragging can never crush content below minSide
+            gtk_widget_set_size_request(self->rightAiDrawerBox, minSide, -1);
+            gtk_container_child_set(GTK_CONTAINER(self->rightAiPaned), self->rightAiDrawerBox, "shrink", FALSE,
+                                    nullptr);
+            const int availW = self->computeExpectedRightAiPanedAvailWidth(nowUs);
+            gtk_paned_set_position(GTK_PANED(self->rightAiPaned), std::max(0, availW - self->rightAiSplitTargetW));
+            self->refreshCanvasChromeAfterDrawerSettle();
+        }
+        if (self->pendingRightAiRelayout && self->rightAiDrawerVisible && !self->rightAiClosingAnim) {
+            self->pendingRightAiRelayout = false;
+            self->syncRightAiResponsiveLayout(true);
         }
         return G_SOURCE_REMOVE;
     }
@@ -4685,7 +4861,7 @@ gboolean MainWindow::onRightAiAnimTick(GtkWidget*, GdkFrameClock*, gpointer user
 }
 
 void MainWindow::startRightAiWidthAnim(int fromW, int toW, int panW, bool overlayMode, bool sheetMode,
-                                       gint64 durationUs) {
+                                       gint64 durationUs, gint64 sharedStartUs) {
     stopRightAiAnimation();
     const bool realized = this->window && gtk_widget_get_realized(this->window);
     if (!realized || isReduceMotionEnabled() || !this->boxContainerWidget) {
@@ -4696,10 +4872,13 @@ void MainWindow::startRightAiWidthAnim(int fromW, int toW, int panW, bool overla
         } else if (overlayMode && this->rightAiOverlayBox) {
             this->applyRightAiOverlayWidth(toW);
         } else if (this->rightAiPaned && panW > 0) {
+            this->rightAiSplitCurVisW = std::max(0, toW);
             gtk_paned_set_position(GTK_PANED(this->rightAiPaned), std::max(0, panW - toW));
         }
         if (this->rightAiClosingAnim) {
             finalizeRightAiHide();
+        } else {
+            refreshCanvasChromeAfterDrawerSettle();
         }
         return;
     }
@@ -4709,7 +4888,7 @@ void MainWindow::startRightAiWidthAnim(int fromW, int toW, int panW, bool overla
     this->rightAiAnimOverlayMode = overlayMode;
     this->rightAiAnimSheetMode = sheetMode;
     this->rightAiAnimDurationUs = durationUs;
-    this->rightAiAnimStartUs = g_get_monotonic_time();
+    this->rightAiAnimStartUs = (sharedStartUs > 0) ? sharedStartUs : g_get_monotonic_time();
     this->rightAiAnimating = true;
     this->rightAiAnimTickId =
             gtk_widget_add_tick_callback(this->boxContainerWidget.get(), onRightAiAnimTick, this, nullptr);
@@ -4732,16 +4911,19 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
     this->lastRightAiRelayoutWinW = winW;
 
     // Auto-collapse or restore left thumbnail sidebar according to responsive breakpoint
+    bool sidebarAnimStartedNow = false;
     if (tier != RightAiLayoutTier::SplitDualSidebar) {
         if (this->preAiSidebarSaved && this->sidebarTargetVisible) {
             this->internalAiSidebarToggle = true;
             setSidebarVisible(false);
             this->internalAiSidebarToggle = false;
+            sidebarAnimStartedNow = this->sidebarAnimating;
         }
     } else if (this->preAiSidebarSaved && this->preAiSidebarWasVisible && !this->sidebarTargetVisible) {
         this->internalAiSidebarToggle = true;
         setSidebarVisible(true);
         this->internalAiSidebarToggle = false;
+        sidebarAnimStartedNow = this->sidebarAnimating;
     }
 
     auto reparentPanel = [](GtkWidget* panel, GtkWidget* targetBox) {
@@ -4769,52 +4951,66 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
         this->rightAiOverlayCurVisW = 0;
         this->rightAiOverlayTargetW = 0;
 
+        const bool wasDrawerVisible = gtk_widget_get_visible(this->rightAiDrawerBox) != FALSE;
+        const gint64 nowUs = g_get_monotonic_time();
+        const int outerW = (this->panedContainerWidget && GTK_IS_WIDGET(this->panedContainerWidget.get()))
+                                   ? gtk_widget_get_allocated_width(this->panedContainerWidget.get())
+                                   : winW;
+        const int innerHandle = queryPanedHandleSize(this->rightAiPaned);
+        const int outerHandle = queryPanedHandleSize(this->panedContainerWidget.get());
+        int settledSideW = 0;
+        if (this->sidebarTargetVisible) {
+            settledSideW = this->sidebarAnimating ? this->sidebarAnimToW : std::max(0, this->control->getSettings()->getSidebarWidth());
+            settledSideW += outerHandle;
+        }
+        const int finalAvailW = std::max(320, ((outerW > 100) ? outerW : winW) - settledSideW - innerHandle);
         const int desiredW = std::clamp(
                 static_cast<int>(winW * (tier == RightAiLayoutTier::SplitDualSidebar ? 0.29 : 0.34)),
                 StudioDpi::dp(340.0, this->window), StudioDpi::dp(430.0, this->window));
-        const int panW = std::max(winW, gtk_widget_get_allocated_width(this->rightAiPaned));
         const int minSide = StudioDpi::dp(320.0, this->window);
-        const int clampedW = std::min(desiredW, std::max(minSide, panW - StudioDpi::dp(560.0, this->window)));
-        int reqW = 0, reqH = 0;
-        gtk_widget_get_size_request(this->rightAiDrawerBox, &reqW, &reqH);
-        if (reqW != minSide || reqH != -1) {
-            gtk_widget_set_size_request(this->rightAiDrawerBox, minSide, -1);
-        }
+        const int clampedW = std::min(desiredW, std::max(minSide, finalAvailW - StudioDpi::dp(520.0, this->window)));
+        this->rightAiSplitTargetW = clampedW;
+
+        gtk_widget_set_opacity(this->rightAiDrawerBox, 1.0);
         gtk_widget_show(this->rightAiDrawerBox);
         if (this->rightAiPanelWidget) gtk_widget_show(this->rightAiPanelWidget);
 
-        const int targetPos = std::max(0, panW - clampedW);
-        stopRightAiAnimation();
-        if (gtk_paned_get_position(GTK_PANED(this->rightAiPaned)) != targetPos) {
-            gtk_paned_set_position(GTK_PANED(this->rightAiPaned), targetPos);
-        }
-        // Lightweight opacity fade only (never animate gtk_paned_set_position per frame over full PDF layout)
-        if (!immediate && !this->rightAiPanedInitDone && !isReduceMotionEnabled() &&
-            gtk_widget_get_realized(this->rightAiDrawerBox)) {
-            gtk_widget_set_opacity(this->rightAiDrawerBox, 0.0);
-            struct FadeState {
-                gint64 startUs;
-            };
-            auto* fs = new FadeState{g_get_monotonic_time()};
-            gtk_widget_add_tick_callback(
-                    this->rightAiDrawerBox,
-                    +[](GtkWidget* w, GdkFrameClock*, gpointer sp) -> gboolean {
-                        auto* s = static_cast<FadeState*>(sp);
-                        const double t =
-                                std::clamp(static_cast<double>(g_get_monotonic_time() - s->startUs) / 130000.0, 0.0, 1.0);
-                        const double inv = 1.0 - t;
-                        gtk_widget_set_opacity(w, 1.0 - inv * inv * inv);
-                        if (t >= 1.0) {
-                            gtk_widget_set_opacity(w, 1.0);
-                            return G_SOURCE_REMOVE;
-                        }
-                        return G_SOURCE_CONTINUE;
-                    },
-                    fs, +[](gpointer sp) { delete static_cast<FadeState*>(sp); });
+        const bool canAnimate = !immediate && !isReduceMotionEnabled() && this->window &&
+                                gtk_widget_get_realized(this->window) && this->boxContainerWidget;
+        if (canAnimate && (!this->rightAiPanedInitDone || this->rightAiSplitCurVisW != clampedW)) {
+            const int startW = (wasDrawerVisible && this->rightAiPanedInitDone)
+                                       ? std::clamp(this->rightAiSplitCurVisW, 0, clampedW)
+                                       : 0;
+            this->rightAiSplitCurVisW = startW;
+            // Native GtkPaned child-window clip: keep inner drawer width rigid at clampedW during slide so Pango text never re-wraps per frame
+            gtk_container_child_set(GTK_CONTAINER(this->rightAiPaned), this->rightAiDrawerBox, "shrink", TRUE,
+                                    nullptr);
+            gtk_widget_set_size_request(this->rightAiDrawerBox, clampedW, -1);
+            const int startAvailW = computeExpectedRightAiPanedAvailWidth(nowUs);
+            gtk_paned_set_position(GTK_PANED(this->rightAiPaned), std::max(0, startAvailW - startW));
+
+            const gint64 durUs = std::max<gint64>(
+                    70000, static_cast<gint64>(210000.0 * (clampedW - startW) / std::max(1, clampedW)));
+            if (sidebarAnimStartedNow) {
+                this->sidebarAnimStartUs = nowUs;
+                this->sidebarAnimDurationUs = durUs;
+            }
+            this->rightAiPanedInitDone = true;
+            startRightAiWidthAnim(startW, clampedW, finalAvailW, false, false, durUs, nowUs);
         } else {
-            gtk_widget_set_opacity(this->rightAiDrawerBox, 1.0);
+            stopRightAiAnimation();
+            this->rightAiSplitCurVisW = clampedW;
+            this->rightAiPanedInitDone = true;
+            gtk_widget_set_size_request(this->rightAiDrawerBox, minSide, -1);
+            gtk_container_child_set(GTK_CONTAINER(this->rightAiPaned), this->rightAiDrawerBox, "shrink", FALSE,
+                                    nullptr);
+            const int availW = computeExpectedRightAiPanedAvailWidth(nowUs);
+            const int targetPos = std::max(0, availW - clampedW);
+            if (gtk_paned_get_position(GTK_PANED(this->rightAiPaned)) != targetPos) {
+                gtk_paned_set_position(GTK_PANED(this->rightAiPaned), targetPos);
+            }
+            refreshCanvasChromeAfterDrawerSettle();
         }
-        this->rightAiPanedInitDone = true;
 
         if (this->floatingHud && this->floatingHud->getWidget()) {
             this->floatingHud->setRightOverlayInsetPx(-1);
@@ -4828,8 +5024,10 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
             this->floatingHud->setSuppressed(this->focusMode);
         }
         reparentPanel(this->rightAiPanelWidget, this->rightAiOverlayBox);
+        gtk_container_child_set(GTK_CONTAINER(this->rightAiPaned), this->rightAiDrawerBox, "shrink", FALSE, nullptr);
         gtk_widget_set_size_request(this->rightAiDrawerBox, -1, -1);
         gtk_widget_hide(this->rightAiDrawerBox);
+        this->rightAiSplitCurVisW = 0;
         if (this->canvasOverlayWidget) {
             gtk_overlay_reorder_overlay(this->canvasOverlayWidget, this->rightAiOverlayBox, -1);
         }
@@ -4848,18 +5046,26 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
         if (immediate) {
             stopRightAiAnimation();
             applyRightAiOverlayWidth(drawerW);
+            refreshCanvasChromeAfterDrawerSettle();
         } else {
+            const gint64 nowUs = g_get_monotonic_time();
             const int startW = std::clamp(this->rightAiOverlayCurVisW, 0, drawerW);
             applyRightAiOverlayWidth(startW);
             const gint64 dur = std::max<gint64>(60000, static_cast<gint64>(200000.0 * (drawerW - startW) /
                                                                            std::max(1, drawerW)));
-            startRightAiWidthAnim(startW, drawerW, refW, true, false, dur);
+            if (sidebarAnimStartedNow) {
+                this->sidebarAnimStartUs = nowUs;
+                this->sidebarAnimDurationUs = dur;
+            }
+            startRightAiWidthAnim(startW, drawerW, refW, true, false, dur, nowUs);
         }
     } else {
         // FullHeightSheet (< 640dp): full canvas width & height with smooth slide-fade and HUD temporarily suppressed
         reparentPanel(this->rightAiPanelWidget, this->rightAiOverlayBox);
+        gtk_container_child_set(GTK_CONTAINER(this->rightAiPaned), this->rightAiDrawerBox, "shrink", FALSE, nullptr);
         gtk_widget_set_size_request(this->rightAiDrawerBox, -1, -1);
         gtk_widget_hide(this->rightAiDrawerBox);
+        this->rightAiSplitCurVisW = 0;
         if (this->canvasOverlayWidget) {
             gtk_overlay_reorder_overlay(this->canvasOverlayWidget, this->rightAiOverlayBox, -1);
         }
@@ -4879,6 +5085,7 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
             gtk_widget_set_opacity(this->rightAiOverlayBox, 1.0);
             if (this->canvasOverlayWidget) gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
         } else {
+            const gint64 nowUs = g_get_monotonic_time();
             const int startPct =
                     this->rightAiAnimating
                             ? std::clamp(static_cast<int>(std::lround(this->rightAiSheetSlideProgress * 100.0)), 0, 100)
@@ -4886,7 +5093,7 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
             this->rightAiSheetSlideProgress = static_cast<double>(startPct) / 100.0;
             const gint64 dur = std::max<gint64>(50000, static_cast<gint64>(160000.0 * (100 - startPct) / 100.0));
             gtk_widget_set_opacity(this->rightAiOverlayBox, this->rightAiSheetSlideProgress);
-            startRightAiWidthAnim(startPct, 100, winW, false, true, dur);
+            startRightAiWidthAnim(startPct, 100, winW, false, true, dur, nowUs);
         }
     }
 
@@ -4901,38 +5108,47 @@ void MainWindow::setRightAiDrawerVisible(bool visible, GtkWidget* panelWidget) {
         return;
     }
     if (visible) {
-        const bool openingFresh = !this->rightAiDrawerVisible || this->rightAiClosingAnim;
-        if (openingFresh && !this->rightAiClosingAnim) {
+        const bool wasClosedOrClosing = !this->rightAiDrawerVisible || this->rightAiClosingAnim;
+        if (!this->rightAiDrawerVisible && !this->rightAiClosingAnim) {
             this->preAiSidebarSaved = true;
             this->preAiSidebarWasVisible = this->sidebarAnimating ? this->sidebarTargetVisible : this->sidebarVisible;
             this->rightAiPanedInitDone = false;
+            this->rightAiSplitCurVisW = 0;
         }
         this->rightAiClosingAnim = false;
+        this->pendingRightAiRelayout = false;
         if (panelWidget) {
             this->rightAiPanelWidget = panelWidget;
         }
         this->rightAiDrawerVisible = true;
-        syncRightAiResponsiveLayout(!openingFresh);
+        syncRightAiResponsiveLayout(!wasClosedOrClosing);
     } else {
         if (!this->rightAiDrawerVisible && !this->rightAiClosingAnim) {
             return;
         }
         this->rightAiDrawerVisible = false;
-        // Restore pre-AI sidebar state simultaneously so left & right drawers move in concert
+        this->pendingRightAiRelayout = false;
+        // Restore pre-AI sidebar state simultaneously, keeping snapshot until finalizeRightAiHide() so mid-close reopen re-collapses cleanly
+        bool sidebarAnimStartedNow = false;
         if (this->preAiSidebarSaved) {
             if (this->sidebarTargetVisible != this->preAiSidebarWasVisible) {
                 this->internalAiSidebarToggle = true;
                 setSidebarVisible(this->preAiSidebarWasVisible);
                 this->internalAiSidebarToggle = false;
+                sidebarAnimStartedNow = this->sidebarAnimating;
             }
-            this->preAiSidebarSaved = false;
         }
-        const bool canAnimate = !this->isDestroying && this->window && gtk_widget_get_mapped(this->window) &&
-                                !isReduceMotionEnabled();
+        const bool hasPanelInside =
+                this->rightAiPanelWidget &&
+                (gtk_widget_get_parent(this->rightAiPanelWidget) == this->rightAiDrawerBox ||
+                 gtk_widget_get_parent(this->rightAiPanelWidget) == this->rightAiOverlayBox);
+        const bool canAnimate = !this->isDestroying && hasPanelInside && this->window &&
+                                gtk_widget_get_mapped(this->window) && !isReduceMotionEnabled();
         if (!canAnimate) {
             stopRightAiAnimation();
             finalizeRightAiHide();
         } else {
+            const gint64 nowUs = g_get_monotonic_time();
             this->rightAiClosingAnim = true;
             if (this->rightAiLayoutTier == RightAiLayoutTier::OverlayDrawer) {
                 const int ovW = this->canvasOverlayWidget
@@ -4940,16 +5156,47 @@ void MainWindow::setRightAiDrawerVisible(bool visible, GtkWidget* panelWidget) {
                                         : 800;
                 const int curW = (this->rightAiOverlayCurVisW > 0) ? this->rightAiOverlayCurVisW
                                                                    : this->rightAiOverlayTargetW;
-                startRightAiWidthAnim(curW, 0, ovW, true, false, 180000);
+                const gint64 dur = std::max<gint64>(
+                        60000, static_cast<gint64>(180000.0 * curW / std::max(1, this->rightAiOverlayTargetW)));
+                if (sidebarAnimStartedNow) {
+                    this->sidebarAnimStartUs = nowUs;
+                    this->sidebarAnimDurationUs = dur;
+                }
+                startRightAiWidthAnim(curW, 0, ovW, true, false, dur, nowUs);
             } else if (this->rightAiLayoutTier == RightAiLayoutTier::FullHeightSheet) {
                 const int startPct =
                         std::clamp(static_cast<int>(std::lround(this->rightAiSheetSlideProgress * 100.0)), 0, 100);
                 const gint64 dur = std::max<gint64>(50000, static_cast<gint64>(160000.0 * startPct / 100.0));
-                startRightAiWidthAnim(startPct, 0, 800, false, true, dur);
+                if (sidebarAnimStartedNow) {
+                    this->sidebarAnimStartUs = nowUs;
+                    this->sidebarAnimDurationUs = dur;
+                }
+                startRightAiWidthAnim(startPct, 0, 800, false, true, dur, nowUs);
             } else {
-                // Close split-mode drawer cleanly without per-frame gtk_paned relayout stalls
-                stopRightAiAnimation();
-                finalizeRightAiHide();
+                const int availW = computeExpectedRightAiPanedAvailWidth(nowUs);
+                const int curPos = gtk_paned_get_position(GTK_PANED(this->rightAiPaned));
+                const int curVisW = this->rightAiAnimating ? std::max(0, this->rightAiSplitCurVisW)
+                                                           : std::max(0, availW - curPos);
+                if (curVisW <= 2) {
+                    stopRightAiAnimation();
+                    finalizeRightAiHide();
+                } else {
+                    const int lockedW = std::max(
+                            {StudioDpi::dp(320.0, this->window), curVisW,
+                             gtk_widget_get_allocated_width(this->rightAiDrawerBox)});
+                    this->rightAiSplitCurVisW = curVisW;
+                    gtk_container_child_set(GTK_CONTAINER(this->rightAiPaned), this->rightAiDrawerBox, "shrink", TRUE,
+                                            nullptr);
+                    gtk_widget_set_size_request(this->rightAiDrawerBox, lockedW, -1);
+                    gtk_widget_set_opacity(this->rightAiDrawerBox, 1.0);
+                    const gint64 dur = std::max<gint64>(
+                            60000, static_cast<gint64>(180000.0 * curVisW / std::max(1, lockedW)));
+                    if (sidebarAnimStartedNow) {
+                        this->sidebarAnimStartUs = nowUs;
+                        this->sidebarAnimDurationUs = dur;
+                    }
+                    startRightAiWidthAnim(curVisW, 0, availW, false, false, dur, nowUs);
+                }
             }
         }
     }

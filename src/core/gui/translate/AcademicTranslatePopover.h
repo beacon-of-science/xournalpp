@@ -62,6 +62,7 @@ public:
                                 const XojPdfRectangle& anchorRect);
     void onDocumentChanged();
     void onResponsiveTierChanged(int tierInt);
+    void onDockedCloseAnimationFinished();
     void prepareForShutdown();
     void triggerAiPageSummary();
 
@@ -108,8 +109,10 @@ private:
     void buildUi();
     void buildAiUi(GtkWidget* refWin);
     void buildDockedPanel();
-    void applyPanelModeUi();
+    void applyPanelModeUi(bool allowTransition = true);
     void syncDockedPanelContent();
+    void prepareDockedStyleBeforeOpen();
+    void detachDockedCardToOverlay();
     void setDockedMode(bool dock, bool reopenFloating = true);
     void ensureScrollListeners();
     void disconnectScrollListeners();
@@ -195,6 +198,7 @@ private:
     bool aiHasActiveContextCard = false;
     bool aiAutoScrollPinned = true;
     bool suppressTranscriptScrollSignal = false;
+    bool dockedClosing = false;
     int responsiveTierInt = 0;
     uint64_t docSwitchEpoch = 0;
     uint64_t untitledDocSeq = 1;

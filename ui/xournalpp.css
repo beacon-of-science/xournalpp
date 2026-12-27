@@ -1331,6 +1331,14 @@ window.darkMode #panelMainContents > separator {
     background-color: @studio_divider_dark;
 }
 
+#rightAiPaned > separator {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    min-width: 1px;
+}
+
 /* =========================================================
  * Popovers, Search Bar, Status Bar & Slim Scrollbars
  * ========================================================= */
@@ -3511,7 +3519,7 @@ window.darkMode .translate-popover-card {
 .translate-popover-card.docked-right-drawer {
     background-color: #FFFFFF;
     border: none;
-    border-left: 1px solid #DCE4F0;
+    border-left: none;
     border-radius: 0;
     padding: 14px 16px 14px 16px;
     box-shadow: none;
@@ -3561,7 +3569,7 @@ window.darkMode .translate-popover-card {
 
 window.darkMode .translate-popover-card.docked-right-drawer {
     background-color: #1C222D;
-    border-left: 1px solid #2F3849;
+    border-left: none;
     box-shadow: none;
 }
 
