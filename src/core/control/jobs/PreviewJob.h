@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include <cairo.h>  // for cairo_surface_t, cairo_t
 
 #include "util/raii/CairoWrappers.h"
@@ -58,4 +60,13 @@ private:
      * Sidebar preview
      */
     SidebarPreviewBaseEntry* sidebarPreview = nullptr;
+
+    struct Snapshot {
+        int width = 0;
+        int height = 0;
+        int dpiScale = 1;
+        double zoom = 0.30;
+        int contentInset = 0;
+        uint64_t generation = 0;
+    } snapshot{};
 };

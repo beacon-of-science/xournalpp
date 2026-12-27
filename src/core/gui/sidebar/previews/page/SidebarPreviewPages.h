@@ -22,6 +22,7 @@
 
 #include "gui/IconNameHelper.h"                            // for IconNameHe...
 #include "gui/sidebar/previews/base/SidebarPreviewBase.h"  // for SidebarPre...
+#include "model/PageRef.h"                                 // for PageRef
 #include "util/raii/GObjectSPtr.h"
 
 class Control;
@@ -51,6 +52,10 @@ public:
      * @overwrite
      */
     void updatePreviews() override;
+
+    /// Ensure subclass factories can customize preview entry click behavior (e.g. PageGridOverview).
+protected:
+    virtual std::unique_ptr<SidebarPreviewBaseEntry> createPageEntry(const PageRef& page, size_t index);
 
 public:
     // DocumentListener interface (only the part which is not handled by SidebarPreviewBase)

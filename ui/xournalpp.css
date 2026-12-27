@@ -316,12 +316,14 @@ window.darkMode button.modern-header-btn:hover {
     background-color: rgba(255, 255, 255, 0.09);
 }
 
-button.header-ai-btn.ai-panel-active {
+button.header-ai-btn.ai-panel-active,
+button.modern-header-btn.ai-panel-active {
     background-color: #E7EFFF;
     color: #1D4ED8;
 }
 
-window.darkMode button.header-ai-btn.ai-panel-active {
+window.darkMode button.header-ai-btn.ai-panel-active,
+window.darkMode button.modern-header-btn.ai-panel-active {
     background-color: rgba(75, 128, 238, 0.24);
     color: #A8C7FF;
 }
@@ -1277,7 +1279,7 @@ window.darkMode #PreviewLayersToolbar {
 #sidebar .sidebar-footer-bar button,
 #PreviewPagesToolbar button,
 #PreviewLayersToolbar button {
-    min-width: 48px;
+    min-width: 36px;
     min-height: 44px;
     margin: 0 2px;
     padding: 6px;
@@ -4818,37 +4820,6 @@ button.shape-picker-row {
     color: @studio_text_light;
 }
 
-button.layer-lock-btn {
-    min-height: 22px;
-    min-width: 36px;
-    padding: 1px 6px;
-    border-radius: 6px;
-    border: 1px solid rgba(32, 50, 74, 0.14);
-    background-image: none;
-    background-color: rgba(32, 50, 74, 0.04);
-    font-size: 11px;
-    font-weight: 500;
-    color: @studio_muted_light;
-}
-
-button.layer-lock-btn:checked {
-    border-color: rgba(41, 95, 207, 0.45);
-    background-color: rgba(41, 95, 207, 0.12);
-    color: @studio_accent;
-}
-
-window.darkMode button.layer-lock-btn {
-    border-color: rgba(255, 255, 255, 0.16);
-    background-color: rgba(255, 255, 255, 0.06);
-    color: @studio_muted_dark;
-}
-
-window.darkMode button.layer-lock-btn:checked {
-    border-color: rgba(122, 167, 255, 0.55);
-    background-color: rgba(59, 113, 224, 0.28);
-    color: @studio_accent_dark;
-}
-
 .layer-opacity-pct {
     font-size: 11px;
     font-weight: 500;
@@ -4866,17 +4837,320 @@ window.darkMode .layer-opacity-pct {
 }
 
 .layer-blend-seg button.layer-blend-btn,
-.layer-blend-seg button.status-layout-btn.layer-blend-btn {
+.layer-blend-seg button.status-layout-btn.layer-blend-btn,
+#sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn {
     min-height: 22px;
     min-width: 0;
     padding: 1px 4px;
-    border-radius: 7px;
+    border-radius: 6px;
     font-size: 11.5px;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: @studio_muted_light;
+}
+
+#sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+    color: @studio_text_light;
+}
+
+#sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn.active,
+#sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn.active:hover {
+    background-color: #FFFFFF;
+    color: @studio_accent;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+}
+
+window.darkMode #sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn {
+    color: @studio_muted_dark;
+}
+
+window.darkMode #sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+    color: @studio_text_dark;
+}
+
+window.darkMode #sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn.active,
+window.darkMode #sidebar .layer-blend-seg button.status-layout-btn.layer-blend-btn.active:hover {
+    background-color: #36455E;
+    color: #93C5FD;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
 }
 
 .layer-blend-seg button.layer-blend-btn label,
 .layer-blend-seg button.status-layout-btn.layer-blend-btn label {
     font-size: 11.5px;
+}
+
+/* =========================================================
+ * Compact Modern Layer Cards (Single-Column Studio Design)
+ * ========================================================= */
+.studio-layer-card {
+    background-color: #FFFFFF;
+    border: 1px solid #DCE4F0;
+    border-radius: 10px;
+    transition: border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.studio-layer-card:hover {
+    border-color: #B6C5DC;
+}
+
+.studio-layer-card.selected {
+    background-color: #F2F6FF;
+    border-color: #3B71E0;
+}
+
+.studio-layer-card.layer-muted {
+    opacity: 0.66;
+}
+
+window.darkMode .studio-layer-card {
+    background-color: #1F2532;
+    border-color: #313B4D;
+}
+
+window.darkMode .studio-layer-card:hover {
+    border-color: #465570;
+}
+
+window.darkMode .studio-layer-card.selected {
+    background-color: #243047;
+    border-color: #6BA1FF;
+}
+
+#sidebar button.layer-thumb-btn,
+button.layer-thumb-btn {
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    min-width: 0;
+    min-height: 0;
+}
+
+#sidebar button.layer-select-hit,
+button.layer-select-hit {
+    padding: 2px 4px;
+    margin: 0;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    min-width: 0;
+}
+
+#sidebar button.layer-select-hit:hover,
+button.layer-select-hit:hover {
+    background-color: rgba(32, 50, 74, 0.05);
+}
+
+window.darkMode #sidebar button.layer-select-hit:hover,
+window.darkMode button.layer-select-hit:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.layer-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: @studio_text_light;
+}
+
+window.darkMode .layer-card-title {
+    color: @studio_text_dark;
+}
+
+.layer-card-meta {
+    font-size: 11px;
+    font-weight: 400;
+    color: @studio_muted_light;
+}
+
+window.darkMode .layer-card-meta {
+    color: @studio_muted_dark;
+}
+
+#sidebar button.layer-icon-toggle,
+button.layer-icon-toggle {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: #52627A;
+}
+
+#sidebar button.layer-icon-toggle:hover,
+button.layer-icon-toggle:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+    color: @studio_text_light;
+}
+
+#sidebar button.layer-icon-toggle:checked,
+button.layer-icon-toggle:checked {
+    color: @studio_accent;
+    background-color: rgba(41, 95, 207, 0.12);
+}
+
+window.darkMode #sidebar button.layer-icon-toggle,
+window.darkMode button.layer-icon-toggle {
+    color: #A6B2C5;
+}
+
+window.darkMode #sidebar button.layer-icon-toggle:hover,
+window.darkMode button.layer-icon-toggle:hover {
+    background-color: rgba(255, 255, 255, 0.09);
+    color: @studio_text_dark;
+}
+
+window.darkMode #sidebar button.layer-icon-toggle:checked,
+window.darkMode button.layer-icon-toggle:checked {
+    color: #93C5FD;
+    background-color: rgba(59, 113, 224, 0.24);
+}
+
+.layer-controls-drawer {
+    padding: 8px 10px 10px 10px;
+    border-top: 1px solid #E4EBF4;
+}
+
+window.darkMode .layer-controls-drawer {
+    border-top-color: #2E3748;
+}
+
+.layer-param-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: @studio_muted_light;
+}
+
+window.darkMode .layer-param-label {
+    color: @studio_muted_dark;
+}
+
+scale.layer-opacity-slider,
+#sidebar scale.layer-opacity-slider {
+    padding: 10px 10px;
+    min-width: 64px;
+}
+
+/* =========================================================
+ * Full-Window Page Grid Overview Gallery
+ * ========================================================= */
+.page-grid-overview-root {
+    background-color: #EEF2F7;
+}
+
+window.darkMode .page-grid-overview-root {
+    background-color: #1D2129;
+}
+
+.page-grid-overview-scroll,
+.page-grid-overview-scroll viewport {
+    background-color: transparent;
+}
+
+.page-overview-header {
+    background-color: #FFFFFF;
+    border-bottom: 1px solid #DCE4F0;
+    padding: 6px 16px;
+}
+
+window.darkMode .page-overview-header {
+    background-color: #242A35;
+    border-bottom-color: #323B4B;
+}
+
+.page-overview-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: @studio_text_light;
+}
+
+window.darkMode .page-overview-title {
+    color: @studio_text_dark;
+}
+
+.page-overview-summary {
+    font-size: 12px;
+    font-weight: 400;
+    color: @studio_muted_light;
+}
+
+window.darkMode .page-overview-summary {
+    color: @studio_muted_dark;
+}
+
+button.page-overview-tool-btn {
+    min-height: 28px;
+    padding: 2px 10px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: @studio_text_light;
+}
+
+button.page-overview-tool-btn:hover {
+    background-color: rgba(32, 50, 74, 0.08);
+}
+
+button.page-overview-tool-btn:disabled {
+    opacity: 0.42;
+}
+
+window.darkMode button.page-overview-tool-btn {
+    color: @studio_text_dark;
+}
+
+window.darkMode button.page-overview-tool-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+.page-overview-tier-seg {
+    min-width: 132px;
+}
+
+button.page-overview-close-btn {
+    min-height: 28px;
+    padding: 2px 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(41, 95, 207, 0.30);
+    background-color: rgba(41, 95, 207, 0.10);
+    background-image: none;
+    box-shadow: none;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: @studio_accent;
+}
+
+button.page-overview-close-btn:hover {
+    background-color: rgba(41, 95, 207, 0.18);
+}
+
+window.darkMode button.page-overview-close-btn {
+    border-color: rgba(147, 197, 253, 0.36);
+    background-color: rgba(59, 113, 224, 0.24);
+    color: #93C5FD;
+}
+
+window.darkMode button.page-overview-close-btn:hover {
+    background-color: rgba(59, 113, 224, 0.34);
 }
 
 button.shape-picker-row:hover {

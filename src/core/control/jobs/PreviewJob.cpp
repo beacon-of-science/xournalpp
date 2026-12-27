@@ -23,7 +23,12 @@
 #include "view/View.h"                                            // for Con...
 #include "view/background/BackgroundFlags.h"                      // for BAC...
 
-PreviewJob::PreviewJob(SidebarPreviewBaseEntry* sidebar): sidebarPreview(sidebar) {}
+PreviewJob::PreviewJob(SidebarPreviewBaseEntry* sidebar): sidebarPreview(sidebar) {
+    if (sidebar) {
+        auto s = sidebar->captureRenderSnapshot();
+        this->snapshot = {s.width, s.height, s.dpiScale, s.zoom, s.contentInset, s.generation};
+    }
+}
 
 PreviewJob::~PreviewJob() { this->sidebarPreview = nullptr; }
 
@@ -34,21 +39,23 @@ auto PreviewJob::getSource() -> void* { return this->sidebarPreview; }
 auto PreviewJob::getType() -> JobType { return JOB_TYPE_PREVIEW; }
 
 void PreviewJob::initGraphics() {
-    auto w = this->sidebarPreview->imageWidth;
-    auto h = this->sidebarPreview->imageHeight;
-    auto DPIscaling = this->sidebarPreview->DPIscaling;
-    buffer.reset(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w * DPIscaling, h * DPIscaling), xoj::util::adopt);
-    cairo_surface_set_device_scale(buffer.get(), DPIscaling, DPIscaling);
+    const int w = std::max(1, this->snapshot.width);
+    const int h = std::max(1, this->snapshot.height);
+    const int dpiScale = std::max(1, this->snapshot.dpiScale);
+    buffer.reset(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w * dpiScale, h * dpiScale), xoj::util::adopt);
+    cairo_surface_set_device_scale(buffer.get(), dpiScale, dpiScale);
     cr.reset(cairo_create(buffer.get()), xoj::util::adopt);
-    double zoom = this->sidebarPreview->sidebar->getZoom();
-    cairo_translate(cr.get(), Shadow::getShadowTopLeftSize() + 2, Shadow::getShadowTopLeftSize() + 2);
-    cairo_scale(cr.get(), zoom, zoom);
+    cairo_translate(cr.get(), this->snapshot.contentInset, this->snapshot.contentInset);
+    cairo_scale(cr.get(), this->snapshot.zoom, this->snapshot.zoom);
 }
 
 void PreviewJob::finishPaint() {
-    auto lock = std::lock_guard(this->sidebarPreview->drawingMutex);
-    this->sidebarPreview->buffer = std::move(this->buffer);
-    Util::execInUiThread([btn = this->sidebarPreview->button]() { gtk_widget_queue_draw(btn.get()); });
+    if (!this->sidebarPreview) {
+        return;
+    }
+    if (this->sidebarPreview->commitRenderBuffer(this->snapshot.generation, std::move(this->buffer))) {
+        Util::execInUiThread([btn = this->sidebarPreview->button]() { gtk_widget_queue_draw(btn.get()); });
+    }
 }
 
 void PreviewJob::drawPage() {

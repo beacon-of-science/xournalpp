@@ -88,6 +88,22 @@
         </style>
         <child>
             <object class="GtkButton">
+                <property name="action-name">win.layer-new-above-current</property>
+                <property name="relief">none</property>
+                <property name="can-focus">False</property>
+                <child>
+                    <object class="GtkImage">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="icon-name">list-add</property>
+                        <property name="pixel-size">21</property>
+                    </object>
+                </child>
+                <property name="tooltip-text">新建图层 (Ctrl+L)</property>
+            </object>
+        </child>
+        <child>
+            <object class="GtkButton">
                 <property name="action-name">win.layer-move-up</property>
                 <property name="relief">none</property>
                 <property name="can-focus">False</property>
@@ -145,6 +161,16 @@
         </child>
     </object>
     <menu id="PreviewLayersContextMenu">
+        <section>
+            <item>
+                <attribute name="label" translatable="yes">New Layer</attribute>
+                <attribute name="action">win.layer-new-above-current</attribute>
+            </item>
+            <item>
+                <attribute name="label" translatable="yes">Rename Layer</attribute>
+                <attribute name="action">win.layer-rename</attribute>
+            </item>
+        </section>
         <section>
             <item>
                 <attribute name="label" translatable="yes">Move Up</attribute>

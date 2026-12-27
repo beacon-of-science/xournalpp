@@ -7,6 +7,7 @@
 
 #include "control/Control.h"                                    // for Con...
 #include "control/layer/LayerController.h"                      // for Lay...
+#include "gui/DpiScale.h"
 #include "gui/sidebar/previews/base/SidebarPreviewBaseEntry.h"  // for Sid...
 #include "model/PageRef.h"                                      // for Pag...
 #include "model/XojPage.h"                                      // for Xoj...
@@ -25,17 +26,52 @@ SidebarPreviewLayers::SidebarPreviewLayers(Control* control, bool stacked):
         stacked(stacked),
         iconNameHelper(control->getSettings()) {
     LayerCtrlListener::registerListener(lc);
+
+    // Replace GtkFixed miniature grid with a clean vertical single-column stack of modern compact layer cards
+    this->layersListBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(8.0, this->mainBox.get()));
+    gtk_widget_set_margin_start(this->layersListBox, StudioDpi::dp(10.0, this->mainBox.get()));
+    gtk_widget_set_margin_end(this->layersListBox, StudioDpi::dp(10.0, this->mainBox.get()));
+    gtk_widget_set_margin_top(this->layersListBox, StudioDpi::dp(10.0, this->mainBox.get()));
+    gtk_widget_set_margin_bottom(this->layersListBox, StudioDpi::dp(10.0, this->mainBox.get()));
+    gtk_widget_set_hexpand(this->layersListBox, TRUE);
+    gtk_widget_set_valign(this->layersListBox, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->layersListBox), "studio-layer-list");
+
+    if (GtkWidget* oldChild = gtk_bin_get_child(GTK_BIN(this->scrollableBox.get()))) {
+        gtk_container_remove(GTK_CONTAINER(this->scrollableBox.get()), oldChild);
+    }
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(this->scrollableBox.get()), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(this->scrollableBox.get()), this->layersListBox);
+    gtk_widget_show(this->layersListBox);
 }
 
-SidebarPreviewLayers::~SidebarPreviewLayers() {
-    if (this->sharedRevealTickId != 0) {
-        if (this->miniaturesContainer && GTK_IS_WIDGET(this->miniaturesContainer.get()) &&
-            !gtk_widget_in_destruction(GTK_WIDGET(this->miniaturesContainer.get()))) {
-            gtk_widget_remove_tick_callback(GTK_WIDGET(this->miniaturesContainer.get()), this->sharedRevealTickId);
+void SidebarPreviewLayers::updateZoomForSidebarWidth(double /*width*/) {
+    PageRef page = this->lc ? this->lc->getCurrentPage() : PageRef{};
+    const double pw = page ? std::max(100.0, page->getWidth()) : 595.0;
+    const double ph = page ? std::max(100.0, page->getHeight()) : 842.0;
+    const double maxThumbW = static_cast<double>(StudioDpi::dp(44.0, this->mainBox.get()));
+    const double maxThumbH = static_cast<double>(StudioDpi::dp(60.0, this->mainBox.get()));
+    const double targetZ = std::clamp(std::min(maxThumbW / pw, maxThumbH / ph), 0.01, 0.22);
+    if (std::abs(targetZ - getZoom()) > 0.002) {
+        setZoomDirect(targetZ);
+        for (auto& entry: this->previews) {
+            entry->invalidateAndResize();
         }
-        this->sharedRevealTickId = 0;
     }
 }
+
+void SidebarPreviewLayers::layout() {
+    if (!this->enabled) {
+        return;
+    }
+    updateZoomForSidebarWidth(gtk_widget_get_width(this->scrollableBox.get()));
+    if (this->layersListBox) {
+        gtk_widget_queue_resize(this->layersListBox);
+    }
+}
+
+SidebarPreviewLayers::~SidebarPreviewLayers() = default;
 
 void SidebarPreviewLayers::enableSidebar() {
     SidebarPreviewBase::enableSidebar();
@@ -81,16 +117,17 @@ void SidebarPreviewLayers::updatePreviews() {
     }
 
     auto layerCount = page->getLayerCount();
+    updateZoomForSidebarWidth(gtk_widget_get_width(this->scrollableBox.get()));
 
     for (auto i = layerCount + 1; i != 0;) {
         --i;
         std::string name = lc->getLayerNameById(i);
         auto p = std::make_unique<SidebarPreviewLayerEntry>(this, page, i, name, this->stacked);
-        gtk_fixed_put(this->miniaturesContainer.get(), p->getWidget(), 0, 0);
+        gtk_box_pack_start(GTK_BOX(this->layersListBox), p->getWidget(), FALSE, FALSE, 0);
         this->previews.emplace_back(std::move(p));
     }
 
-    layout();
+    gtk_widget_show_all(this->layersListBox);
     updateSelectedLayer();
     layerVisibilityChanged();
 }
@@ -132,7 +169,14 @@ void SidebarPreviewLayers::updateSelectedLayer() {
     if (this->selectedEntry != npos && this->selectedEntry < this->previews.size()) {
         auto& p = this->previews[this->selectedEntry];
         p->setSelected(true);
-        scrollToPreview(this);
+        if (this->scrollableBox && GTK_IS_SCROLLED_WINDOW(this->scrollableBox.get())) {
+            GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(this->scrollableBox.get()));
+            GtkAllocation alloc{};
+            gtk_widget_get_allocation(p->getWidget(), &alloc);
+            if (vadj && alloc.height > 0 && alloc.y >= 0) {
+                gtk_adjustment_clamp_page(vadj, alloc.y, alloc.y + alloc.height);
+            }
+        }
     }
 }
 
@@ -158,26 +202,5 @@ void SidebarPreviewLayers::layerOpacityChanged() {
 }
 
 void SidebarPreviewLayers::scheduleRevealLayoutTick(bool) {
-    GtkWidget* host = this->miniaturesContainer ? GTK_WIDGET(this->miniaturesContainer.get()) : nullptr;
-    if (!host || !gtk_widget_get_realized(host)) {
-        layout();
-        return;
-    }
-    this->sharedRevealStartUs = g_get_monotonic_time();
-    if (this->sharedRevealTickId != 0) {
-        return;
-    }
-    this->sharedRevealTickId = gtk_widget_add_tick_callback(
-            host,
-            +[](GtkWidget*, GdkFrameClock*, gpointer ud) -> gboolean {
-                auto* self = static_cast<SidebarPreviewLayers*>(ud);
-                self->layout();
-                const gint64 elapsedUs = g_get_monotonic_time() - self->sharedRevealStartUs;
-                if (elapsedUs >= 220000) {
-                    self->sharedRevealTickId = 0;
-                    return G_SOURCE_REMOVE;
-                }
-                return G_SOURCE_CONTINUE;
-            },
-            this, nullptr);
+    // Native GtkBox + GtkRevealer animates card expansion smoothly with zero manual GtkFixed relayout ticks.
 }

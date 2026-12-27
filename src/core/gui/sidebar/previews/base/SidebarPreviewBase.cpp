@@ -10,6 +10,7 @@
 #include "control/Control.h"   // for Control
 #include "control/PdfCache.h"  // for PdfCache
 #include "gui/Builder.h"       // for Builder
+#include "gui/DpiScale.h"
 #include "gui/MainWindow.h"    // for MainWindow
 #include "model/Document.h"    // for Document
 #include "model/XojPage.h"     // for XojPage
@@ -28,7 +29,7 @@ SidebarPreviewBase::SidebarPreviewBase(Control* control, const char* menuId, con
         mainBox(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), xoj::util::adopt),
         miniaturesContainer(GTK_FIXED(gtk_fixed_new()), xoj::util::adopt) {
     gtk_box_append(GTK_BOX(mainBox.get()), scrollableBox.get());
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrollableBox.get()), GTK_POLICY_AUTOMATIC,
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrollableBox.get()), GTK_POLICY_NEVER,
                                    GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrollableBox.get()), GTK_WIDGET(miniaturesContainer.get()));
     gtk_widget_set_vexpand(scrollableBox.get(), true);
@@ -61,7 +62,12 @@ SidebarPreviewBase::SidebarPreviewBase(Control* control, const char* menuId, con
     gtk_widget_show_all(mainBox.get());
 }
 
-SidebarPreviewBase::~SidebarPreviewBase() { this->control->removeChangedDocumentListener(this); }
+SidebarPreviewBase::~SidebarPreviewBase() {
+    if (this->aliveToken) {
+        *this->aliveToken = false;
+    }
+    this->control->removeChangedDocumentListener(this);
+}
 
 void SidebarPreviewBase::enableSidebar() {
     if (!this->enabled) {
@@ -77,16 +83,25 @@ void SidebarPreviewBase::updateZoomForSidebarWidth(double width) {
         return;
     }
     double refPageW = 595.0;
+    double refPageH = 842.0;
     Document* doc = this->control->getDocument();
     if (doc) {
         doc->lock_shared();
         if (doc->getPageCount() > 0) {
-            refPageW = std::max(100.0, doc->getPage(0)->getWidth());
+            const size_t refIdx = (this->selectedEntry != npos && this->selectedEntry < doc->getPageCount())
+                                          ? this->selectedEntry
+                                          : 0;
+            refPageW = std::max(100.0, doc->getPage(refIdx)->getWidth());
+            refPageH = std::max(100.0, doc->getPage(refIdx)->getHeight());
         }
         doc->unlock_shared();
     }
-    const double targetZoom = std::clamp((width - 60.0) / refPageW, 0.22, 0.48);
-    if (std::abs(targetZoom - this->zoom) > 0.01) {
+    const double padX = static_cast<double>(StudioDpi::dp(36.0, this->mainBox.get()));
+    const double maxW = static_cast<double>(StudioDpi::dp(260.0, this->mainBox.get()));
+    const double maxH = static_cast<double>(StudioDpi::dp(340.0, this->mainBox.get()));
+    const double availW = std::clamp(width - padX, 72.0, maxW);
+    const double targetZoom = std::clamp(std::min(availW / refPageW, maxH / refPageH), 0.14, 0.78);
+    if (std::abs(targetZoom - this->zoom) > 0.008) {
         this->zoom = targetZoom;
         for (auto& entry: this->previews) {
             entry->invalidateAndResize();
@@ -156,8 +171,7 @@ auto SidebarPreviewBase::scrollToPreview(SidebarPreviewBase* sidebar) -> bool {
         return false;
     }
 
-    GtkWidget* w = win->get("sidebar");
-    if (!gtk_widget_get_visible(w)) {
+    if (!sidebar->mainBox || !gtk_widget_get_visible(sidebar->mainBox.get())) {
         return false;
     }
 
@@ -174,7 +188,22 @@ auto SidebarPreviewBase::scrollToPreview(SidebarPreviewBase* sidebar) -> bool {
         int y = allocation.y;
 
         if (x == -1) {
-            g_idle_add(xoj::util::wrap_for_once_v<scrollToPreview>, sidebar);
+            struct ScrollIdleCtx {
+                SidebarPreviewBase* self;
+                std::weak_ptr<bool> weakAlive;
+            };
+            auto* ctx = new ScrollIdleCtx{sidebar, sidebar->aliveToken};
+            g_idle_add_full(
+                    G_PRIORITY_DEFAULT_IDLE,
+                    +[](gpointer ptr) -> gboolean {
+                        auto* c = static_cast<ScrollIdleCtx*>(ptr);
+                        auto alive = c->weakAlive.lock();
+                        if (alive && *alive) {
+                            SidebarPreviewBase::scrollToPreview(c->self);
+                        }
+                        return G_SOURCE_REMOVE;
+                    },
+                    ctx, +[](gpointer ptr) { delete static_cast<ScrollIdleCtx*>(ptr); });
             return false;
         }
 

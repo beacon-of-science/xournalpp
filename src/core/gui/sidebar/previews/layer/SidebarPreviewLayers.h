@@ -55,6 +55,8 @@ public:
      * @overwrite
      */
     void updatePreviews() override;
+    void layout() override;
+    void updateZoomForSidebarWidth(double width) override;
 
     /**
      * Select a layer
@@ -94,8 +96,7 @@ private:
      */
     bool stacked;
 
-    guint sharedRevealTickId = 0;
-    gint64 sharedRevealStartUs = 0;
+    GtkWidget* layersListBox = nullptr;
 
     IconNameHelper iconNameHelper;
 };

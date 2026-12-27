@@ -49,6 +49,7 @@
 #include "gui/menus/menubar/ToolbarSelectionSubmenu.h"  // for ToolbarSelectionSubmenu
 #include "gui/scroll/ScrollHandling.h"                  // for ScrollHandling
 #include "gui/sidebar/Sidebar.h"                        // for Sidebar
+#include "gui/sidebar/previews/page/PageGridOverview.h"
 #include "gui/toolbarMenubar/ToolMenuHandler.h"         // for ToolMenuHandler
 #include "gui/toolbarMenubar/model/ToolbarData.h"       // for ToolbarData
 #include "gui/toolbarMenubar/model/ToolbarModel.h"      // for ToolbarModel
@@ -1987,6 +1988,10 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     win->control->getSearchBar()->showSearchBar(false);
                     return TRUE;
                 }
+                if (win->isPageOverviewVisible()) {
+                    win->setPageOverviewVisible(false);
+                    return TRUE;
+                }
                 if (win->translatePopover && win->translatePopover->isVisible()) {
                     win->translatePopover->hide();
                     return TRUE;
@@ -2450,6 +2455,7 @@ MainWindow::~MainWindow() {
         this->favPenTickIds[i] = 0;
     }
     // Release overlay children in safe reverse order before GTK tears down the toplevel window
+    this->pageGridOverview.reset();
     if (this->translatePopover) {
         this->translatePopover->prepareForShutdown();
         this->translatePopover.reset();
@@ -2793,6 +2799,32 @@ void MainWindow::initXournalWidget() {
     g_signal_connect(canvasOverlay, "get-child-position", G_CALLBACK(onCanvasOverlayChildPosition), this);
 
     gtk_box_pack_start(GTK_BOX(boxContents), this->rightAiPaned, TRUE, TRUE, 0);
+
+    // Wrap panelMainContents inside a full-workspace GtkOverlay so PageGridOverview spans 100% width below topbar
+    if (this->boxContainerWidget && this->panedContainerWidget &&
+        gtk_widget_get_parent(this->panedContainerWidget.get()) == this->boxContainerWidget.get()) {
+        GtkOverlay* wsOverlay = GTK_OVERLAY(gtk_overlay_new());
+        GtkWidget* panedW = this->panedContainerWidget.get();
+        g_object_ref(panedW);
+        gtk_container_remove(GTK_CONTAINER(this->boxContainerWidget.get()), panedW);
+        gtk_container_add(GTK_CONTAINER(wsOverlay), panedW);
+        g_object_unref(panedW);
+        gtk_box_pack_start(GTK_BOX(this->boxContainerWidget.get()), GTK_WIDGET(wsOverlay), TRUE, TRUE, 0);
+        gtk_widget_show(GTK_WIDGET(wsOverlay));
+        this->workspaceOverlayWidget = wsOverlay;
+
+        this->pageGridOverview = std::make_unique<PageGridOverview>(
+                this->control, [this]() { this->setPageOverviewVisible(false); });
+        GtkWidget* ovW = this->pageGridOverview->getWidget();
+        gtk_widget_set_hexpand(ovW, TRUE);
+        gtk_widget_set_vexpand(ovW, TRUE);
+        gtk_widget_set_halign(ovW, GTK_ALIGN_FILL);
+        gtk_widget_set_valign(ovW, GTK_ALIGN_FILL);
+        gtk_widget_set_no_show_all(ovW, TRUE);
+        gtk_widget_hide(ovW);
+        gtk_overlay_add_overlay(wsOverlay, ovW);
+        gtk_overlay_set_overlay_pass_through(wsOverlay, ovW, FALSE);
+    }
     if (this->topPillShelf && gtk_widget_get_parent(this->topPillShelf) == boxContents) {
         g_object_ref(this->topPillShelf);
         gtk_container_remove(GTK_CONTAINER(boxContents), this->topPillShelf);
@@ -3070,6 +3102,7 @@ void MainWindow::finalizeSidebarHide() {
     if (this->control && this->control->getSidebar()) {
         this->control->getSidebar()->setAnimating(false);
     }
+    updateSidebarToggleButtonVisual();
     refreshCanvasChromeAfterDrawerSettle();
 }
 
@@ -3133,7 +3166,60 @@ gboolean MainWindow::onSidebarAnimTick(GtkWidget*, GdkFrameClock* clock, gpointe
     return G_SOURCE_CONTINUE;
 }
 
+void MainWindow::updateSidebarToggleButtonVisual() {
+    if (!this->sidebarToggleIconArea) {
+        return;
+    }
+    const bool sideShown = this->sidebarAnimating ? this->sidebarTargetVisible : this->sidebarVisible;
+    if (GtkWidget* btn = gtk_widget_get_parent(this->sidebarToggleIconArea)) {
+        GtkStyleContext* sc = gtk_widget_get_style_context(btn);
+        if (this->pageOverviewVisible) {
+            gtk_style_context_add_class(sc, "ai-panel-active");
+            gtk_widget_set_tooltip_text(btn, "点击退出全局页面总览 (Esc)");
+        } else {
+            gtk_style_context_remove_class(sc, "ai-panel-active");
+            gtk_widget_set_tooltip_text(
+                    btn, sideShown ? "再点展开全局页面总览（右键直接关闭侧栏）"
+                                   : "显示单列页面侧栏（再点展开全局总览）");
+        }
+    }
+    gtk_widget_queue_draw(this->sidebarToggleIconArea);
+}
+
+void MainWindow::setPageOverviewVisible(bool visible) {
+    if (!this->pageGridOverview || this->pageOverviewVisible == visible) {
+        return;
+    }
+    this->pageOverviewVisible = visible;
+    if (visible) {
+        // Collapse narrow left sidebar cleanly so Action::SHOW_SIDEBAR stays consistent with the 3-state cycle
+        if (this->sidebarVisible || this->sidebarTargetVisible) {
+            this->internalAiSidebarToggle = true;
+            this->control->setShowSidebar(false);
+            this->internalAiSidebarToggle = false;
+        }
+        const size_t curPg = this->xournal ? this->xournal->getCurrentPage() : 0;
+        this->pageGridOverview->openOverview(curPg);
+    } else {
+        this->pageGridOverview->closeOverview();
+    }
+    updateSidebarToggleButtonVisual();
+}
+
+void MainWindow::cycleSidebarAndPageOverview() {
+    if (this->pageOverviewVisible) {
+        setPageOverviewVisible(false);
+    } else if (this->sidebarVisible || this->sidebarTargetVisible) {
+        setPageOverviewVisible(true);
+    } else {
+        this->control->setShowSidebar(true);
+    }
+}
+
 void MainWindow::setSidebarVisible(bool visible) {
+    if (visible && this->pageOverviewVisible && !this->internalAiSidebarToggle) {
+        setPageOverviewVisible(false);
+    }
     // Respect manual sidebar toggles while AI drawer is open (do not overwrite on AI close)
     if (!this->internalAiSidebarToggle && this->rightAiDrawerVisible) {
         this->preAiSidebarSaved = false;
@@ -3152,6 +3238,7 @@ void MainWindow::setSidebarVisible(bool visible) {
         if (visible) {
             updatePanedPosition(gtk_widget_get_width(boxContainerWidget.get()));
         }
+        updateSidebarToggleButtonVisual();
         return;
     }
 
@@ -3212,6 +3299,7 @@ void MainWindow::setSidebarVisible(bool visible) {
     this->sidebarAnimStartUs = g_get_monotonic_time();
     this->sidebarAnimTickId =
             gtk_widget_add_tick_callback(this->boxContainerWidget.get(), onSidebarAnimTick, this, nullptr);
+    updateSidebarToggleButtonVisual();
 }
 
 /**
@@ -3882,6 +3970,27 @@ gboolean MainWindow::onHeaderLeftGlyphDraw(GtkWidget* widget, cairo_t* cr, gpoin
             break;
         }
         case LeftGlyph::SidebarToggle: {
+            if (d->win->pageOverviewVisible) {
+                if (dark) {
+                    cairo_set_source_rgb(cr, 0x93 / 255.0, 0xC5 / 255.0, 0xFD / 255.0);
+                } else {
+                    cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                }
+                const double cw = 7.4;
+                const double ch = 6.2;
+                const double gap = 2.6;
+                const double x0 = cx - (cw * 2.0 + gap) * 0.5;
+                const double y0 = cy - (ch * 2.0 + gap) * 0.5;
+                drawRoundedBoxPath(cr, x0, y0, cw, ch, 1.5);
+                cairo_fill(cr);
+                drawRoundedBoxPath(cr, x0 + cw + gap, y0, cw, ch, 1.5);
+                cairo_fill(cr);
+                drawRoundedBoxPath(cr, x0, y0 + ch + gap, cw, ch, 1.5);
+                cairo_fill(cr);
+                drawRoundedBoxPath(cr, x0 + cw + gap, y0 + ch + gap, cw, ch, 1.5);
+                cairo_fill(cr);
+                break;
+            }
             if (dark) {
                 cairo_set_source_rgba(cr, 0.84, 0.88, 0.94, d->win->sidebarVisible ? 0.96 : 0.72);
             } else {
@@ -5980,17 +6089,33 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
                          }),
                          this);
 
-        GtkWidget* btnSidebar = makeLeftBtn("btnHeaderSidebar", "显示 / 隐藏目录与页面侧栏", LeftGlyph::SidebarToggle,
-                                            38, 26, "modern-header-btn", &this->sidebarToggleIconArea);
+        GtkWidget* btnSidebar = makeLeftBtn("btnHeaderSidebar", "显示单列页面侧栏（再点展开全局总览）",
+                                            LeftGlyph::SidebarToggle, 38, 26, "modern-header-btn",
+                                            &this->sidebarToggleIconArea);
         g_signal_connect(btnSidebar, "clicked",
                          G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                              auto* self = static_cast<MainWindow*>(selfPtr);
-                             self->control->setShowSidebar(!self->sidebarVisible);
+                             self->cycleSidebarAndPageOverview();
                              if (self->sidebarToggleIconArea) {
                                  gtk_widget_queue_draw(self->sidebarToggleIconArea);
                              }
                          }),
                          this);
+        auto onSidebarBtnPress = +[](GtkWidget*, GdkEventButton* ev, gpointer selfPtr) -> gboolean {
+            if (ev && ev->button == 3) {
+                auto* self = static_cast<MainWindow*>(selfPtr);
+                if (self->pageOverviewVisible) {
+                    self->setPageOverviewVisible(false);
+                } else if (self->sidebarVisible || self->sidebarTargetVisible) {
+                    self->control->setShowSidebar(false);
+                } else {
+                    self->setPageOverviewVisible(true);
+                }
+                return TRUE;
+            }
+            return FALSE;
+        };
+        g_signal_connect(btnSidebar, "button-press-event", G_CALLBACK(onSidebarBtnPress), this);
 
         this->btnHeaderSave = makeLeftBtn("btnHeaderSave", "新笔记（尚未保存，按 Ctrl+S 保存）", LeftGlyph::SaveStatus,
                                           38, 26, "modern-header-btn", &this->saveStatusIconArea);

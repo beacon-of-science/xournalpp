@@ -33,6 +33,9 @@ public:
 
 public:
     int getHeight() const override;
+    int getContentInset() const override;
+    void updateSize() override;
+    void paint(cairo_t* cr) override;
 
     /**
      * @return What should be rendered
@@ -56,7 +59,6 @@ public:
 
 protected:
     void mouseButtonPressCallback() override;
-    void checkboxToggled();
 
     SidebarPreviewLayers* sidebar;
 
@@ -64,16 +66,13 @@ private:
     /// Layer to render
     Layer::Index layerId;
 
-    /**
-     * Toolbar with controls
-     */
-    int toolbarHeight = 0;
-
     /// Container box for the preview and the button
     xoj::util::WidgetSPtr box;
 
-    /// Visibility checkbox
+    /// Visibility checkbox (modern eye toggle button)
     GtkWidget* cbVisible = nullptr;
+    GtkWidget* lockBtn = nullptr;
+    GtkWidget* metaLabel = nullptr;
     GtkWidget* opacityPctLabel = nullptr;
     GtkWidget* controlsRevealer = nullptr;
     GtkWidget* controlsContainer = nullptr;
@@ -91,6 +90,7 @@ private:
     void endOpacityUndoMerge();
     void scheduleOpacityRedraw();
     void syncBlendButtons(Layer::BlendMode mode);
+    void refreshMetaSummary();
 
     /// render as stacked
     bool stacked = false;

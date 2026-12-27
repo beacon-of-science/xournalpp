@@ -50,6 +50,8 @@ public:
     virtual GtkWidget* getWidget() const;
     virtual int getWidth() const;
     virtual int getHeight() const;
+    virtual int getContentInset() const;
+    bool isContextMenuClick() const { return this->contextMenuClick; }
 
     virtual void setSelected(bool selected);
 
@@ -61,6 +63,18 @@ public:
      * @return What should be rendered
      */
     virtual PreviewRenderType getRenderType() const = 0;
+
+    /// Returns a mutex-synchronized snapshot of geometry & generation for background PreviewJob rendering.
+    struct RenderSnapshot {
+        int width = 0;
+        int height = 0;
+        int dpiScale = 1;
+        double zoom = 0.30;
+        int contentInset = 0;
+        uint64_t generation = 0;
+    };
+    RenderSnapshot captureRenderSnapshot();
+    bool commitRenderBuffer(uint64_t jobGeneration, xoj::util::CairoSurfaceSPtr&& newBuffer);
 
 private:
     static gboolean drawCallback(GtkWidget* widget, cairo_t* cr, SidebarPreviewBaseEntry* preview);
@@ -76,6 +90,7 @@ protected:
      * If this page is currently selected
      */
     bool selected = false;
+    bool contextMenuClick = false;
 
     int imageWidth;
     int imageHeight;
@@ -91,8 +106,9 @@ protected:
      */
     PageRef page;
 
-    /// Mutex protecting the buffer
+    /// Mutex protecting the buffer & render metadata snapshot
     std::mutex drawingMutex{};
+    uint64_t renderGeneration = 0;
 
     /// Buffer because of performance reasons
     xoj::util::CairoSurfaceSPtr buffer;

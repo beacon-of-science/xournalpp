@@ -69,6 +69,10 @@ public:
     /// Freeze thumbnail relayout/rescaling during sidebar slide animation
     void setLayoutFrozen(bool frozen);
 
+    virtual bool isSingleColumnMode() const { return true; }
+    virtual int getGridHorizontalGap() const { return 22; }
+    virtual int getGridVerticalGap() const { return 18; }
+
 public:
     // DocumentListener interface (only the part handled by SidebarPreviewBase)
     void documentChanged(DocumentChangeType type) override;
@@ -85,7 +89,11 @@ protected:
     void newWidth(double width);
 
     /// Adjust thumbnail zoom cleanly to fit sidebar width
-    void updateZoomForSidebarWidth(double width);
+    virtual void updateZoomForSidebarWidth(double width);
+
+    void setZoomDirect(double z) { this->zoom = z; }
+
+    std::shared_ptr<bool> getAliveToken() const { return this->aliveToken; }
 
 public:
     /**
@@ -107,6 +115,7 @@ private:
      * For preview rendering
      */
     std::unique_ptr<PdfCache> cache;
+    std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
 
 protected:
     /// The scrollable area with the miniatures

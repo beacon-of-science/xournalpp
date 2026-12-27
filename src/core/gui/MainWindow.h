@@ -225,6 +225,10 @@ public:
 
     void updateScrollbarSidebarPosition();
 
+    void setPageOverviewVisible(bool visible);
+    bool isPageOverviewVisible() const { return this->pageOverviewVisible; }
+    void cycleSidebarAndPageOverview();
+
     void setUndoDescription(const std::string& description);
     void setRedoDescription(const std::string& description);
 
@@ -519,7 +523,11 @@ private:
     GtkWidget* menuToggleIconArea = nullptr;
     GtkWidget* focusToggleIconArea = nullptr;
     GtkOverlay* mainOverlayWidget = nullptr;
+    GtkOverlay* workspaceOverlayWidget = nullptr;
     GtkOverlay* canvasOverlayWidget = nullptr;
+    std::unique_ptr<class PageGridOverview> pageGridOverview;
+    bool pageOverviewVisible = false;
+    void updateSidebarToggleButtonVisual();
 
     // Circular theme reveal overlay animation state
     GtkWidget* themeRevealArea = nullptr;

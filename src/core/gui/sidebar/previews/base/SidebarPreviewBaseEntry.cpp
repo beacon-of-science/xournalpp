@@ -36,8 +36,11 @@ SidebarPreviewBaseEntry::SidebarPreviewBaseEntry(SidebarPreviewBase* sidebar, co
         if (event->type == GDK_BUTTON_PRESS) {
             auto mouseEvent = reinterpret_cast<GdkEventButton*>(event);
             if (mouseEvent->button == 3) {
-                static_cast<SidebarPreviewBaseEntry*>(self)->mouseButtonPressCallback();
-                static_cast<SidebarPreviewBaseEntry*>(self)->sidebar->openPreviewContextMenu(event);
+                auto* entry = static_cast<SidebarPreviewBaseEntry*>(self);
+                entry->contextMenuClick = true;
+                entry->mouseButtonPressCallback();
+                entry->contextMenuClick = false;
+                entry->sidebar->openPreviewContextMenu(event);
                 return true;
             }
         }
@@ -76,7 +79,8 @@ void SidebarPreviewBaseEntry::drawLoadingPage() {
     cairo_matrix_t defaultMatrix = {0};
     cairo_get_matrix(cr2, &defaultMatrix);
 
-    cairo_translate(cr2, Shadow::getShadowTopLeftSize() + 2, Shadow::getShadowTopLeftSize() + 2);
+    const int inset = getContentInset();
+    cairo_translate(cr2, inset, inset);
 
     cairo_scale(cr2, zoom, zoom);
 
@@ -97,8 +101,8 @@ void SidebarPreviewBaseEntry::drawLoadingPage() {
 void SidebarPreviewBaseEntry::paint(cairo_t* cr) {
     double height = page->getHeight() * sidebar->getZoom();
     double width = page->getWidth() * sidebar->getZoom();
-    const double left = Shadow::getShadowTopLeftSize() + 2.0;
-    const double top = Shadow::getShadowTopLeftSize() + 2.0;
+    const double left = static_cast<double>(getContentInset());
+    const double top = static_cast<double>(getContentInset());
 
     GtkWidget* toplevel = gtk_widget_get_toplevel(this->button.get());
     const bool dark =
@@ -161,7 +165,8 @@ void SidebarPreviewBaseEntry::paint(cairo_t* cr) {
 }
 
 void SidebarPreviewBaseEntry::updateSize() {
-    this->DPIscaling = gtk_widget_get_scale_factor(this->button.get());
+    std::lock_guard<std::mutex> lock(this->drawingMutex);
+    this->DPIscaling = std::max(1, gtk_widget_get_scale_factor(this->button.get()));
 
     const int shadowPadding = Shadow::getShadowBottomRightSize() + Shadow::getShadowTopLeftSize() + 4;
     // To avoid having a black line, we use floor rather than ceil
@@ -175,10 +180,33 @@ void SidebarPreviewBaseEntry::updateSize() {
 void SidebarPreviewBaseEntry::invalidateAndResize() {
     {
         std::lock_guard<std::mutex> lock(this->drawingMutex);
+        ++this->renderGeneration;
         this->buffer.reset();
     }
     updateSize();
     gtk_widget_queue_draw(this->button.get());
+}
+
+auto SidebarPreviewBaseEntry::captureRenderSnapshot() -> RenderSnapshot {
+    std::lock_guard<std::mutex> lock(this->drawingMutex);
+    return RenderSnapshot{
+            this->imageWidth,
+            this->imageHeight,
+            std::max(1, this->DPIscaling),
+            this->sidebar ? this->sidebar->getZoom() : 0.30,
+            this->getContentInset(),
+            this->renderGeneration,
+    };
+}
+
+auto SidebarPreviewBaseEntry::commitRenderBuffer(uint64_t jobGeneration, xoj::util::CairoSurfaceSPtr&& newBuffer)
+        -> bool {
+    std::lock_guard<std::mutex> lock(this->drawingMutex);
+    if (jobGeneration != this->renderGeneration) {
+        return false;
+    }
+    this->buffer = std::move(newBuffer);
+    return true;
 }
 
 auto SidebarPreviewBaseEntry::getWidget() const -> GtkWidget* { return this->button.get(); }
@@ -186,3 +214,5 @@ auto SidebarPreviewBaseEntry::getWidget() const -> GtkWidget* { return this->but
 auto SidebarPreviewBaseEntry::getWidth() const -> int { return imageWidth; }
 
 auto SidebarPreviewBaseEntry::getHeight() const -> int { return imageHeight; }
+
+auto SidebarPreviewBaseEntry::getContentInset() const -> int { return Shadow::getShadowTopLeftSize() + 2; }

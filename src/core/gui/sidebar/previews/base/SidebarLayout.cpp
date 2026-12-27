@@ -8,6 +8,7 @@
 #include "util/gtk4_helper.h"
 #include "util/safe_casts.h"  // for as_unsigned
 
+#include "gui/DpiScale.h"
 #include "SidebarPreviewBase.h"       // for SidebarPreviewBase
 #include "SidebarPreviewBaseEntry.h"  // for SidebarPreviewBaseEntry
 
@@ -73,35 +74,75 @@ private:
 };
 
 void SidebarLayout::layout(SidebarPreviewBase* sidebar) {
-    int y = 14;
-    int width = 0;
-
-    int sidebarWidth = gtk_widget_get_width(sidebar->scrollableBox.get());
-
-    SidebarRow row(sidebarWidth);
+    const int containerW = gtk_widget_get_width(sidebar->scrollableBox.get());
+    const int vGap = sidebar->getGridVerticalGap();
     GtkFixed* w = sidebar->miniaturesContainer.get();
 
+    if (sidebar->isSingleColumnMode()) {
+        int y = 14;
+        int maxW = 0;
+        for (auto& p: sidebar->previews) {
+            const int ew = p->getWidth();
+            const int eh = p->getHeight();
+            const int x = std::max(6, (containerW - ew) / 2);
+            gtk_fixed_move(w, p->getWidget(), x, y);
+            y += eh + vGap;
+            maxW = std::max(maxW, ew);
+        }
+        gtk_widget_set_size_request(GTK_WIDGET(w), maxW, y);
+        gtk_widget_show_all(GTK_WIDGET(w));
+        return;
+    }
+
+    // Multi-column centered gallery grid for full-window PageGridOverview
+    const int hGap = sidebar->getGridHorizontalGap();
+    const int sidePad = StudioDpi::dp(24.0, sidebar->scrollableBox.get());
+    const int availRowW = std::max(120, containerW - sidePad * 2);
+
+    struct GridRow {
+        std::vector<SidebarPreviewBaseEntry*> entries;
+        int rowW = 0;
+        int rowH = 0;
+    };
+    std::vector<GridRow> rows;
+    GridRow cur;
     for (auto& p: sidebar->previews) {
-        if (row.isSpaceFor(p.get())) {
-            row.add(p.get());
+        const int ew = p->getWidth();
+        const int eh = p->getHeight();
+        const int addW = cur.entries.empty() ? ew : (hGap + ew);
+        if (!cur.entries.empty() && cur.rowW + addW > availRowW) {
+            rows.push_back(std::move(cur));
+            cur = GridRow{};
+            cur.entries.push_back(p.get());
+            cur.rowW = ew;
+            cur.rowH = eh;
         } else {
-            y += row.placeAt(y, w);
+            cur.entries.push_back(p.get());
+            cur.rowW += addW;
+            cur.rowH = std::max(cur.rowH, eh);
+        }
+    }
+    if (!cur.entries.empty()) {
+        rows.push_back(std::move(cur));
+    }
 
-            width = std::max(width, row.getWidth());
-
-            row.clear();
-            row.add(p.get());
+    int y = 22;
+    int maxRowW = 0;
+    if (!rows.empty()) {
+        const int firstRowStartX = std::max(sidePad, (containerW - rows[0].rowW) / 2);
+        for (size_t ri = 0; ri < rows.size(); ++ri) {
+            const auto& r = rows[ri];
+            const bool isLastShortRow = (rows.size() > 1 && ri + 1 == rows.size() && r.rowW < rows[0].rowW);
+            int x = isLastShortRow ? firstRowStartX : std::max(sidePad, (containerW - r.rowW) / 2);
+            for (SidebarPreviewBaseEntry* entry: r.entries) {
+                gtk_fixed_move(w, entry->getWidget(), x, y);
+                x += entry->getWidth() + hGap;
+            }
+            y += r.rowH + vGap;
+            maxRowW = std::max(maxRowW, r.rowW);
         }
     }
 
-    if (row.getCount() != 0) {
-        y += row.placeAt(y, w);
-
-        width = std::max(width, row.getWidth());
-
-        row.clear();
-    }
-
-    gtk_widget_set_size_request(GTK_WIDGET(w), width, y);
+    gtk_widget_set_size_request(GTK_WIDGET(w), maxRowW + sidePad * 2, y + 8);
     gtk_widget_show_all(GTK_WIDGET(w));
 }
