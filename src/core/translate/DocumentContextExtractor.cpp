@@ -9,6 +9,8 @@
 #include <sstream>
 
 #include <cairo.h>
+#include <gdk/gdk.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <pango/pangocairo.h>
 
 #include "AcademicTextCleaner.h"
@@ -206,7 +208,7 @@ DocumentContextSnapshot DocumentContextExtractor::buildSnapshot(Document* doc, s
 }
 
 namespace {
-constexpr size_t kMaxFastDocDigestBytes = 24000;
+constexpr size_t kMaxFastDocDigestBytes = 14000;
 constexpr size_t kMaxDeepChunkBytes = 16000;
 constexpr size_t kMaxOutlineItems = 60;
 
@@ -334,11 +336,11 @@ DocSummaryDigest DocumentContextExtractor::buildFastSummaryDigest(Document* doc)
     std::sort(chosen.begin(), chosen.end());
 
     const size_t perPageBudget =
-            chosen.empty() ? 1400 : std::clamp<size_t>(20500 / chosen.size(), 700, 2600);
+            chosen.empty() ? 1000 : std::clamp<size_t>(12000 / chosen.size(), 550, 1800);
     for (size_t idx: chosen) {
         std::string txt = extractPageTextOrNotes(doc, pdf, idx);
         if (!txt.empty()) {
-            const size_t budget = (idx <= 1) ? std::max<size_t>(perPageBudget, 2000) : perPageBudget;
+            const size_t budget = (idx <= 1) ? std::max<size_t>(perPageBudget, 1500) : perPageBudget;
             snippets.emplace_back(idx + 1, utf8Truncate(txt, budget));
         }
     }
@@ -358,7 +360,7 @@ DocSummaryDigest DocumentContextExtractor::buildFastSummaryDigest(Document* doc)
         }
         oss << "\n";
     }
-    std::string digest = utf8Truncate(oss.str(), 4200);
+    std::string digest = utf8Truncate(oss.str(), 2600);
     for (const auto& [p1, text]: snippets) {
         const std::string entry = "=== [P." + std::to_string(p1) + "] ===\n" + text + "\n\n";
         if (digest.size() + entry.size() > kMaxFastDocDigestBytes) {
@@ -637,7 +639,7 @@ cairo_surface_t* renderScannedDocVisionGridSurface(Document* doc, size_t maxPage
     const size_t n = chosen.size();
     const int cols = (n <= 1) ? 1 : 2;
     const int rows = (n <= 2) ? 1 : 2;
-    const int totalW = (n <= 1) ? 960 : 1440;
+    const int totalW = (n <= 1) ? 920 : 1240;
     const int gap = 16;
     const int cellW = (totalW - gap * (cols + 1)) / cols;
     const int cellH = static_cast<int>(std::lround(cellW * 1.32));
@@ -741,9 +743,9 @@ cairo_surface_t* renderPageFallbackSurface(Document* doc, size_t pageIdx) {
         return nullptr;
     }
     const double maxEdge = std::max(pageW, pageH);
-    const double scale = std::clamp(1120.0 / maxEdge, 0.5, 2.5);
-    const int imgW = std::clamp(static_cast<int>(std::ceil(pageW * scale)), 64, 1600);
-    const int imgH = std::clamp(static_cast<int>(std::ceil(pageH * scale)), 64, 1600);
+    const double scale = std::clamp(1024.0 / maxEdge, 0.5, 2.2);
+    const int imgW = std::clamp(static_cast<int>(std::ceil(pageW * scale)), 64, 1280);
+    const int imgH = std::clamp(static_cast<int>(std::ceil(pageH * scale)), 64, 1280);
     cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
     cairo_t* cr = cairo_create(surf);
     cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
@@ -765,23 +767,72 @@ cairo_surface_t* renderPageFallbackSurface(Document* doc, size_t pageIdx) {
     return surf;
 }
 
-std::string encodeSurfaceToPngBase64AndDestroy(cairo_surface_t* surf) {
+std::string encodeSurfaceToFastImageBase64AndDestroyImpl(cairo_surface_t* surf, int jpegQuality) {
     if (!surf) {
         return {};
     }
-    std::string pngBytes;
-    cairo_surface_write_to_png_stream(
-            surf,
-            +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                return CAIRO_STATUS_SUCCESS;
-            },
-            &pngBytes);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return {};
+    }
+    const cairo_surface_type_t surfType = cairo_surface_get_type(surf);
+    const int w = (surfType == CAIRO_SURFACE_TYPE_IMAGE) ? cairo_image_surface_get_width(surf) : 0;
+    const int h = (surfType == CAIRO_SURFACE_TYPE_IMAGE) ? cairo_image_surface_get_height(surf) : 0;
+    std::string imgBytes;
+    if (w > 0 && h > 0) {
+        // Flush BEFORE reading pixel buffer, and use pure-memory GdkPixbuf RGB copy so off-thread encoding is safe.
+        cairo_surface_flush(surf);
+        const cairo_format_t fmt = cairo_image_surface_get_format(surf);
+        const int stride = cairo_image_surface_get_stride(surf);
+        const unsigned char* src = cairo_image_surface_get_data(surf);
+        if (src && stride > 0 && (fmt == CAIRO_FORMAT_RGB24 || fmt == CAIRO_FORMAT_ARGB32)) {
+            GdkPixbuf* pb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+            if (pb) {
+                guchar* dst = gdk_pixbuf_get_pixels(pb);
+                const int dstStride = gdk_pixbuf_get_rowstride(pb);
+                for (int y = 0; y < h; ++y) {
+                    const uint32_t* sRow = reinterpret_cast<const uint32_t*>(src + static_cast<size_t>(y) * static_cast<size_t>(stride));
+                    guchar* dRow = dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride);
+                    for (int x = 0; x < w; ++x) {
+                        const uint32_t px = sRow[x];
+                        // Cairo RGB24/ARGB32 on little-endian is 0xAARRGGBB -> R=(px>>16), G=(px>>8), B=px
+                        dRow[x * 3 + 0] = static_cast<guchar>((px >> 16) & 0xFFU);
+                        dRow[x * 3 + 1] = static_cast<guchar>((px >> 8) & 0xFFU);
+                        dRow[x * 3 + 2] = static_cast<guchar>(px & 0xFFU);
+                    }
+                }
+                gchar* jpegBuf = nullptr;
+                gsize jpegLen = 0;
+                const std::string qStr = std::to_string(std::clamp(jpegQuality, 60, 96));
+                if (gdk_pixbuf_save_to_buffer(pb, &jpegBuf, &jpegLen, "jpeg", nullptr, "quality", qStr.c_str(),
+                                              nullptr) &&
+                    jpegBuf && jpegLen > 0) {
+                    imgBytes.assign(jpegBuf, jpegLen);
+                }
+                g_free(jpegBuf);
+                g_object_unref(pb);
+            }
+        }
+    }
+    if (imgBytes.empty()) {
+        cairo_surface_write_to_png_stream(
+                surf,
+                +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
+                    static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
+                    return CAIRO_STATUS_SUCCESS;
+                },
+                &imgBytes);
+    }
     cairo_surface_destroy(surf);
-    return TranslateCrypto::base64Encode(pngBytes);
+    return imgBytes.empty() ? std::string{} : TranslateCrypto::base64Encode(imgBytes);
 }
 
 }  // namespace
+
+std::string DocumentContextExtractor::encodeSurfaceToFastImageBase64AndDestroy(cairo_surface_t* surf,
+                                                                               int jpegQuality) {
+    return encodeSurfaceToFastImageBase64AndDestroyImpl(surf, jpegQuality);
+}
 
 DocumentContextExtractor::~DocumentContextExtractor() { waitForPendingTasks(); }
 
@@ -836,7 +887,7 @@ void DocumentContextExtractor::waitForPendingTasks() {
 std::string DocumentContextExtractor::buildScannedDocVisionGridPng(Document* doc, size_t maxPages,
                                                                    std::vector<size_t>& outSampledPages1Based) {
     cairo_surface_t* surf = renderScannedDocVisionGridSurface(doc, maxPages, outSampledPages1Based);
-    return encodeSurfaceToPngBase64AndDestroy(surf);
+    return encodeSurfaceToFastImageBase64AndDestroyImpl(surf, 85);
 }
 
 void DocumentContextExtractor::buildFastSummaryDigestAsync(Document* doc,
@@ -888,7 +939,7 @@ void DocumentContextExtractor::encodeVisionGridPngAsync(
     spawnWorker([doc, maxPages, onDone = std::move(onDone)]() mutable {
         std::vector<size_t> sampled;
         cairo_surface_t* surf = renderScannedDocVisionGridSurface(doc, maxPages, sampled);
-        std::string b64 = encodeSurfaceToPngBase64AndDestroy(surf);
+        std::string b64 = encodeSurfaceToFastImageBase64AndDestroyImpl(surf, 85);
         if (onDone) {
             onDone(std::move(b64), std::move(sampled));
         }
@@ -905,7 +956,7 @@ void DocumentContextExtractor::encodePageFallbackPngAsync(Document* doc, size_t 
         return;
     }
     spawnWorker([surf, onDone = std::move(onDone)]() mutable {
-        std::string b64 = encodeSurfaceToPngBase64AndDestroy(surf);
+        std::string b64 = encodeSurfaceToFastImageBase64AndDestroyImpl(surf, 85);
         if (onDone) {
             onDone(std::move(b64));
         }
@@ -1119,7 +1170,7 @@ std::string DocumentContextExtractor::extractPageDigest(Document* doc, size_t pa
 
     // Render full page (PDF + highlights + handwriting layers) for scanned or handwritten pages
     if (outRenderedPngBase64 && page && pageText.size() < 32 && pageW > 10.0 && pageH > 10.0) {
-        *outRenderedPngBase64 = encodeSurfaceToPngBase64AndDestroy(renderPageFallbackSurface(doc, pageIdx));
+        *outRenderedPngBase64 = encodeSurfaceToFastImageBase64AndDestroyImpl(renderPageFallbackSurface(doc, pageIdx), 85);
     }
 
     return utf8Truncate(pageText, 6000);

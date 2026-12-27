@@ -651,10 +651,46 @@ constexpr const wchar_t* kModernBrowserUa =
         L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
         L"Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
+// Process-wide persistent async WinHTTP sessions (HTTP/2 + TLS connection pooling, never closed during DLL teardown).
+HINTERNET getSharedWinHttpAsyncSession(bool noProxy, const wchar_t* fallbackUa) {
+    static std::mutex s_mu;
+    static HINTERNET s_directSession = nullptr;
+    static HINTERNET s_autoProxySession = nullptr;
+    std::lock_guard<std::mutex> lk(s_mu);
+    HINTERNET& slot = noProxy ? s_directSession : s_autoProxySession;
+    if (slot) {
+        return slot;
+    }
+    const DWORD accessType = noProxy ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET h = WinHttpOpen(fallbackUa ? fallbackUa : L"XournalppStudio/2.0", accessType, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    if (!h) {
+        return nullptr;
+    }
+#ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+    DWORD proto = WINHTTP_PROTOCOL_FLAG_HTTP2;
+    WinHttpSetOption(h, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &proto, sizeof(proto));
+#endif
+    WinHttpSetTimeouts(h, 4000, 4000, 12000, 60000);
+    slot = h;
+    return slot;
+}
+
+std::string makeImageDataUrl(const std::string& b64OrDataUrl) {
+    if (b64OrDataUrl.rfind("data:", 0) == 0) {
+        return b64OrDataUrl;
+    }
+    if (b64OrDataUrl.rfind("/9j/", 0) == 0) {
+        return "data:image/jpeg;base64," + b64OrDataUrl;
+    }
+    return "data:image/png;base64," + b64OrDataUrl;
+}
+
 struct AsyncWinHttpContext : std::enable_shared_from_this<AsyncWinHttpContext> {
     std::mutex apiMu;
     HINTERNET hRequest = nullptr;
     HINTERNET hConnect = nullptr;
+    // Non-owning reference to the process-wide shared session; never closed by ~AsyncWinHttpContext().
     HINTERNET hSession = nullptr;
 
     ~AsyncWinHttpContext() {
@@ -666,10 +702,7 @@ struct AsyncWinHttpContext : std::enable_shared_from_this<AsyncWinHttpContext> {
             WinHttpCloseHandle(this->hConnect);
             this->hConnect = nullptr;
         }
-        if (this->hSession) {
-            WinHttpCloseHandle(this->hSession);
-            this->hSession = nullptr;
-        }
+        this->hSession = nullptr;
     }
 
     std::mutex stateMu;
@@ -685,7 +718,7 @@ struct AsyncWinHttpContext : std::enable_shared_from_this<AsyncWinHttpContext> {
 
     std::wstring hdrBlock;
     std::string reqBody;
-    char readBuf[4096]{};
+    char readBuf[16384]{};
 
     static void CALLBACK onStatusCallback(HINTERNET,
                                           DWORD_PTR dwContext,
@@ -800,21 +833,13 @@ bool runWinHttpAsyncRequest(const wchar_t* verb,
     }
 
     auto ctx = std::make_shared<AsyncWinHttpContext>();
-    const DWORD accessType = isLoopbackHost(pu.host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET hSession = WinHttpOpen(userAgent ? userAgent : L"XournalppStudio/1.3.8", accessType,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    const bool useDirect = isLoopbackHost(pu.host);
+    HINTERNET hSession = getSharedWinHttpAsyncSession(useDirect, userAgent);
     if (!hSession) {
         outErrMsg = "无法初始化 WinHTTP 会话。";
         return false;
     }
     ctx->hSession = hSession;
-    if (timeoutMs > 0) {
-        const int resolveConnMs = std::min(std::max(timeoutMs, 1), 4000);
-        const int sendMs = std::min(std::max(timeoutMs, 1), 12000);
-        WinHttpSetTimeouts(hSession, resolveConnMs, resolveConnMs, sendMs, timeoutMs);
-    } else {
-        WinHttpSetTimeouts(hSession, 4000, 4000, 12000, 60000);
-    }
 
     HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
     if (!hConnect) {
@@ -829,6 +854,14 @@ bool runWinHttpAsyncRequest(const wchar_t* verb,
     if (!hRequest) {
         outErrMsg = "无法创建 HTTP 请求。";
         return false;
+    }
+    // Apply timeouts per-request so concurrent translation & OCR calls never stomp on each other.
+    if (timeoutMs > 0) {
+        const int resolveConnMs = std::min(std::max(timeoutMs, 1), 4000);
+        const int sendMs = std::min(std::max(timeoutMs, 1), 12000);
+        WinHttpSetTimeouts(hRequest, resolveConnMs, resolveConnMs, sendMs, timeoutMs);
+    } else {
+        WinHttpSetTimeouts(hRequest, 4000, 4000, 12000, 60000);
     }
 
     ctx->hRequest = hRequest;
@@ -1529,6 +1562,7 @@ void TranslationEngine::cancel() {
     }
 #endif
     std::lock_guard<std::mutex> uiLk(this->state->uiMu);
+    this->state->pendingReasoningDelta.clear();
     this->state->pendingDelta.clear();
     this->state->hasSourceInfo = false;
     this->state->pendingSourceBadge.clear();
@@ -1551,13 +1585,14 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
     }
     auto* payload = new Payload{st, gen};
     g_idle_add_full(
-            G_PRIORITY_DEFAULT_IDLE,
+            G_PRIORITY_HIGH_IDLE,
             +[](gpointer ptr) -> gboolean {
                 auto* pl = static_cast<Payload*>(ptr);
                 auto s = pl->weak.lock();
                 if (!s) {
                     return G_SOURCE_REMOVE;
                 }
+                std::string reasoningDelta;
                 std::string delta;
                 bool doSourceInfo = false;
                 std::string pendingSrcBadge;
@@ -1576,6 +1611,7 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
                         return G_SOURCE_REMOVE;
                     }
                     s->idleScheduled = false;
+                    reasoningDelta.swap(s->pendingReasoningDelta);
                     delta.swap(s->pendingDelta);
                     if (s->hasSourceInfo) {
                         doSourceInfo = true;
@@ -1600,6 +1636,9 @@ void TranslationEngine::scheduleFlushOnMain(const std::shared_ptr<SharedState>& 
 
                 if (doSourceInfo && !pendingSrcBadge.empty() && cbs.onSourceInfo) {
                     cbs.onSourceInfo(pendingSrcBadge);
+                }
+                if (!reasoningDelta.empty() && cbs.onReasoningDelta) {
+                    cbs.onReasoningDelta(reasoningDelta);
                 }
                 if (!delta.empty() && cbs.onDelta) {
                     cbs.onDelta(delta);
@@ -1628,6 +1667,18 @@ void TranslationEngine::emitSourceInfo(const std::shared_ptr<SharedState>& st, u
         std::lock_guard<std::mutex> lk(st->uiMu);
         st->hasSourceInfo = true;
         st->pendingSourceBadge = sourceBadge;
+    }
+    scheduleFlushOnMain(st, gen);
+}
+
+void TranslationEngine::emitReasoningDelta(const std::shared_ptr<SharedState>& st, uint64_t gen,
+                                           const std::string& utf8Delta) {
+    if (st->activeGen.load() != gen || utf8Delta.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->uiMu);
+        st->pendingReasoningDelta.append(utf8Delta);
     }
     scheduleFlushOnMain(st, gen);
 }
@@ -2071,7 +2122,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         if (useVision) {
             body << "{\"role\":\"user\",\"content\":[";
             body << "{\"type\":\"text\",\"text\":\"" << jsonEscape("请识别并解析这张学术 PDF 截图中的公式/内容。") << "\"},";
-            body << "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64," << req.visionPngBase64
+            body << "{\"type\":\"image_url\",\"image_url\":{\"url\":\"" << jsonEscape(makeImageDataUrl(req.visionPngBase64))
                  << "\"}}]}]}";
         } else {
             body << "{\"role\":\"user\",\"content\":\"" << jsonEscape(userContent) << "\"}]}";
@@ -2608,6 +2659,8 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             }
             req.history.clear();
             req.history.push_back({"user", reduceUser.str(), {}, {}});
+            lastUserTurnIdx = 0;
+            lastImageTurnIdx = std::string::npos;
             req.docAnalyzedPages = cumAnalyzed;
         }
 
@@ -2623,17 +2676,26 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
             body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":true,\"temperature\":0.3,\"messages\":[";
         }
         body << "{\"role\":\"system\",\"content\":\"" << jsonEscape(sysPrompt) << "\"}";
-        for (size_t i = 0; i < req.history.size(); ++i) {
+        // Retain at most the last 12 turns and compact oversized historical user payloads (e.g. old doc digests)
+        size_t histStartIdx = req.history.size() > 12 ? (req.history.size() - 12) : 0;
+        while (histStartIdx < req.history.size() && req.history[histStartIdx].role == "assistant") {
+            ++histStartIdx;
+        }
+        for (size_t i = histStartIdx; i < req.history.size(); ++i) {
             const auto& turn = req.history[i];
             const std::string role = (turn.role == "assistant") ? "assistant" : "user";
             body << ",{\"role\":\"" << role << "\",\"content\":";
             if (role == "user" && !turn.imagePngBase64.empty() && i == lastImageTurnIdx &&
                 (preset.supportsVision || !req.config.aiVisionModel.empty())) {
                 body << "[{\"type\":\"text\",\"text\":\"" << jsonEscape(turn.text) << "\"},"
-                     << "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"
-                     << turn.imagePngBase64 << "\"}}]";
+                     << "{\"type\":\"image_url\",\"image_url\":{\"url\":\""
+                     << jsonEscape(makeImageDataUrl(turn.imagePngBase64)) << "\"}}]";
             } else if (role == "user" && !turn.imagePngBase64.empty()) {
                 body << "\"" << jsonEscape("[历史选区截图]\n" + turn.text) << "\"";
+            } else if (role == "user" && i < lastUserTurnIdx && turn.text.size() > 1200) {
+                const std::string tag = !turn.displayText.empty() ? turn.displayText : std::string("历史文档分析");
+                body << "\"" << jsonEscape("[已完成请求] " + tag + "\n摘录：" + utf8SafeTruncate(turn.text, 600) + " …")
+                     << "\"";
             } else {
                 body << "\"" << jsonEscape(turn.text) << "\"";
             }
@@ -2682,7 +2744,10 @@ void TranslationEngine::startAiChat(AiChatRequest req, TranslationCallbackBundle
                     reasoningFallback.append(reasoning);
                     if (!notifiedThinking && fullResponse.empty()) {
                         notifiedThinking = true;
-                        emitSourceInfo(st, gen, "思考推理中…");
+                        emitSourceInfo(st, gen, "💭 思考推理中…");
+                    }
+                    if (fullResponse.empty()) {
+                        emitReasoningDelta(st, gen, reasoning);
                     }
                 }
             }

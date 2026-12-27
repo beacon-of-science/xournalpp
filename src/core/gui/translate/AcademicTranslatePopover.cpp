@@ -69,7 +69,7 @@ std::string makeStickyNoteId(size_t pageIdx, const XojPdfRectangle& r, const cha
 }
 
 void clearContainerChildren(GtkWidget* box) {
-    if (!box) return;
+    if (!box || !GTK_IS_CONTAINER(box) || gtk_widget_in_destruction(box)) return;
     GList* kids = gtk_container_get_children(GTK_CONTAINER(box));
     for (GList* it = kids; it != nullptr; it = it->next) {
         gtk_widget_destroy(GTK_WIDGET(it->data));
@@ -629,6 +629,47 @@ void insertMarkdownBlock(GtkTextBuffer* buf, const std::string& text, size_t max
     }
 }
 
+std::string utf8SafeTailSnippet(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) {
+        return s;
+    }
+    size_t pos = s.size() - maxBytes;
+    while (pos < s.size() && (static_cast<unsigned char>(s[pos]) & 0xC0U) == 0x80U) {
+        ++pos;
+    }
+    return "…" + s.substr(pos);
+}
+
+// Scans only the uncommitted suffix using string_view (since `prevCommit` is guaranteed outside code/math blocks).
+size_t findSafeMarkdownCommitOffset(const std::string& draft, size_t prevCommit) {
+    size_t safeCommit = std::min(prevCommit, draft.size());
+    bool inCode = false;
+    bool inMath = false;
+    size_t lineStart = safeCommit;
+    const std::string_view sv(draft);
+    while (lineStart < sv.size()) {
+        const size_t nl = sv.find('\n', lineStart);
+        if (nl == std::string_view::npos) {
+            break;
+        }
+        std::string_view line = sv.substr(lineStart, nl - lineStart);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line.size() >= 3 && line.substr(0, 3) == "```") {
+            inCode = !inCode;
+        } else if (!inCode && (line == "$$" || line == "\\[" || line == "\\]")) {
+            inMath = !inMath;
+        }
+        const size_t nextStart = nl + 1;
+        if (!inCode && !inMath) {
+            safeCommit = nextStart;
+        }
+        lineStart = nextStart;
+    }
+    return safeCommit;
+}
+
 std::vector<size_t> extractPageAnchors(const std::string& text) {
     std::vector<size_t> out;
     std::set<size_t> seen;
@@ -657,6 +698,9 @@ AcademicTranslatePopover::AcademicTranslatePopover(MainWindow* mainWindow, GtkOv
 
 void AcademicTranslatePopover::prepareForShutdown() {
     *this->aliveToken = false;
+    this->syncingUi = true;
+    this->aiSpeedPresetBox = nullptr;
+    this->aiProviderCombo = nullptr;
     stopCardRevealAnim();
     if (this->tabSegTickId != 0) {
         if (this->modeSegBox && GTK_IS_WIDGET(this->modeSegBox) && !gtk_widget_in_destruction(this->modeSegBox)) {
@@ -985,6 +1029,15 @@ void AcademicTranslatePopover::ensureAiTextTags(GtkTextBuffer* buffer) {
                  "foreground", dark ? "#94A3B8" : "#64748B",
                  "pixels-above-lines", StudioDpi::dp(9, wref),
                  "pixels-below-lines", StudioDpi::dp(4, wref), nullptr);
+    g_object_set(getOrCreate("ai_reasoning_live"),
+                 "scale", 0.91 * fs,
+                 "foreground", dark ? "#94A3B8" : "#64748B",
+                 "paragraph-background", dark ? "#1E2634" : "#F4F7FB",
+                 "left-margin", StudioDpi::dp(10, wref),
+                 "right-margin", StudioDpi::dp(10, wref),
+                 "pixels-above-lines", StudioDpi::dp(3, wref),
+                 "pixels-below-lines", StudioDpi::dp(4, wref),
+                 "pixels-inside-wrap", StudioDpi::dp(2, wref), nullptr);
 }
 
 void AcademicTranslatePopover::refreshThemeColors() {
@@ -1065,6 +1118,13 @@ void AcademicTranslatePopover::buildUi() {
     GtkWidget* refWin = this->mainWindow ? this->mainWindow->getWindow() : nullptr;
 
     this->card = gtk_box_new(GTK_ORIENTATION_VERTICAL, StudioDpi::dp(6, refWin));
+    g_signal_connect(this->card, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         self->card = nullptr;
+                         self->cardAnimTickId = 0;
+                     }),
+                     this);
     gtk_widget_set_name(this->card, "academicTranslateCard");
     gtk_widget_set_app_paintable(this->card, TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->card), "translate-popover-card");
@@ -1082,6 +1142,13 @@ void AcademicTranslatePopover::buildUi() {
     this->headerRow = header;
 
     this->modeSegBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    g_signal_connect(this->modeSegBox, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         self->modeSegBox = nullptr;
+                         self->tabSegTickId = 0;
+                     }),
+                     this);
     gtk_widget_set_app_paintable(this->modeSegBox, TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->modeSegBox), "panel-mode-seg");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->modeSegBox), "spring-pill-ready");
@@ -1851,6 +1918,13 @@ void AcademicTranslatePopover::buildUi() {
     gtk_overlay_set_overlay_pass_through(this->overlay, this->card, FALSE);
     this->overlayPosHandlerId =
             g_signal_connect(this->overlay, "get-child-position", G_CALLBACK(onOverlayPosition), this);
+    g_signal_connect(this->overlay, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                         self->overlay = nullptr;
+                         self->overlayPosHandlerId = 0;
+                     }),
+                     this);
 
     syncModeAndTogglesFromSettings();
     syncAiConfigUiFromSettings();
@@ -1943,6 +2017,11 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     GtkWidget* provLbl = gtk_label_new("服务商");
     gtk_style_context_add_class(gtk_widget_get_style_context(provLbl), "ai-cfg-lbl");
     this->aiProviderCombo = gtk_combo_box_text_new();
+    g_signal_connect(this->aiProviderCombo, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         static_cast<AcademicTranslatePopover*>(sp)->aiProviderCombo = nullptr;
+                     }),
+                     this);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->aiProviderCombo), "ai-provider-combo");
     for (const auto& p: AcademicTranslate::getAiProviderPresets()) {
         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(this->aiProviderCombo), p.id, p.displayName);
@@ -1983,6 +2062,7 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                              gtk_label_set_text(GTK_LABEL(self->aiTestStatusLabel), "");
                              gtk_widget_hide(self->aiTestStatusLabel);
                          }
+                         self->refreshAiSpeedPresetsForProvider(p.id);
                          self->updateOverlayPlacement();
                      }),
                      this);
@@ -2029,6 +2109,17 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
     gtk_label_set_line_wrap(GTK_LABEL(this->aiKeyHintLabel), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->aiKeyHintLabel), "ai-cfg-hint");
     gtk_box_pack_start(GTK_BOX(this->aiConfigBox), this->aiKeyHintLabel, FALSE, FALSE, 0);
+
+    // One-click speed/quality model preset chips (fills entries explicitly; user clicks Save to apply)
+    this->aiSpeedPresetBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(5, refWin));
+    g_signal_connect(this->aiSpeedPresetBox, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         static_cast<AcademicTranslatePopover*>(sp)->aiSpeedPresetBox = nullptr;
+                     }),
+                     this);
+    gtk_widget_set_no_show_all(this->aiSpeedPresetBox, TRUE);
+    gtk_widget_hide(this->aiSpeedPresetBox);
+    gtk_box_pack_start(GTK_BOX(this->aiConfigBox), this->aiSpeedPresetBox, FALSE, FALSE, 0);
 
     this->aiAdvancedToggleBtn = gtk_button_new_with_label("高级参数（地址 / 双模型覆盖）▸");
     gtk_button_set_relief(GTK_BUTTON(this->aiAdvancedToggleBtn), GTK_RELIEF_NONE);
@@ -2817,6 +2908,7 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                              self->engine.cancel();
                              self->cancelAiStreamFormatTimer();
                              self->aiStreaming = false;
+                             self->aiStreamingReasoning.clear();
                              std::string stoppedText;
                              if (!self->aiStreamingDraft.empty()) {
                                  stoppedText = self->aiStreamingDraft + "\n（已停止）";
@@ -3062,6 +3154,97 @@ void AcademicTranslatePopover::syncAiConfigUiFromSettings() {
                                                   : "高级参数（地址 / 双模型覆盖）▸");
     }
     this->syncingUi = false;
+    refreshAiSpeedPresetsForProvider(preset.id);
+}
+
+void AcademicTranslatePopover::refreshAiSpeedPresetsForProvider(const std::string& providerId) {
+    if (!this->aliveToken || !*this->aliveToken || !this->aiSpeedPresetBox ||
+        !GTK_IS_CONTAINER(this->aiSpeedPresetBox) || gtk_widget_in_destruction(this->aiSpeedPresetBox)) {
+        return;
+    }
+    clearContainerChildren(this->aiSpeedPresetBox);
+    struct SpeedPresetDef {
+        const char* label;
+        const char* textModel;
+        const char* visionModel;
+        const char* tip;
+    };
+    std::vector<SpeedPresetDef> defs;
+    if (providerId == "siliconflow") {
+        defs = {
+                {"⚡ 极速秒回", "Qwen/Qwen2.5-72B-Instruct", "Qwen/Qwen2.5-VL-7B-Instruct",
+                 "低延迟高吞吐日常问答与极速 OCR（点「保存配置」生效）"},
+                {"⚖ 均衡学术", "Qwen/Qwen2.5-72B-Instruct", "Qwen/Qwen3-VL-32B-Instruct",
+                 "快文本 + 高精度公式/手写识别（点「保存配置」生效）"},
+                {"🧠 深度旗舰", "deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-VL-32B-Instruct",
+                 "更强复杂推理，首字略慢（点「保存配置」生效）"},
+        };
+    } else if (providerId == "qwen") {
+        defs = {
+                {"⚡ 极速秒回", "qwen-turbo", "qwen-vl-plus", "极速响应（点「保存配置」生效）"},
+                {"🧠 均衡主力", "qwen-plus", "qwen-vl-max", "更高质量学术解析与识图（点「保存配置」生效）"},
+        };
+    } else if (providerId == "gemini") {
+        defs = {
+                {"⚡ 极速秒回", "gemini-2.5-flash-lite", "gemini-2.5-flash-lite",
+                 "超低首字延迟（点「保存配置」生效）"},
+                {"🧠 均衡主力", "gemini-2.5-flash", "gemini-2.5-flash", "综合推理与多模态均衡（点「保存配置」生效）"},
+        };
+    }
+    if (defs.empty()) {
+        gtk_widget_hide(this->aiSpeedPresetBox);
+        return;
+    }
+    GtkWidget* lbl = gtk_label_new("速度");
+    gtk_style_context_add_class(gtk_widget_get_style_context(lbl), "ai-cfg-lbl");
+    gtk_box_pack_start(GTK_BOX(this->aiSpeedPresetBox), lbl, FALSE, FALSE, 0);
+    gtk_widget_show(lbl);
+    for (const auto& d: defs) {
+        GtkWidget* b = gtk_button_new_with_label(d.label);
+        gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus(b, FALSE);
+        gtk_widget_set_tooltip_text(b, d.tip);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "ai-chip-btn");
+        struct PresetClickCtx {
+            AcademicTranslatePopover* self;
+            std::weak_ptr<bool> weakAlive;
+            std::string label;
+            std::string textModel;
+            std::string visionModel;
+        };
+        auto* ctx = new PresetClickCtx{this, this->aliveToken, d.label, d.textModel, d.visionModel};
+        g_signal_connect_data(
+                b, "clicked",
+                G_CALLBACK(+[](GtkButton*, gpointer cp) {
+                    auto* c = static_cast<PresetClickCtx*>(cp);
+                    auto alive = c->weakAlive.lock();
+                    if (!alive || !*alive) {
+                        return;
+                    }
+                    if (c->self->aiTextModelEntry) {
+                        gtk_entry_set_text(GTK_ENTRY(c->self->aiTextModelEntry), c->textModel.c_str());
+                    }
+                    if (c->self->aiVisionModelEntry) {
+                        gtk_entry_set_text(GTK_ENTRY(c->self->aiVisionModelEntry), c->visionModel.c_str());
+                    }
+                    if (c->self->aiTestStatusLabel) {
+                        GtkStyleContext* sc = gtk_widget_get_style_context(c->self->aiTestStatusLabel);
+                        gtk_style_context_remove_class(sc, "status-err");
+                        gtk_style_context_add_class(sc, "status-ok");
+                        const std::string msg = "已填入「" + c->label + "」预设（" + c->textModel +
+                                                "），点击「保存配置」生效。";
+                        gtk_label_set_text(GTK_LABEL(c->self->aiTestStatusLabel), msg.c_str());
+                        gtk_widget_show(c->self->aiTestStatusLabel);
+                    }
+                    if (!c->self->pinnedRight) {
+                        c->self->updateOverlayPlacement();
+                    }
+                }),
+                ctx, [](gpointer p, GClosure*) { delete static_cast<PresetClickCtx*>(p); }, GConnectFlags(0));
+        gtk_box_pack_start(GTK_BOX(this->aiSpeedPresetBox), b, TRUE, TRUE, 0);
+        gtk_widget_show(b);
+    }
+    gtk_widget_show(this->aiSpeedPresetBox);
 }
 
 void AcademicTranslatePopover::saveAiConfigFromUi() {
@@ -3367,14 +3550,75 @@ void AcademicTranslatePopover::renderFormattedAiTranscript(GtkTextBuffer* buffer
         gtk_text_buffer_get_end_iter(buffer, &end);
         gtk_text_buffer_insert(buffer, &end, "\n", 1);
         gtk_text_buffer_get_end_iter(buffer, &end);
+        GtkTextMark* reasonMark = gtk_text_buffer_get_mark(buffer, "ai_stream_reason_start");
+        if (!reasonMark) {
+            gtk_text_buffer_create_mark(buffer, "ai_stream_reason_start", &end, TRUE);
+        } else {
+            gtk_text_buffer_move_mark(buffer, reasonMark, &end);
+        }
         GtkTextMark* bodyMark = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start");
         if (!bodyMark) {
             gtk_text_buffer_create_mark(buffer, "ai_stream_body_start", &end, TRUE);
         } else {
             gtk_text_buffer_move_mark(buffer, bodyMark, &end);
         }
+        if (buffer == this->aiTranscriptBuffer) {
+            this->aiStreamCommittedOffset = 0;
+            this->aiReasoningCollapsed = false;
+            if (!this->aiStreamingReasoning.empty() && this->aiStreamingDraft.empty()) {
+                std::string snip = "💭 " + utf8SafeTailSnippet(this->aiStreamingReasoning, 320);
+                std::replace(snip.begin(), snip.end(), '\n', ' ');
+                gtk_text_buffer_get_end_iter(buffer, &end);
+                gtk_text_buffer_insert_with_tags_by_name(buffer, &end, snip.c_str(), static_cast<gint>(snip.size()),
+                                                         "ai_reasoning_live", nullptr);
+                gtk_text_buffer_get_end_iter(buffer, &end);
+                gtk_text_buffer_insert(buffer, &end, "\n", 1);
+                gtk_text_buffer_get_end_iter(buffer, &end);
+                if (GtkTextMark* bm = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start")) {
+                    gtk_text_buffer_move_mark(buffer, bm, &end);
+                }
+            } else if (!this->aiStreamingReasoning.empty()) {
+                this->aiReasoningCollapsed = true;
+                const double sec = (this->aiRequestStartUs > 0)
+                                           ? std::max(0.1, static_cast<double>(g_get_monotonic_time() - this->aiRequestStartUs) / 1000000.0)
+                                           : 0.1;
+                char rBuf[64];
+                std::snprintf(rBuf, sizeof(rBuf), "💭 已完成深度思考（%.1fs）\n", sec);
+                gtk_text_buffer_get_end_iter(buffer, &end);
+                gtk_text_buffer_insert_with_tags_by_name(buffer, &end, rBuf, -1, "ai_assistant_badge", nullptr);
+                gtk_text_buffer_get_end_iter(buffer, &end);
+                if (GtkTextMark* bm = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start")) {
+                    gtk_text_buffer_move_mark(buffer, bm, &end);
+                }
+            }
+        }
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        GtkTextMark* tailMark = gtk_text_buffer_get_mark(buffer, "ai_stream_tail_start");
+        if (!tailMark) {
+            gtk_text_buffer_create_mark(buffer, "ai_stream_tail_start", &end, TRUE);
+        } else {
+            gtk_text_buffer_move_mark(buffer, tailMark, &end);
+        }
         if (!this->aiStreamingDraft.empty()) {
-            insertMarkdownBlock(buffer, this->aiStreamingDraft, maxDocPages);
+            const size_t maxPages = maxDocPages;
+            if (buffer == this->aiTranscriptBuffer) {
+                const size_t commitEnd = findSafeMarkdownCommitOffset(this->aiStreamingDraft, 0);
+                if (commitEnd > 0) {
+                    insertMarkdownBlock(buffer, this->aiStreamingDraft.substr(0, commitEnd), maxPages);
+                    gtk_text_buffer_get_end_iter(buffer, &end);
+                    gtk_text_buffer_insert(buffer, &end, "\n", 1);
+                    gtk_text_buffer_get_end_iter(buffer, &end);
+                    if (GtkTextMark* tm = gtk_text_buffer_get_mark(buffer, "ai_stream_tail_start")) {
+                        gtk_text_buffer_move_mark(buffer, tm, &end);
+                    }
+                    this->aiStreamCommittedOffset = commitEnd;
+                }
+                if (this->aiStreamCommittedOffset < this->aiStreamingDraft.size()) {
+                    insertMarkdownBlock(buffer, this->aiStreamingDraft.substr(this->aiStreamCommittedOffset), maxPages);
+                }
+            } else {
+                insertMarkdownBlock(buffer, this->aiStreamingDraft, maxPages);
+            }
         }
         if (buffer == this->aiTranscriptBuffer) {
             this->aiStreamBufferPrimed = true;
@@ -3400,7 +3644,7 @@ void AcademicTranslatePopover::scheduleAiStreamFormatFlush() {
     };
     auto* ctx = new FlushCtx{this, this->aliveToken};
     this->aiStreamFormatTimerId = g_timeout_add_full(
-            G_PRIORITY_DEFAULT, 110,
+            G_PRIORITY_DEFAULT, 36,
             +[](gpointer ptr) -> gboolean {
                 auto* c = static_cast<FlushCtx*>(ptr);
                 auto alive = c->weakAlive.lock();
@@ -3443,20 +3687,93 @@ void AcademicTranslatePopover::beginAiStreamingTranscript(GtkTextBuffer* buffer)
     renderAndPreserveTranscriptScroll(this->aiTranscriptScroll, this->aiTranscriptView, buffer, true);
 }
 
+void AcademicTranslatePopover::appendAiReasoningDelta(GtkTextBuffer* buffer, const std::string& reasoningDelta) {
+    if (!buffer || reasoningDelta.empty() || !this->aiStreamingDraft.empty()) {
+        return;
+    }
+    ensureAiTextTags(buffer);
+    if (!this->aiStreamBufferPrimed) {
+        beginAiStreamingTranscript(buffer);
+        return;
+    }
+    const gint64 nowUs = g_get_monotonic_time();
+    if (this->lastAiReasoningFormatUs != 0 && (nowUs - this->lastAiReasoningFormatUs) < 40000) {
+        return;
+    }
+    this->lastAiReasoningFormatUs = nowUs;
+    GtkTextMark* reasonMark = gtk_text_buffer_get_mark(buffer, "ai_stream_reason_start");
+    GtkTextMark* bodyMark = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start");
+    if (!reasonMark || !bodyMark) {
+        return;
+    }
+    this->suppressTranscriptScrollSignal = true;
+    GtkTextIter rStart;
+    GtkTextIter bStart;
+    gtk_text_buffer_get_iter_at_mark(buffer, &rStart, reasonMark);
+    gtk_text_buffer_get_iter_at_mark(buffer, &bStart, bodyMark);
+    gtk_text_buffer_delete(buffer, &rStart, &bStart);
+    std::string snip = "💭 " + utf8SafeTailSnippet(this->aiStreamingReasoning, 320);
+    std::replace(snip.begin(), snip.end(), '\n', ' ');
+    gtk_text_buffer_get_iter_at_mark(buffer, &rStart, reasonMark);
+    gtk_text_buffer_insert_with_tags_by_name(buffer, &rStart, snip.c_str(), static_cast<gint>(snip.size()),
+                                             "ai_reasoning_live", nullptr);
+    gtk_text_buffer_insert(buffer, &rStart, "\n", 1);
+    gtk_text_buffer_move_mark(buffer, bodyMark, &rStart);
+    if (GtkTextMark* tm = gtk_text_buffer_get_mark(buffer, "ai_stream_tail_start")) {
+        gtk_text_buffer_move_mark(buffer, tm, &rStart);
+    }
+    this->suppressTranscriptScrollSignal = false;
+    scrollTranscriptToEndIfPinned(this->aiTranscriptScroll, this->aiTranscriptView, buffer);
+}
+
+void AcademicTranslatePopover::collapseAiReasoningPreview(GtkTextBuffer* buffer) {
+    if (!buffer || this->aiReasoningCollapsed || this->aiStreamingReasoning.empty()) {
+        return;
+    }
+    this->aiReasoningCollapsed = true;
+    GtkTextMark* reasonMark = gtk_text_buffer_get_mark(buffer, "ai_stream_reason_start");
+    GtkTextMark* bodyMark = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start");
+    if (!reasonMark || !bodyMark) {
+        return;
+    }
+    const double sec = (this->aiRequestStartUs > 0)
+                               ? std::max(0.1, static_cast<double>(g_get_monotonic_time() - this->aiRequestStartUs) / 1000000.0)
+                               : 0.1;
+    char badge[64];
+    std::snprintf(badge, sizeof(badge), "💭 已完成深度思考（%.1fs）\n", sec);
+    this->suppressTranscriptScrollSignal = true;
+    GtkTextIter rStart;
+    GtkTextIter bStart;
+    gtk_text_buffer_get_iter_at_mark(buffer, &rStart, reasonMark);
+    gtk_text_buffer_get_iter_at_mark(buffer, &bStart, bodyMark);
+    gtk_text_buffer_delete(buffer, &rStart, &bStart);
+    gtk_text_buffer_get_iter_at_mark(buffer, &rStart, reasonMark);
+    gtk_text_buffer_insert_with_tags_by_name(buffer, &rStart, badge, -1, "ai_assistant_badge", nullptr);
+    gtk_text_buffer_move_mark(buffer, bodyMark, &rStart);
+    if (GtkTextMark* tm = gtk_text_buffer_get_mark(buffer, "ai_stream_tail_start")) {
+        gtk_text_buffer_move_mark(buffer, tm, &rStart);
+    }
+    this->suppressTranscriptScrollSignal = false;
+}
+
 void AcademicTranslatePopover::appendAiStreamingDelta(GtkTextBuffer* buffer, const std::string& delta,
                                                       bool forceFormat) {
     if (!buffer) return;
     ensureAiTextTags(buffer);
-    GtkTextMark* bodyMark = gtk_text_buffer_get_mark(buffer, "ai_stream_body_start");
-    if (!this->aiStreamBufferPrimed || !bodyMark) {
+    GtkTextMark* tailMark = gtk_text_buffer_get_mark(buffer, "ai_stream_tail_start");
+    if (!this->aiStreamBufferPrimed || !tailMark) {
         // Fallback once if buffer was cleared or rebuilt externally (e.g. theme/font toggle mid-stream).
         beginAiStreamingTranscript(buffer);
         return;
     }
 
+    if (!this->aiStreamingReasoning.empty() && !this->aiReasoningCollapsed && !this->aiStreamingDraft.empty()) {
+        collapseAiReasoningPreview(buffer);
+    }
+
     const gint64 nowUs = g_get_monotonic_time();
     const bool shouldFormat = forceFormat || (this->lastAiStreamFormatUs == 0) ||
-                              ((nowUs - this->lastAiStreamFormatUs) >= 100000);
+                              ((nowUs - this->lastAiStreamFormatUs) >= 32000);
     if (!shouldFormat) {
         if (!delta.empty()) {
             this->suppressTranscriptScrollSignal = true;
@@ -3474,17 +3791,38 @@ void AcademicTranslatePopover::appendAiStreamingDelta(GtkTextBuffer* buffer, con
     cancelAiStreamFormatTimer();
     this->lastAiStreamFormatUs = nowUs;
     this->suppressTranscriptScrollSignal = true;
+
+    const size_t maxPages = getCurrentDocPageCount();
     GtkTextIter startIter;
     GtkTextIter endIter;
-    gtk_text_buffer_get_iter_at_mark(buffer, &startIter, bodyMark);
+    gtk_text_buffer_get_iter_at_mark(buffer, &startIter, tailMark);
     gtk_text_buffer_get_end_iter(buffer, &endIter);
     gtk_text_buffer_delete(buffer, &startIter, &endIter);
-    if (!this->aiStreamingDraft.empty()) {
-        insertMarkdownBlock(buffer, this->aiStreamingDraft, getCurrentDocPageCount());
+
+    // O(1) incremental Markdown streaming: permanently commit closed lines/blocks, only re-render the live tail.
+    const size_t newCommit = findSafeMarkdownCommitOffset(this->aiStreamingDraft, this->aiStreamCommittedOffset);
+    if (newCommit > this->aiStreamCommittedOffset) {
+        const std::string committedChunk =
+                this->aiStreamingDraft.substr(this->aiStreamCommittedOffset, newCommit - this->aiStreamCommittedOffset);
+        insertMarkdownBlock(buffer, committedChunk, maxPages);
+        gtk_text_buffer_get_end_iter(buffer, &endIter);
+        gtk_text_buffer_insert(buffer, &endIter, "\n", 1);
+        gtk_text_buffer_get_end_iter(buffer, &endIter);
+        gtk_text_buffer_move_mark(buffer, tailMark, &endIter);
+        this->aiStreamCommittedOffset = newCommit;
     }
+    if (this->aiStreamCommittedOffset < this->aiStreamingDraft.size()) {
+        insertMarkdownBlock(buffer, this->aiStreamingDraft.substr(this->aiStreamCommittedOffset), maxPages);
+    }
+
     this->suppressTranscriptScrollSignal = false;
     scrollTranscriptToEndIfPinned(this->aiTranscriptScroll, this->aiTranscriptView, buffer);
-    updateOverlayPlacement();
+
+    // Never trigger expensive overlay relayout while docked in the right GtkPaned drawer.
+    if (!this->pinnedRight && (this->lastAiOverlayRelayoutUs == 0 || (nowUs - this->lastAiOverlayRelayoutUs) >= 120000)) {
+        this->lastAiOverlayRelayoutUs = nowUs;
+        updateOverlayPlacement();
+    }
 }
 
 void AcademicTranslatePopover::finalizeAiStreamingTranscript(GtkTextBuffer* buffer,
@@ -3499,7 +3837,10 @@ void AcademicTranslatePopover::finalizeAiStreamingTranscript(GtkTextBuffer* buff
 
     ensureAiTextTags(buffer);
     this->aiStreamBufferPrimed = false;
+    this->aiStreamCommittedOffset = 0;
+    this->aiReasoningCollapsed = false;
     this->lastAiStreamFormatUs = 0;
+    this->lastAiReasoningFormatUs = 0;
 
     GtkAdjustment* vadj = (this->aiTranscriptScroll && GTK_IS_SCROLLED_WINDOW(this->aiTranscriptScroll))
                                   ? gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(this->aiTranscriptScroll))
@@ -3672,9 +4013,13 @@ void AcademicTranslatePopover::resetAiConversation(bool keepContext) {
     cancelAiStreamFormatTimer();
     this->aiStreaming = false;
     this->aiStreamBufferPrimed = false;
+    this->aiStreamCommittedOffset = 0;
+    this->aiReasoningCollapsed = false;
     this->lastAiStreamFormatUs = 0;
+    this->lastAiReasoningFormatUs = 0;
     this->aiHistory.clear();
     this->aiStreamingDraft.clear();
+    this->aiStreamingReasoning.clear();
     this->aiLastResponseText.clear();
     this->aiStatusText.clear();
     if (this->aiTestStatusLabel) {
@@ -3824,8 +4169,12 @@ void AcademicTranslatePopover::ensureDocumentSessionSynced() {
     cancelAiStreamFormatTimer();
     this->aiStreaming = false;
     this->aiStreamBufferPrimed = false;
+    this->aiStreamCommittedOffset = 0;
+    this->aiReasoningCollapsed = false;
     this->lastAiStreamFormatUs = 0;
+    this->lastAiReasoningFormatUs = 0;
     this->aiStreamingDraft.clear();
+    this->aiStreamingReasoning.clear();
     this->ocrActive = false;
     this->ocrRunning = false;
     this->ocrShowingCleaned = false;
@@ -3988,14 +4337,17 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         refreshAiContextUi();
     }
     this->aiStreamingDraft.clear();
+    this->aiStreamingReasoning.clear();
+    this->aiReasoningCollapsed = false;
+    this->aiStreamCommittedOffset = 0;
+    this->aiRequestStartUs = g_get_monotonic_time();
+    this->lastAiReasoningFormatUs = 0;
+    this->lastAiOverlayRelayoutUs = 0;
     this->aiStreaming = true;
     this->aiAutoScrollPinned = true;
     this->aiStatusText = "正在连接模型…";
     refreshAiStreamingControls();
     beginAiStreamingTranscript(this->aiTranscriptBuffer);
-    if (this->dockedAiBuffer) {
-        renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
-    }
     updateOverlayPlacement();
 
     AcademicTranslate::AiChatRequest req;
@@ -4018,19 +4370,30 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         this->aiStatusText = badge;
         refreshAiStreamingControls();
     };
+    cbs.onReasoningDelta = [this, weakAlive, reqEpoch, reqDocKey](const std::string& rDelta) {
+        auto alive = weakAlive.lock();
+        if (!alive || !*alive || rDelta.empty()) return;
+        if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
+        this->aiStreamingReasoning.append(rDelta);
+        if (this->aiStreamingDraft.empty()) {
+            if (this->aiStatusText != "💭 思考推理中…") {
+                this->aiStatusText = "💭 思考推理中…";
+                refreshAiStreamingControls();
+            }
+            appendAiReasoningDelta(this->aiTranscriptBuffer, rDelta);
+        }
+    };
     cbs.onDelta = [this, weakAlive, reqEpoch, reqDocKey](const std::string& delta) {
         auto alive = weakAlive.lock();
         if (!alive || !*alive) return;
         if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
         this->aiStreamingDraft.append(delta);
-        if (this->aiStatusText == "正在连接模型…" || this->aiStatusText == "思考推理中…") {
+        if (this->aiStatusText == "正在连接模型…" || this->aiStatusText == "思考推理中…" ||
+            this->aiStatusText == "💭 思考推理中…") {
             this->aiStatusText = "正在流式回复…";
             refreshAiStreamingControls();
         }
         appendAiStreamingDelta(this->aiTranscriptBuffer, delta);
-        if (this->dockedAiBuffer) {
-            renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, true);
-        }
     };
     cbs.onDone = [this, weakAlive, reqEpoch, reqDocKey](const std::string& full, bool) {
         auto alive = weakAlive.lock();
@@ -4038,14 +4401,12 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
         this->aiStreaming = false;
         this->aiStreamingDraft.clear();
+        this->aiStreamingReasoning.clear();
         this->aiLastResponseText = full;
         this->aiHistory.push_back({"assistant", full, {}, {}});
         this->aiStatusText = this->aiSourceBadge.empty() ? "完成" : ("来源：" + this->aiSourceBadge);
         refreshAiStreamingControls();
         finalizeAiStreamingTranscript(this->aiTranscriptBuffer, full);
-        if (this->dockedAiBuffer) {
-            renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, false);
-        }
         refreshAiPageJumpChips(full);
         updateOverlayPlacement();
         schedulePostLayoutRelocate();
@@ -4056,6 +4417,7 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         if (this->docSwitchEpoch != reqEpoch || this->activeDocSessionKey != reqDocKey) return;
         this->aiStreaming = false;
         this->aiStreamingDraft.clear();
+        this->aiStreamingReasoning.clear();
         const std::string errBody = "提示：" + err;
         this->aiHistory.push_back({"assistant", errBody, {}, {}});
         this->aiStatusText = "请求未完成";
@@ -4077,9 +4439,6 @@ void AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
         }
         refreshAiStreamingControls();
         finalizeAiStreamingTranscript(this->aiTranscriptBuffer, errBody);
-        if (this->dockedAiBuffer) {
-            renderAndPreserveTranscriptScroll(this->dockedAiScroll, this->dockedAiView, this->dockedAiBuffer, false);
-        }
         updateOverlayPlacement();
         schedulePostLayoutRelocate();
     };
@@ -4175,7 +4534,15 @@ void AcademicTranslatePopover::triggerAiDocSummary() {
                                 return G_SOURCE_REMOVE;
                             }
                             self->recordAnalyzedPages1(dg.analyzedPages1Based);
-                            self->aiContextOverview = dg.digestText;
+                            if (dg.digestText.size() > 1400) {
+                                size_t cut = 1400;
+                                while (cut > 0 && (static_cast<unsigned char>(dg.digestText[cut]) & 0xC0U) == 0x80U) {
+                                    --cut;
+                                }
+                                self->aiContextOverview = dg.digestText.substr(0, cut);
+                            } else {
+                                self->aiContextOverview = dg.digestText;
+                            }
                             const std::string displayPrompt =
                                     (dg.totalPages > 0)
                                             ? ("快速导读（已分析 " + std::to_string(dg.analyzedPages) + " / " +
@@ -4312,15 +4679,17 @@ void AcademicTranslatePopover::triggerAiDeepDocSummary() {
                                                               std::to_string(chunks.size()) + " 部分）";
                             self->aiHistory.push_back({"user", displayPrompt, displayPrompt, {}});
                             self->aiStreamingDraft.clear();
+                            self->aiStreamingReasoning.clear();
+                            self->aiReasoningCollapsed = false;
+                            self->aiStreamCommittedOffset = 0;
+                            self->aiRequestStartUs = g_get_monotonic_time();
+                            self->lastAiReasoningFormatUs = 0;
+                            self->lastAiOverlayRelayoutUs = 0;
                             self->aiStreaming = true;
                             self->aiAutoScrollPinned = true;
                             self->aiStatusText = "深度导读：准备分段研读…";
                             self->refreshAiStreamingControls();
                             self->beginAiStreamingTranscript(self->aiTranscriptBuffer);
-                            if (self->dockedAiBuffer) {
-                                self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
-                                                                        self->dockedAiBuffer, true);
-                            }
 
                             AcademicTranslate::AiChatRequest req;
                             req.config = self->control->getSettings()->getTranslateConfig();
@@ -4340,16 +4709,25 @@ void AcademicTranslatePopover::triggerAiDeepDocSummary() {
                                 self->aiStatusText = badge;
                                 self->refreshAiStreamingControls();
                             };
+                            cbs.onReasoningDelta = [self, deepAlive, deepEpoch, deepDocKey](const std::string& rDelta) {
+                                auto al = deepAlive.lock();
+                                if (!al || !*al || rDelta.empty()) return;
+                                if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
+                                self->aiStreamingReasoning.append(rDelta);
+                                if (self->aiStreamingDraft.empty()) {
+                                    if (self->aiStatusText != "💭 思考推理中…") {
+                                        self->aiStatusText = "💭 思考推理中…";
+                                        self->refreshAiStreamingControls();
+                                    }
+                                    self->appendAiReasoningDelta(self->aiTranscriptBuffer, rDelta);
+                                }
+                            };
                             cbs.onDelta = [self, deepAlive, deepEpoch, deepDocKey](const std::string& delta) {
                                 auto al = deepAlive.lock();
                                 if (!al || !*al) return;
                                 if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
                                 self->aiStreamingDraft.append(delta);
                                 self->appendAiStreamingDelta(self->aiTranscriptBuffer, delta);
-                                if (self->dockedAiBuffer) {
-                                    self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
-                                                                            self->dockedAiBuffer, true);
-                                }
                             };
                             cbs.onDone = [self, deepAlive, deepEpoch, deepDocKey](const std::string& full, bool) {
                                 auto al = deepAlive.lock();
@@ -4357,16 +4735,13 @@ void AcademicTranslatePopover::triggerAiDeepDocSummary() {
                                 if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
                                 self->aiStreaming = false;
                                 self->aiStreamingDraft.clear();
+                                self->aiStreamingReasoning.clear();
                                 self->aiLastResponseText = full;
                                 self->aiHistory.push_back({"assistant", full, {}, {}});
                                 self->aiStatusText =
                                         self->aiSourceBadge.empty() ? "完成" : ("来源：" + self->aiSourceBadge);
                                 self->refreshAiStreamingControls();
                                 self->finalizeAiStreamingTranscript(self->aiTranscriptBuffer, full);
-                                if (self->dockedAiBuffer) {
-                                    self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
-                                                                            self->dockedAiBuffer, false);
-                                }
                                 self->refreshAiPageJumpChips(full);
                                 self->updateOverlayPlacement();
                             };
@@ -4376,15 +4751,12 @@ void AcademicTranslatePopover::triggerAiDeepDocSummary() {
                                 if (self->docSwitchEpoch != deepEpoch || self->activeDocSessionKey != deepDocKey) return;
                                 self->aiStreaming = false;
                                 self->aiStreamingDraft.clear();
+                                self->aiStreamingReasoning.clear();
                                 const std::string errBody = "提示：" + err;
                                 self->aiHistory.push_back({"assistant", errBody, {}, {}});
                                 self->aiStatusText = "深度导读未完成";
                                 self->refreshAiStreamingControls();
                                 self->finalizeAiStreamingTranscript(self->aiTranscriptBuffer, errBody);
-                                if (self->dockedAiBuffer) {
-                                    self->renderAndPreserveTranscriptScroll(self->dockedAiScroll, self->dockedAiView,
-                                                                            self->dockedAiBuffer, false);
-                                }
                                 self->updateOverlayPlacement();
                             };
                             self->engine.startAiChat(std::move(req), std::move(cbs));
@@ -4874,11 +5246,11 @@ std::string AcademicTranslatePopover::renderOcrRegionPng(const PageRef& targetPa
         const size_t pdfPageNr = targetPage->getPdfPageNr();
         auto pdfPg = (pdfPageNr != npos) ? doc->getPdfPage(pdfPageNr) : nullptr;
         const double maxDim = std::max({selW, selH, 1.0});
-        const double effScale = std::min(2.0, 1280.0 / maxDim);
+        const double effScale = std::min(2.0, 1152.0 / maxDim);
         const int cropPxW = std::max(1, static_cast<int>(std::ceil(selW * effScale)));
         const int cropPxH = std::max(1, static_cast<int>(std::ceil(selH * effScale)));
-        const int imgW = std::clamp(cropPxW, 24, 1280);
-        const int imgH = std::clamp(cropPxH, 24, 1280);
+        const int imgW = std::clamp(cropPxW, 24, 1152);
+        const int imgH = std::clamp(cropPxH, 24, 1152);
         const double padOffX = std::max(0.0, (imgW - selW * effScale) * 0.5);
         const double padOffY = std::max(0.0, (imgH - selH * effScale) * 0.5);
         cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, imgW, imgH);
@@ -4904,17 +5276,12 @@ std::string AcademicTranslatePopover::renderOcrRegionPng(const PageRef& targetPa
             cairo_restore(cr);
             cairo_destroy(cr);
 
-            cairo_surface_write_to_png_stream(
-                    surf,
-                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                        return CAIRO_STATUS_SUCCESS;
-                    },
-                    &pngBytes);
+            pngBytes = AcademicTranslate::DocumentContextExtractor::encodeSurfaceToFastImageBase64AndDestroy(surf, 90);
+        } else {
+            cairo_surface_destroy(surf);
         }
-        cairo_surface_destroy(surf);
     }
-    return pngBytes.empty() ? std::string{} : TranslateCrypto::base64Encode(pngBytes);
+    return pngBytes;
 }
 
 void AcademicTranslatePopover::startIndependentOcr(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,

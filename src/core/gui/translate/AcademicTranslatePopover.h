@@ -135,6 +135,9 @@ private:
     void renderFormattedAiTranscript(GtkTextBuffer* buffer, bool streaming);
     void beginAiStreamingTranscript(GtkTextBuffer* buffer);
     void appendAiStreamingDelta(GtkTextBuffer* buffer, const std::string& delta, bool forceFormat = false);
+    void appendAiReasoningDelta(GtkTextBuffer* buffer, const std::string& reasoningDelta);
+    void collapseAiReasoningPreview(GtkTextBuffer* buffer);
+    void refreshAiSpeedPresetsForProvider(const std::string& providerId);
     void finalizeAiStreamingTranscript(GtkTextBuffer* buffer, const std::string& finalAssistantText);
     void cancelAiStreamFormatTimer();
     void scheduleAiStreamFormatFlush();
@@ -212,6 +215,12 @@ private:
     std::string aiPendingImageB64;
     std::string aiLastResponseText;
     std::string aiStreamingDraft;
+    std::string aiStreamingReasoning;
+    gint64 aiRequestStartUs = 0;
+    bool aiReasoningCollapsed = false;
+    size_t aiStreamCommittedOffset = 0;
+    gint64 lastAiReasoningFormatUs = 0;
+    gint64 lastAiOverlayRelayoutUs = 0;
     gint64 lastAiStreamFormatUs = 0;
     guint aiStreamFormatTimerId = 0;
     bool aiStreamBufferPrimed = false;
@@ -317,6 +326,7 @@ private:
     GtkWidget* aiKeyToggleBtn = nullptr;
     GtkWidget* aiKeyRow = nullptr;
     GtkWidget* aiKeyHintLabel = nullptr;
+    GtkWidget* aiSpeedPresetBox = nullptr;
     GtkWidget* aiAdvancedToggleBtn = nullptr;
     GtkWidget* aiAdvancedBox = nullptr;
     GtkWidget* aiBaseEntry = nullptr;

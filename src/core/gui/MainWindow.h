@@ -599,6 +599,8 @@ private:
     double modeSegAnimTarget = 1.0;
     gint64 modeSegAnimStartUs = 0;
     guint modeSegAnimTickId = 0;
+    StudioSpring::State modeSegTempInkPop{1.0, 0.0, 1.0};
+    gint64 modeSegTempInkLastUs = 0;
     double modeSegTempInkGlow = 0.0;
     double modeSegTempInkGlowFrom = 0.0;
     double modeSegTempInkPulse = 0.0;
@@ -631,9 +633,11 @@ private:
 
     // Pure-overlay mini floating ink bar for SmartInk in Reading mode (zero canvas reflow)
     GtkWidget* miniInkEventBox = nullptr;
+    GtkWidget* miniInkBarBox = nullptr;
     GtkWidget* miniBtnPen = nullptr;
     GtkWidget* miniBtnHl = nullptr;
     GtkWidget* miniBtnEraser = nullptr;
+    GtkWidget* miniToolAreas[3]{};
     GtkWidget* miniHlCapRevealer = nullptr;
     GtkWidget* miniHlCapBox = nullptr;
     GtkWidget* miniBtnHlRect = nullptr;
@@ -648,15 +652,36 @@ private:
     double miniInkOpacity = 0.0;
     double miniInkStartOpacity = 0.0;
     double miniInkTargetOpacity = 0.0;
-    double miniInkStartMargin = 8.0;
-    double miniInkTargetMargin = 12.0;
+    double miniInkHideFromOffset = 0.0;
+    double miniInkHideTargetOffset = 0.0;
+    StudioSpring::State miniInkSlideSpring{};
+    int lastAllocatedMiniInkOffset = 0;
+    gint64 miniInkLastFrameUs = 0;
     gint64 miniInkAnimStartUs = 0;
-    double miniInkAnimDurationMs = 120.0;
+    double miniInkAnimDurationMs = 150.0;
     guint miniInkAnimTickId = 0;
     guint miniInkAutoHideTimerId = 0;
+
+    // Liquid sliding capsule & StudioSpring::Pop tactile animations inside miniInkBarBox
+    StudioSpring::State miniPillCenterX{};
+    StudioSpring::State miniPillWidth{};
+    bool miniPillPrimed = false;
+    StudioSpring::State miniToolLift[3]{};
+    StudioSpring::State miniToolScale[3]{{1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}};
+    bool miniToolPressed[3]{};
+    StudioSpring::State miniCapScale[2]{{1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}};
+    StudioSpring::State miniSwatchScale[3]{{1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}, {1.0, 0.0, 1.0}};
+    StudioSpring::State miniSwatchMorphSpring{};
+    guint miniBarInnerTickId = 0;
+    gint64 miniBarInnerLastUs = 0;
+    int lastMiniActiveToolIdx = 0;
+
     void initMiniInkBar(GtkOverlay* overlay);
     void startMiniInkAnim(double targetOpacity, double targetMarginTop, double durationMs);
     void stopMiniInkAnim();
+    void stopMiniBarInnerAnim();
+    void ensureMiniBarInnerTick();
+    void triggerMiniToolPop(int idx, double impulseVel = 3.0);
     void refreshMiniInkBarUi();
     GtkWidget* favPenCluster = nullptr;
     GtkWidget* favPenBtns[4]{};

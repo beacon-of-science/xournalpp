@@ -2433,6 +2433,7 @@ MainWindow::~MainWindow() {
     }
     stopTopPillSlideAnim();
     stopMiniInkAnim();
+    stopMiniBarInnerAnim();
     stopModeSegAnimations();
     stopTargetPulse();
     stopLassoAiAnim();
@@ -2743,20 +2744,6 @@ void MainWindow::initXournalWidget() {
                              if (self->floatingHud) {
                                  self->floatingHud->refreshForDpiAndWidth(alloc->width);
                              }
-                             if (self->miniInkVisible && self->miniInkEventBox && self->mainOverlayWidget &&
-                                 gtk_widget_get_mapped(self->winXournal)) {
-                                 int cx = 0;
-                                 int cy = 0;
-                                 if (gtk_widget_translate_coordinates(
-                                             self->winXournal, GTK_WIDGET(self->mainOverlayWidget), 0, 0, &cx, &cy)) {
-                                     const int ovW =
-                                             gtk_widget_get_allocated_width(GTK_WIDGET(self->mainOverlayWidget));
-                                     const int canvasW = gtk_widget_get_allocated_width(self->winXournal);
-                                     const int rightGap = std::max(0, ovW - (cx + canvasW));
-                                     gtk_widget_set_margin_start(self->miniInkEventBox, std::max(0, cx));
-                                     gtk_widget_set_margin_end(self->miniInkEventBox, rightGap);
-                                 }
-                             }
                          }
                      }),
                      this);
@@ -2841,6 +2828,8 @@ void MainWindow::initXournalWidget() {
     gtk_widget_show(GTK_WIDGET(canvasOverlay));
     this->canvasOverlayWidget = canvasOverlay;
     initLassoAiPill(canvasOverlay);
+    // Pure-overlay mini floating ink bar shown during SmartInk writing in Reading mode
+    initMiniInkBar(canvasOverlay);
 
     if (this->floatingHud && this->floatingHud->getWidget() &&
         gtk_widget_get_parent(this->floatingHud->getWidget()) == nullptr) {
@@ -4711,6 +4700,24 @@ gboolean MainWindow::onCanvasOverlayChildPosition(GtkOverlay* overlay, GtkWidget
         return TRUE;
     }
 
+    if (widget == self->miniInkEventBox) {
+        GtkRequisition nat{};
+        gtk_widget_get_preferred_size(widget, nullptr, &nat);
+        const int availW = ((self->rightAiDrawerVisible || self->rightAiClosingAnim) &&
+                            self->rightAiLayoutTier == RightAiLayoutTier::OverlayDrawer)
+                                   ? std::max(1, ovW - self->rightAiOverlayCurVisW)
+                                   : std::max(1, ovW);
+        const int pw = std::min(availW, std::max(1, nat.width));
+        const int ph = std::max(1, nat.height);
+        const int baseY = StudioDpi::dp(14.0, self->window);
+        const int offY = self->lastAllocatedMiniInkOffset;
+        alloc->x = std::max(0, (availW - pw) / 2);
+        alloc->y = std::max(0, baseY + offY);
+        alloc->width = pw;
+        alloc->height = ph;
+        return TRUE;
+    }
+
     if (widget == self->lassoAiPillBox) {
         GtkRequisition nat{};
         gtk_widget_get_preferred_size(widget, nullptr, &nat);
@@ -4810,18 +4817,6 @@ void MainWindow::refreshCanvasChromeAfterDrawerSettle() {
             scheduleTopPillScaleTierForWidth(vpW);
             if (this->floatingHud) {
                 this->floatingHud->refreshForDpiAndWidth(vpW);
-            }
-        }
-        if (this->miniInkVisible && this->miniInkEventBox && this->mainOverlayWidget) {
-            int cx = 0;
-            int cy = 0;
-            if (gtk_widget_translate_coordinates(this->winXournal, GTK_WIDGET(this->mainOverlayWidget), 0, 0, &cx,
-                                                 &cy)) {
-                const int ovW = gtk_widget_get_allocated_width(GTK_WIDGET(this->mainOverlayWidget));
-                const int canvasW = gtk_widget_get_allocated_width(this->winXournal);
-                const int rightGap = std::max(0, ovW - (cx + canvasW));
-                gtk_widget_set_margin_start(this->miniInkEventBox, std::max(0, cx));
-                gtk_widget_set_margin_end(this->miniInkEventBox, rightGap);
             }
         }
     }
@@ -7085,9 +7080,6 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
 
     // Pass-through 600ms target pulse highlight layer for links, search hits & annotations
     initTargetPulseOverlay(overlay);
-
-    // Pure-overlay mini floating ink bar shown during SmartInk writing in Reading mode
-    initMiniInkBar(overlay);
 
     // Native borderless in-window modal sheet (sits below theme reveal overlay)
     initModalSheetOverlay(overlay);
@@ -10284,8 +10276,8 @@ std::string MainWindow::captureLassoSelectionWithContextPng(EditSelection* sel, 
         const double selW = rx2 - rx1;
         const double selH = ry2 - ry1;
         const double maxDim = std::max({selW, selH, 1.0});
-        const double maxPx = tightCrop ? 1280.0 : 1600.0;
-        const double effScale = std::min(tightCrop ? 2.0 : 2.5, maxPx / maxDim);
+        const double maxPx = tightCrop ? 1152.0 : 1280.0;
+        const double effScale = std::min(tightCrop ? 2.0 : 2.2, maxPx / maxDim);
         const int cropPxW = std::max(1, static_cast<int>(std::ceil(selW * effScale)));
         const int cropPxH = std::max(1, static_cast<int>(std::ceil(selH * effScale)));
         const int imgW = std::clamp(cropPxW, 32, static_cast<int>(maxPx));
@@ -10320,20 +10312,13 @@ std::string MainWindow::captureLassoSelectionWithContextPng(EditSelection* sel, 
             cairo_restore(cr);
             cairo_destroy(cr);
 
-            cairo_surface_write_to_png_stream(
-                    surf,
-                    +[](void* closure, const unsigned char* data, unsigned int length) -> cairo_status_t {
-                        static_cast<std::string*>(closure)->append(reinterpret_cast<const char*>(data), length);
-                        return CAIRO_STATUS_SUCCESS;
-                    },
-                    &pngBytes);
+            pngBytes = AcademicTranslate::DocumentContextExtractor::encodeSurfaceToFastImageBase64AndDestroy(
+                    surf, tightCrop ? 90 : 86);
+        } else {
+            cairo_surface_destroy(surf);
         }
-        cairo_surface_destroy(surf);
     }
-    if (pngBytes.empty()) {
-        return {};
-    }
-    return TranslateCrypto::base64Encode(pngBytes);
+    return pngBytes;
 }
 
 void MainWindow::triggerLassoAiAction(int mode) {
@@ -11380,10 +11365,32 @@ void MainWindow::setSmartInkToolType(ToolType type) {
     if (type != TOOL_PEN && type != TOOL_HIGHLIGHTER && type != TOOL_ERASER) {
         return;
     }
+    const bool toolChanged = (this->smartInkToolType != type);
+    const ToolType prevDrawTool = this->lastSmartInkDrawTool;
     this->smartInkToolType = type;
     if (type == TOOL_PEN || type == TOOL_HIGHLIGHTER) {
         this->lastSmartInkDrawTool = type;
     }
+    const int newIdx = (type == TOOL_HIGHLIGHTER) ? 1 : ((type == TOOL_ERASER) ? 2 : 0);
+    if (!isReduceMotionEnabled() && this->miniInkBarBox) {
+        if (toolChanged) {
+            triggerMiniToolPop(newIdx, 3.0);
+        }
+        if (prevDrawTool != this->lastSmartInkDrawTool) {
+            this->miniSwatchMorphSpring.retarget(this->lastSmartInkDrawTool == TOOL_HIGHLIGHTER ? 1.0 : 0.0);
+            for (int i = 0; i < 3; ++i) {
+                this->miniSwatchScale[i].retarget(1.0);
+                this->miniSwatchScale[i].impulse(2.0 + i * 0.25, 9.5);
+            }
+            ensureMiniBarInnerTick();
+        } else if (toolChanged) {
+            ensureMiniBarInnerTick();
+        }
+    } else if (this->miniInkBarBox) {
+        this->miniSwatchMorphSpring.snap(this->lastSmartInkDrawTool == TOOL_HIGHLIGHTER ? 1.0 : 0.0);
+        gtk_widget_queue_draw(this->miniInkBarBox);
+    }
+    this->lastMiniActiveToolIdx = newIdx;
     refreshMiniInkBarUi();
     if (this->control && this->control->getCursor()) {
         this->control->getCursor()->updateCursor();
@@ -11398,6 +11405,13 @@ void MainWindow::setHighlighterFlatCapMode(bool flatCap) {
     this->lastSyncedPaletteMode = -1;
     syncToolbarForToolState(true);
     ToolButton::queueRepaintThicknessButtons();
+    if (!isReduceMotionEnabled() && this->miniInkBarBox) {
+        const int capIdx = flatCap ? 0 : 1;
+        this->miniCapScale[capIdx].retarget(1.0);
+        this->miniCapScale[capIdx].impulse(2.8, 9.5);
+        this->miniSwatchMorphSpring.retarget((this->lastSmartInkDrawTool == TOOL_HIGHLIGHTER && flatCap) ? 1.0 : 0.0);
+        ensureMiniBarInnerTick();
+    }
     refreshMiniInkBarUi();
     if (auto* cursor = this->control->getCursor()) {
         cursor->updateCursor();
@@ -11409,7 +11423,7 @@ void MainWindow::revealMiniInkBarBriefly() {
         return;
     }
     refreshMiniInkBarUi();
-    startMiniInkAnim(1.0, 12.0, 120.0);
+    startMiniInkAnim(1.0, 0.0, 240.0);
     notifySmartInkStrokeEnd();
 }
 
@@ -11423,113 +11437,274 @@ void MainWindow::stopMiniInkAnim() {
     }
 }
 
-void MainWindow::startMiniInkAnim(double targetOpacity, double targetMarginTop, double durationMs) {
-    if (!this->miniInkEventBox || !this->mainOverlayWidget) {
+void MainWindow::stopMiniBarInnerAnim() {
+    if (this->miniBarInnerTickId != 0) {
+        if (this->miniInkBarBox && GTK_IS_WIDGET(this->miniInkBarBox) &&
+            !gtk_widget_in_destruction(this->miniInkBarBox)) {
+            gtk_widget_remove_tick_callback(this->miniInkBarBox, this->miniBarInnerTickId);
+        }
+        this->miniBarInnerTickId = 0;
+    }
+}
+
+void MainWindow::triggerMiniToolPop(int idx, double impulseVel) {
+    if (idx < 0 || idx >= 3 || isReduceMotionEnabled() || !this->miniInkBarBox) {
         return;
     }
-    stopMiniInkAnim();
-
-    int baseTop = StudioDpi::dp(104.0, this->window);
-    if (this->winXournal && gtk_widget_get_mapped(this->winXournal)) {
-        int cx = 0;
-        int cy = 0;
-        if (gtk_widget_translate_coordinates(this->winXournal, GTK_WIDGET(this->mainOverlayWidget), 0, 0, &cx, &cy)) {
-            const int ovW = gtk_widget_get_allocated_width(GTK_WIDGET(this->mainOverlayWidget));
-            const int canvasW = gtk_widget_get_allocated_width(this->winXournal);
-            const int rightGap = std::max(0, ovW - (cx + canvasW));
-            gtk_widget_set_margin_start(this->miniInkEventBox, std::max(0, cx));
-            gtk_widget_set_margin_end(this->miniInkEventBox, rightGap);
-            baseTop = std::max(StudioDpi::dp(12.0, this->window), cy + StudioDpi::dp(12.0, this->window));
+    this->miniToolScale[idx].retarget(1.0);
+    this->miniToolScale[idx].impulse(impulseVel, 10.5);
+    this->miniToolLift[idx].retarget(1.0);
+    this->miniToolLift[idx].impulse(4.5, 14.0);
+    for (int i = 0; i < 3; ++i) {
+        if (i != idx) {
+            this->miniToolLift[i].retarget(0.0);
         }
     }
-    const double resolvedTargetTop =
-            (targetOpacity > 0.01) ? static_cast<double>(baseTop)
-                                   : static_cast<double>(std::max(StudioDpi::dp(8.0, this->window),
-                                                                  baseTop - StudioDpi::dp(4.0, this->window)));
-    (void)targetMarginTop;
+    ensureMiniBarInnerTick();
+}
 
-    if (!this->miniInkEventBox || !this->mainOverlayWidget) {
+void MainWindow::ensureMiniBarInnerTick() {
+    if (!this->miniInkBarBox || this->miniBarInnerTickId != 0 || isReduceMotionEnabled()) {
         return;
     }
+    this->miniBarInnerLastUs = 0;
+    this->miniBarInnerTickId = gtk_widget_add_tick_callback(
+            this->miniInkBarBox,
+            +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
+                auto* self = static_cast<MainWindow*>(p);
+                if (self->isReduceMotionEnabled()) {
+                    if (self->miniPillPrimed) {
+                        self->miniPillCenterX.snap(self->miniPillCenterX.target);
+                        self->miniPillWidth.snap(self->miniPillWidth.target);
+                    }
+                    for (int i = 0; i < 3; ++i) {
+                        self->miniToolPressed[i] = false;
+                        self->miniToolScale[i].snap(1.0);
+                        self->miniToolLift[i].snap(i == self->lastMiniActiveToolIdx ? 1.0 : 0.0);
+                        self->miniSwatchScale[i].snap(1.0);
+                    }
+                    for (int i = 0; i < 2; ++i) {
+                        self->miniCapScale[i].snap(1.0);
+                    }
+                    self->miniSwatchMorphSpring.snap(self->lastSmartInkDrawTool == TOOL_HIGHLIGHTER ? 1.0 : 0.0);
+                    self->miniBarInnerTickId = 0;
+                    gtk_widget_queue_draw(w);
+                    return G_SOURCE_REMOVE;
+                }
+                const double dt = StudioSpring::computeDt(self->miniBarInnerLastUs, clk);
+                if (dt <= 0.0) {
+                    return G_SOURCE_CONTINUE;
+                }
+                bool allSettled = true;
+                if (self->miniPillPrimed) {
+                    self->miniPillCenterX.step(dt, StudioSpring::Glide);
+                    self->miniPillWidth.step(dt, StudioSpring::Glide);
+                    if (!self->miniPillCenterX.settled(0.10, 2.5) || !self->miniPillWidth.settled(0.12, 3.0)) {
+                        allSettled = false;
+                    }
+                }
+                for (int i = 0; i < 3; ++i) {
+                    self->miniToolScale[i].step(dt, self->miniToolPressed[i] ? StudioSpring::Settle : StudioSpring::Pop);
+                    self->miniToolLift[i].step(dt, StudioSpring::Pop);
+                    if (!self->miniToolScale[i].settled(0.002, 0.03) ||
+                        !self->miniToolLift[i].settled(0.002, 0.03)) {
+                        allSettled = false;
+                    }
+                    if (self->miniToolAreas[i]) {
+                        gtk_widget_queue_draw(self->miniToolAreas[i]);
+                    }
+                }
+                for (int i = 0; i < 2; ++i) {
+                    self->miniCapScale[i].step(dt, StudioSpring::Pop);
+                    if (!self->miniCapScale[i].settled(0.002, 0.03)) {
+                        allSettled = false;
+                    }
+                }
+                if (self->miniHlRectArea) gtk_widget_queue_draw(self->miniHlRectArea);
+                if (self->miniHlRoundArea) gtk_widget_queue_draw(self->miniHlRoundArea);
+
+                self->miniSwatchMorphSpring.step(dt, StudioSpring::Glide);
+                if (!self->miniSwatchMorphSpring.settled(0.002, 0.03)) {
+                    allSettled = false;
+                }
+                for (int i = 0; i < 3; ++i) {
+                    self->miniSwatchScale[i].step(dt, StudioSpring::Pop);
+                    if (!self->miniSwatchScale[i].settled(0.002, 0.03)) {
+                        allSettled = false;
+                    }
+                    if (self->miniColorAreas[i]) {
+                        gtk_widget_queue_draw(self->miniColorAreas[i]);
+                    }
+                }
+                gtk_widget_queue_draw(w);
+                if (allSettled) {
+                    if (self->miniPillPrimed) {
+                        self->miniPillCenterX.snap(self->miniPillCenterX.target);
+                        self->miniPillWidth.snap(self->miniPillWidth.target);
+                    }
+                    for (int i = 0; i < 3; ++i) {
+                        self->miniToolScale[i].snap(self->miniToolScale[i].target);
+                        self->miniToolLift[i].snap(self->miniToolLift[i].target);
+                        self->miniSwatchScale[i].snap(self->miniSwatchScale[i].target);
+                    }
+                    for (int i = 0; i < 2; ++i) {
+                        self->miniCapScale[i].snap(self->miniCapScale[i].target);
+                    }
+                    self->miniSwatchMorphSpring.snap(self->miniSwatchMorphSpring.target);
+                    self->miniBarInnerTickId = 0;
+                    return G_SOURCE_REMOVE;
+                }
+                return G_SOURCE_CONTINUE;
+            },
+            this, nullptr);
+}
+
+void MainWindow::startMiniInkAnim(double targetOpacity, double targetMarginTop, double durationMs) {
+    (void)targetMarginTop;
+    if (!this->miniInkEventBox || !this->canvasOverlayWidget) {
+        return;
+    }
+
+    const bool showing = (targetOpacity > 0.01);
+    const int dropPx = StudioDpi::dp(13.0, this->window);
+
     if (isReduceMotionEnabled() || durationMs <= 0.0) {
+        stopMiniInkAnim();
+        stopMiniBarInnerAnim();
+        if (this->miniPillPrimed) {
+            this->miniPillCenterX.snap(this->miniPillCenterX.target);
+            this->miniPillWidth.snap(this->miniPillWidth.target);
+        }
+        for (int i = 0; i < 3; ++i) {
+            this->miniToolPressed[i] = false;
+            this->miniToolScale[i].snap(1.0);
+            this->miniToolLift[i].snap(i == this->lastMiniActiveToolIdx ? 1.0 : 0.0);
+            this->miniSwatchScale[i].snap(1.0);
+        }
+        for (int i = 0; i < 2; ++i) {
+            this->miniCapScale[i].snap(1.0);
+        }
+        this->miniSwatchMorphSpring.snap(this->lastSmartInkDrawTool == TOOL_HIGHLIGHTER ? 1.0 : 0.0);
         this->miniInkOpacity = targetOpacity;
+        this->miniInkTargetOpacity = targetOpacity;
+        this->miniInkSlideSpring.snap(0.0);
+        this->lastAllocatedMiniInkOffset = 0;
         if (gtk_widget_get_realized(this->miniInkEventBox)) {
             gtk_widget_set_opacity(this->miniInkEventBox, targetOpacity);
         }
-        gtk_widget_set_margin_top(this->miniInkEventBox, static_cast<gint>(std::lround(resolvedTargetTop)));
-        if (targetOpacity <= 0.01) {
+        if (!showing) {
             this->miniInkVisible = false;
-            gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(this->mainOverlayWidget), this->miniInkEventBox, TRUE);
+            gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->miniInkEventBox, TRUE);
             gtk_widget_hide(this->miniInkEventBox);
         } else {
             this->miniInkVisible = true;
-            gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(this->mainOverlayWidget), this->miniInkEventBox, FALSE);
+            gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->miniInkEventBox, FALSE);
             gtk_widget_show(this->miniInkEventBox);
         }
+        gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
         return;
     }
 
-    if (targetOpacity > 0.01 && !this->miniInkVisible) {
-        this->miniInkOpacity = 0.0;
-        gtk_widget_set_opacity(this->miniInkEventBox, 0.0);
-        gtk_widget_set_margin_top(this->miniInkEventBox,
-                                  std::max(StudioDpi::dp(8.0, this->window),
-                                           baseTop - StudioDpi::dp(4.0, this->window)));
-        gtk_widget_show(this->miniInkEventBox);
-        this->miniInkVisible = true;
+    // Already visible & showing -> subtle tactile bounce impulse ("duang" feedback on consecutive strokes)
+    if (showing && this->miniInkVisible && this->miniInkTargetOpacity > 0.5) {
+        this->miniInkTargetOpacity = 1.0;
+        this->miniInkSlideSpring.retarget(0.0);
+        this->miniInkSlideSpring.impulse(StudioDpi::dp(38.0, this->window), StudioDpi::dp(90.0, this->window));
+        if (this->miniInkAnimTickId != 0) {
+            return;
+        }
+    } else {
+        stopMiniInkAnim();
+        if (showing && !this->miniInkVisible) {
+            this->miniInkOpacity = 0.0;
+            this->miniInkSlideSpring.snap(-static_cast<double>(dropPx));
+            this->lastAllocatedMiniInkOffset = -dropPx;
+            gtk_widget_set_opacity(this->miniInkEventBox, 0.0);
+            gtk_widget_show(this->miniInkEventBox);
+            this->miniInkVisible = true;
+            gtk_widget_queue_allocate(GTK_WIDGET(this->canvasOverlayWidget));
+        }
+        if (showing) {
+            this->miniInkSlideSpring.retarget(0.0);
+            this->miniInkSlideSpring.impulse(StudioDpi::dp(65.0, this->window), StudioDpi::dp(180.0, this->window));
+        } else {
+            this->miniInkHideFromOffset = this->miniInkSlideSpring.x;
+            this->miniInkHideTargetOffset = -static_cast<double>(StudioDpi::dp(8.0, this->window));
+        }
     }
-    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(this->mainOverlayWidget), this->miniInkEventBox,
-                                         targetOpacity <= 0.01);
 
+    gtk_overlay_set_overlay_pass_through(this->canvasOverlayWidget, this->miniInkEventBox, !showing);
     this->miniInkStartOpacity = this->miniInkOpacity;
     this->miniInkTargetOpacity = targetOpacity;
-    this->miniInkStartMargin = gtk_widget_get_margin_top(this->miniInkEventBox);
-    this->miniInkTargetMargin = resolvedTargetTop;
+    this->miniInkLastFrameUs = 0;
     this->miniInkAnimStartUs = g_get_monotonic_time();
-    this->miniInkAnimDurationMs = durationMs;
+    this->miniInkAnimDurationMs = showing ? 320.0 : 150.0;
 
     this->miniInkAnimTickId = gtk_widget_add_tick_callback(
             this->miniInkEventBox,
             +[](GtkWidget* w, GdkFrameClock* clk, gpointer p) -> gboolean {
                 auto* self = static_cast<MainWindow*>(p);
+                const double dt = StudioSpring::computeDt(self->miniInkLastFrameUs, clk);
                 const double elapsedMs =
                         static_cast<double>(StudioSpring::frameTimeUs(clk) - self->miniInkAnimStartUs) / 1000.0;
-                const bool showing = self->miniInkTargetOpacity > 0.01;
-                const double dur = showing ? 240.0 : std::max(1.0, self->miniInkAnimDurationMs);
-                const double rawT = std::clamp(elapsedMs / dur, 0.0, 1.0);
-                double posEase = 0.0;
-                double opEase = 0.0;
-                if (showing) {
-                    const double sec = std::max(0.0, elapsedMs / 1000.0);
-                    posEase = StudioSpring::sample(sec, StudioSpring::Float);
+                const bool isShowing = self->miniInkTargetOpacity > 0.01;
+                if (isShowing) {
                     const double opT = std::clamp(elapsedMs / 105.0, 0.0, 1.0);
-                    opEase = 1.0 - (1.0 - opT) * (1.0 - opT) * (1.0 - opT);
-                } else {
-                    posEase = 1.0 - (1.0 - rawT) * (1.0 - rawT) * (1.0 - rawT);
-                    opEase = posEase;
+                    const double opInv = 1.0 - opT;
+                    const double opEase = 1.0 - opInv * opInv * opInv;
+                    self->miniInkOpacity = std::clamp(
+                            self->miniInkStartOpacity + (self->miniInkTargetOpacity - self->miniInkStartOpacity) * opEase,
+                            0.0, 1.0);
+                    if (dt > 0.0) {
+                        self->miniInkSlideSpring.step(dt, StudioSpring::Pop);
+                    }
+                    gtk_widget_set_opacity(w, self->miniInkOpacity);
+                    const int nextOff = static_cast<int>(std::lround(self->miniInkSlideSpring.x));
+                    if (self->canvasOverlayWidget && nextOff != self->lastAllocatedMiniInkOffset) {
+                        self->lastAllocatedMiniInkOffset = nextOff;
+                        gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
+                    }
+                    if (opT >= 1.0 && self->miniInkSlideSpring.settled(0.15, 3.0)) {
+                        self->miniInkOpacity = 1.0;
+                        self->miniInkSlideSpring.snap(0.0);
+                        self->lastAllocatedMiniInkOffset = 0;
+                        gtk_widget_set_opacity(w, 1.0);
+                        if (self->canvasOverlayWidget) {
+                            gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
+                        }
+                        self->miniInkAnimTickId = 0;
+                        return G_SOURCE_REMOVE;
+                    }
+                    return G_SOURCE_CONTINUE;
                 }
-                self->miniInkOpacity =
-                        std::clamp(self->miniInkStartOpacity + (self->miniInkTargetOpacity - self->miniInkStartOpacity) * opEase,
-                                   0.0, 1.0);
-                const double marginTop =
-                        self->miniInkStartMargin + (self->miniInkTargetMargin - self->miniInkStartMargin) * posEase;
+
+                const double rawT = std::clamp(elapsedMs / std::max(1.0, self->miniInkAnimDurationMs), 0.0, 1.0);
+                const double inv = 1.0 - rawT;
+                const double ease = 1.0 - inv * inv * inv;
+                self->miniInkOpacity = std::clamp(
+                        self->miniInkStartOpacity + (self->miniInkTargetOpacity - self->miniInkStartOpacity) * ease,
+                        0.0, 1.0);
+                const double offVal =
+                        self->miniInkHideFromOffset + (self->miniInkHideTargetOffset - self->miniInkHideFromOffset) * ease;
+                self->miniInkSlideSpring.snap(offVal);
                 gtk_widget_set_opacity(w, self->miniInkOpacity);
-                const gint nextM = static_cast<gint>(std::max(0L, std::lround(marginTop)));
-                if (gtk_widget_get_margin_top(w) != nextM) {
-                    gtk_widget_set_margin_top(w, nextM);
+                const int nextOff = static_cast<int>(std::lround(offVal));
+                if (self->canvasOverlayWidget && nextOff != self->lastAllocatedMiniInkOffset) {
+                    self->lastAllocatedMiniInkOffset = nextOff;
+                    gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
                 }
                 if (rawT >= 1.0) {
-                    self->miniInkOpacity = self->miniInkTargetOpacity;
-                    gtk_widget_set_opacity(w, self->miniInkTargetOpacity);
-                    gtk_widget_set_margin_top(w, static_cast<gint>(std::max(0L, std::lround(self->miniInkTargetMargin))));
+                    self->miniInkOpacity = 0.0;
+                    self->miniInkSlideSpring.snap(0.0);
+                    self->lastAllocatedMiniInkOffset = 0;
+                    gtk_widget_set_opacity(w, 0.0);
                     self->miniInkAnimTickId = 0;
-                    if (!showing) {
-                        self->miniInkVisible = false;
-                        if (self->mainOverlayWidget) {
-                            gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(self->mainOverlayWidget), w, TRUE);
-                        }
-                        gtk_widget_hide(w);
+                    self->miniInkVisible = false;
+                    if (self->canvasOverlayWidget) {
+                        gtk_overlay_set_overlay_pass_through(self->canvasOverlayWidget, w, TRUE);
+                        gtk_widget_queue_allocate(GTK_WIDGET(self->canvasOverlayWidget));
                     }
+                    gtk_widget_hide(w);
                     return G_SOURCE_REMOVE;
                 }
                 return G_SOURCE_CONTINUE;
@@ -11548,7 +11723,11 @@ void MainWindow::notifySmartInkStrokeStart() {
     }
     setModeSegTempInkActive(true);
     refreshMiniInkBarUi();
-    startMiniInkAnim(1.0, 12.0, 120.0);
+    startMiniInkAnim(1.0, 0.0, 240.0);
+    const int activeIdx = (this->smartInkToolType == TOOL_HIGHLIGHTER)
+                                  ? 1
+                                  : ((this->smartInkToolType == TOOL_ERASER) ? 2 : 0);
+    triggerMiniToolPop(activeIdx, 2.5);
 }
 
 void MainWindow::notifySmartInkStrokeEnd() {
@@ -11631,7 +11810,8 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
     gtk_event_box_set_visible_window(GTK_EVENT_BOX(this->miniInkEventBox), FALSE);
     gtk_widget_set_halign(this->miniInkEventBox, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(this->miniInkEventBox, GTK_ALIGN_START);
-    gtk_widget_set_margin_top(this->miniInkEventBox, 8);
+    // Positioned strictly via canvasOverlay "get-child-position" for zero-reflow StudioSpring drop-in
+    gtk_widget_set_margin_top(this->miniInkEventBox, 0);
     gtk_widget_add_events(this->miniInkEventBox, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
 
     g_signal_connect(this->miniInkEventBox, "enter-notify-event",
@@ -11666,26 +11846,243 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                              self->miniInkAutoHideTimerId = 0;
                          }
                          self->miniInkAnimTickId = 0;
+                         self->miniBarInnerTickId = 0;
+                         self->miniInkEventBox = nullptr;
+                         self->miniInkBarBox = nullptr;
+                         self->miniBtnPen = nullptr;
+                         self->miniBtnHl = nullptr;
+                         self->miniBtnEraser = nullptr;
+                         for (int i = 0; i < 3; ++i) {
+                             self->miniToolAreas[i] = nullptr;
+                             self->miniColorBtns[i] = nullptr;
+                             self->miniColorAreas[i] = nullptr;
+                             self->miniToolPressed[i] = false;
+                         }
+                         self->miniHlCapRevealer = nullptr;
+                         self->miniHlCapBox = nullptr;
+                         self->miniBtnHlRect = nullptr;
+                         self->miniBtnHlRound = nullptr;
+                         self->miniHlRectArea = nullptr;
+                         self->miniHlRoundArea = nullptr;
+                         self->miniPillPrimed = false;
                      }),
                      this);
 
     GtkWidget* bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, StudioDpi::dp(4.0, this->window));
+    this->miniInkBarBox = bar;
     gtk_style_context_add_class(gtk_widget_get_style_context(bar), "mini-ink-floating-bar");
 
-    auto makeToolBtn = [&](const char* iconName, const char* fallbackLabel, const char* tooltip, ToolType tt) {
+    // Liquid StudioSpring::Glide sliding capsule + bottom accent bar behind active SmartInk tool
+    g_signal_connect(
+            bar, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                auto* self = static_cast<MainWindow*>(p);
+                GtkWidget* activeBtn = (self->smartInkToolType == TOOL_HIGHLIGHTER)
+                                               ? self->miniBtnHl
+                                               : ((self->smartInkToolType == TOOL_ERASER) ? self->miniBtnEraser
+                                                                                          : self->miniBtnPen);
+                if (!activeBtn || !gtk_widget_get_mapped(activeBtn)) {
+                    return FALSE;
+                }
+                GtkAllocation alloc{};
+                gtk_widget_get_allocation(activeBtn, &alloc);
+                int tx = 0;
+                int ty = 0;
+                if (alloc.width <= 4 || alloc.height <= 4 ||
+                    !gtk_widget_translate_coordinates(activeBtn, w, 0, 0, &tx, &ty)) {
+                    return FALSE;
+                }
+                const double targetCx = tx + alloc.width * 0.5;
+                const double targetW = static_cast<double>(alloc.width);
+                if (!self->miniPillPrimed || self->isReduceMotionEnabled()) {
+                    self->miniPillCenterX.snap(targetCx);
+                    self->miniPillWidth.snap(targetW);
+                    self->miniPillPrimed = true;
+                } else {
+                    const bool changed = std::abs(self->miniPillCenterX.target - targetCx) > 0.4 ||
+                                         std::abs(self->miniPillWidth.target - targetW) > 0.4;
+                    self->miniPillCenterX.retarget(targetCx);
+                    self->miniPillWidth.retarget(targetW);
+                    if (changed) {
+                        self->ensureMiniBarInnerTick();
+                    }
+                }
+                const double baseW = std::max(16.0, self->miniPillWidth.x);
+                const double speed = std::abs(self->miniPillCenterX.v) / std::max(baseW, 12.0);
+                const double energy = self->isReduceMotionEnabled() ? 0.0 : std::tanh(speed / 12.0);
+                const double extraW = std::min(baseW * 0.14, 9.0) * energy;
+                const double drawW = baseW + extraW;
+                const double drawH = alloc.height * (1.0 - 0.04 * energy);
+                const double drawX = self->miniPillCenterX.x - drawW * 0.5;
+                const double drawY = ty + (alloc.height - drawH) * 0.5;
+
+                cairo_save(cr);
+                drawRoundedBoxPath(cr, drawX, drawY, drawW, drawH, 10.0);
+                if (self->darkMode) {
+                    cairo_set_source_rgba(cr, 0.278, 0.482, 0.918, 0.28);
+                } else {
+                    cairo_set_source_rgba(cr, 0xE7 / 255.0, 0xEF / 255.0, 0xFF / 255.0, 1.0);
+                }
+                cairo_fill(cr);
+
+                const double barW = std::min(18.0, std::max(12.0, baseW * 0.42)) + extraW * 0.45;
+                const double barH = 2.4;
+                const double barX = self->miniPillCenterX.x - barW * 0.5;
+                const double barY = drawY + drawH - barH - 2.5;
+                drawRoundedBoxPath(cr, barX, barY, barW, barH, barH * 0.5);
+                if (self->smartInkToolType == TOOL_HIGHLIGHTER && self->control && self->control->getToolHandler()) {
+                    const uint32_t hlCol =
+                            static_cast<uint32_t>(self->control->getToolHandler()->getTool(TOOL_HIGHLIGHTER).getColor());
+                    cairo_set_source_rgba(cr, ((hlCol >> 16) & 0xFFU) / 255.0, ((hlCol >> 8) & 0xFFU) / 255.0,
+                                          (hlCol & 0xFFU) / 255.0, 0.95);
+                } else if (self->darkMode) {
+                    cairo_set_source_rgba(cr, 0x7A / 255.0, 0xA7 / 255.0, 1.0, 0.96);
+                } else {
+                    cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, 0.96);
+                }
+                cairo_fill(cr);
+                cairo_restore(cr);
+                return FALSE;
+            }),
+            this);
+
+    auto makeToolBtn = [&](int idx, const char* tooltip, ToolType tt) {
         GtkWidget* b = gtk_button_new();
         gtk_button_set_relief(GTK_BUTTON(b), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(b, FALSE);
         gtk_widget_set_tooltip_text(b, tooltip);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "mini-ink-tool-btn");
-        GtkWidget* img = gtk_image_new_from_icon_name(iconName, GTK_ICON_SIZE_MENU);
-        gtk_image_set_pixel_size(GTK_IMAGE(img), StudioDpi::dp(15.0, this->window));
-        if (img) {
-            gtk_container_add(GTK_CONTAINER(b), img);
-        } else {
-            gtk_button_set_label(GTK_BUTTON(b), fallbackLabel);
-        }
+
+        GtkWidget* area = gtk_drawing_area_new();
+        gtk_widget_set_size_request(area, StudioDpi::dp(22.0, this->window), StudioDpi::dp(22.0, this->window));
+        this->miniToolAreas[idx] = area;
+        g_object_set_data(G_OBJECT(area), "mini-tool-idx", GINT_TO_POINTER(idx));
+        g_signal_connect(
+                area, "draw",
+                G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer p) -> gboolean {
+                    auto* self = static_cast<MainWindow*>(p);
+                    const int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-idx"));
+                    const ToolType type = (i == 1) ? TOOL_HIGHLIGHTER : ((i == 2) ? TOOL_ERASER : TOOL_PEN);
+                    const bool active = (self->smartInkToolType == type);
+                    const bool dark = self->darkMode;
+                    const double ww = gtk_widget_get_allocated_width(w);
+                    const double hh = gtk_widget_get_allocated_height(w);
+                    const double sc = std::min(ww, hh) / 24.0;
+                    const double liftVal = StudioSpring::softClamp(self->miniToolLift[i].x, -0.25, 1.35, 0.25);
+                    const double popScale = std::clamp(self->miniToolScale[i].x, 0.80, 1.24);
+                    const double pressSinkY = (1.0 - std::min(1.0, popScale)) * 7.0;
+                    const double liftY = -1.3 * liftVal + pressSinkY;
+                    const double tiltRad = (i == 0 || i == 1)
+                                                   ? std::clamp(self->miniToolLift[i].v * 0.0085, -0.075, 0.075)
+                                                   : 0.0;
+
+                    auto setFg = [&]() {
+                        if (active) {
+                            if (dark) cairo_set_source_rgb(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0);
+                            else cairo_set_source_rgb(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0);
+                        } else if (dark) {
+                            cairo_set_source_rgb(cr, 0xCC / 255.0, 0xD5 / 255.0, 0xE3 / 255.0);
+                        } else {
+                            cairo_set_source_rgb(cr, 0x3F / 255.0, 0x51 / 255.0, 0x6A / 255.0);
+                        }
+                    };
+
+                    cairo_save(cr);
+                    cairo_translate(cr, ww * 0.5, hh * 0.54 + liftY);
+                    if (std::abs(tiltRad) > 0.0005) cairo_rotate(cr, tiltRad);
+                    cairo_scale(cr, popScale, popScale);
+                    cairo_translate(cr, -12.0 * sc, -13.0 * sc);
+                    cairo_scale(cr, sc, sc);
+                    cairo_set_line_width(cr, 1.85);
+                    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+                    if (i == 0) {
+                        uint32_t penCol = 0xFF222F40U;
+                        if (self->control && self->control->getToolHandler()) {
+                            penCol = static_cast<uint32_t>(
+                                    self->control->getToolHandler()->getTool(TOOL_PEN).getColor());
+                        }
+                        setFg();
+                        cairo_move_to(cr, 12.0, 2.2);
+                        cairo_line_to(cr, 19.0, 11.2);
+                        cairo_line_to(cr, 16.2, 16.2);
+                        cairo_line_to(cr, 7.8, 16.2);
+                        cairo_line_to(cr, 5.0, 11.2);
+                        cairo_close_path(cr);
+                        cairo_stroke(cr);
+                        cairo_move_to(cr, 12.0, 2.5);
+                        cairo_line_to(cr, 12.0, 9.5);
+                        cairo_stroke(cr);
+                        cairo_arc(cr, 12.0, 10.9, 1.55, 0.0, 2.0 * M_PI);
+                        cairo_fill(cr);
+                        drawRoundedBoxPath(cr, 6.4, 18.0, 11.2, 3.4, 1.5);
+                        cairo_set_source_rgb(cr, ((penCol >> 16) & 0xFFU) / 255.0, ((penCol >> 8) & 0xFFU) / 255.0,
+                                             (penCol & 0xFFU) / 255.0);
+                        cairo_fill(cr);
+                    } else if (i == 1) {
+                        uint32_t hlCol = 0xFFFFDC33U;
+                        if (self->control && self->control->getToolHandler()) {
+                            hlCol = static_cast<uint32_t>(
+                                    self->control->getToolHandler()->getTool(TOOL_HIGHLIGHTER).getColor());
+                        }
+                        const bool flatTip = !self->control || !self->control->getSettings() ||
+                                             self->control->getSettings()->isHighlighterFlatCap();
+                        const double hr = ((hlCol >> 16) & 0xFFU) / 255.0;
+                        const double hg = ((hlCol >> 8) & 0xFFU) / 255.0;
+                        const double hb = (hlCol & 0xFFU) / 255.0;
+                        if (flatTip) {
+                            cairo_move_to(cr, 7.8, 8.8);
+                            cairo_line_to(cr, 7.8, 4.8);
+                            cairo_line_to(cr, 16.2, 2.2);
+                            cairo_line_to(cr, 16.2, 8.8);
+                            cairo_close_path(cr);
+                        } else {
+                            cairo_move_to(cr, 7.8, 8.8);
+                            cairo_line_to(cr, 7.8, 6.4);
+                            cairo_arc(cr, 12.0, 6.4, 4.2, M_PI, 2.0 * M_PI);
+                            cairo_line_to(cr, 16.2, 8.8);
+                            cairo_close_path(cr);
+                        }
+                        cairo_set_source_rgba(cr, hr, hg, hb, 0.94);
+                        cairo_fill_preserve(cr);
+                        setFg();
+                        cairo_stroke(cr);
+                        drawRoundedBoxPath(cr, 5.6, 8.8, 12.8, 8.6, 2.2);
+                        cairo_set_source_rgba(cr, hr, hg, hb, 0.16);
+                        cairo_fill_preserve(cr);
+                        setFg();
+                        cairo_stroke(cr);
+                        drawRoundedBoxPath(cr, 5.6, 19.0, 12.8, 3.2, 1.5);
+                        cairo_set_source_rgb(cr, hr, hg, hb);
+                        cairo_fill(cr);
+                    } else {
+                        cairo_save(cr);
+                        drawRoundedBoxPath(cr, 5.4, 3.0, 13.2, 15.6, 2.8);
+                        cairo_clip(cr);
+                        if (dark) cairo_set_source_rgba(cr, 0x99 / 255.0, 0xBC / 255.0, 1.0, active ? 0.22 : 0.10);
+                        else cairo_set_source_rgba(cr, 0x29 / 255.0, 0x5F / 255.0, 0xCF / 255.0, active ? 0.14 : 0.07);
+                        cairo_rectangle(cr, 5.4, 10.8, 13.2, 7.8);
+                        cairo_fill(cr);
+                        cairo_restore(cr);
+                        setFg();
+                        drawRoundedBoxPath(cr, 5.4, 3.0, 13.2, 15.6, 2.8);
+                        cairo_stroke(cr);
+                        cairo_move_to(cr, 5.4, 10.8);
+                        cairo_line_to(cr, 18.6, 10.8);
+                        cairo_stroke(cr);
+                        cairo_move_to(cr, 3.8, 21.0);
+                        cairo_line_to(cr, 20.2, 21.0);
+                        cairo_stroke(cr);
+                    }
+                    cairo_restore(cr);
+                    return FALSE;
+                }),
+                this);
+        gtk_container_add(GTK_CONTAINER(b), area);
+        gtk_widget_add_events(b, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_LEAVE_NOTIFY_MASK);
         g_object_set_data(G_OBJECT(b), "mini-tool-type", GINT_TO_POINTER(static_cast<int>(tt)));
+        g_object_set_data(G_OBJECT(b), "mini-tool-idx", GINT_TO_POINTER(idx));
         // Switch immediately on button-press so slight stylus jitter never drops tool switch;
         // re-clicking (or right-clicking) the active Highlighter button toggles flat/round tip shape.
         g_signal_connect(b, "button-press-event",
@@ -11694,6 +12091,12 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                              auto* self = static_cast<MainWindow*>(p);
                              const auto type = static_cast<ToolType>(
                                      GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-type")));
+                             const int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-idx"));
+                             if (i >= 0 && i < 3 && !self->isReduceMotionEnabled()) {
+                                 self->miniToolPressed[i] = true;
+                                 self->miniToolScale[i].retarget(0.85);
+                                 self->ensureMiniBarInnerTick();
+                             }
                              if (type == TOOL_HIGHLIGHTER &&
                                  (ev->button == 3 ||
                                   (ev->button == 1 && self->smartInkToolType == TOOL_HIGHLIGHTER))) {
@@ -11716,6 +12119,46 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                              return FALSE;
                          }),
                          this);
+        g_signal_connect(b, "button-release-event",
+                         G_CALLBACK(+[](GtkWidget* w, GdkEventButton*, gpointer p) -> gboolean {
+                             auto* self = static_cast<MainWindow*>(p);
+                             const int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-idx"));
+                             if (i >= 0 && i < 3) {
+                                 const bool wasP = self->miniToolPressed[i];
+                                 self->miniToolPressed[i] = false;
+                                 if (!self->isReduceMotionEnabled()) {
+                                     self->miniToolScale[i].retarget(1.0);
+                                     if (wasP) self->miniToolScale[i].impulse(2.8, 10.0);
+                                     self->ensureMiniBarInnerTick();
+                                 }
+                             }
+                             return FALSE;
+                         }),
+                         this);
+        g_signal_connect(b, "leave-notify-event",
+                         G_CALLBACK(+[](GtkWidget* w, GdkEventCrossing*, gpointer p) -> gboolean {
+                             auto* self = static_cast<MainWindow*>(p);
+                             const int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-idx"));
+                             if (i >= 0 && i < 3 && self->miniToolPressed[i]) {
+                                 self->miniToolPressed[i] = false;
+                                 self->miniToolScale[i].retarget(1.0);
+                                 self->ensureMiniBarInnerTick();
+                             }
+                             return FALSE;
+                         }),
+                         this);
+        g_signal_connect(b, "grab-broken-event",
+                         G_CALLBACK(+[](GtkWidget* w, GdkEventGrabBroken*, gpointer p) -> gboolean {
+                             auto* self = static_cast<MainWindow*>(p);
+                             const int i = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "mini-tool-idx"));
+                             if (i >= 0 && i < 3 && self->miniToolPressed[i]) {
+                                 self->miniToolPressed[i] = false;
+                                 self->miniToolScale[i].retarget(1.0);
+                                 self->ensureMiniBarInnerTick();
+                             }
+                             return FALSE;
+                         }),
+                         this);
         g_signal_connect(b, "clicked",
                          G_CALLBACK(+[](GtkButton* btn, gpointer p) {
                              auto* self = static_cast<MainWindow*>(p);
@@ -11730,10 +12173,11 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
         return b;
     };
 
-    this->miniBtnPen = makeToolBtn("xopp-tool-pencil", "✎", "临时钢笔", TOOL_PEN);
-    this->miniBtnHl = makeToolBtn("xopp-tool-highlighter", "▰", "临时荧光笔（再次点击或右键切换长方形/圆形笔头）",
-                                  TOOL_HIGHLIGHTER);
-    this->miniBtnEraser = makeToolBtn("xopp-tool-eraser", "◇", "临时橡皮擦", TOOL_ERASER);
+    this->miniBtnPen = makeToolBtn(0, "临时钢笔", TOOL_PEN);
+    this->miniBtnHl = makeToolBtn(1, "临时荧光笔（再次点击或右键切换长方形/圆形笔头）", TOOL_HIGHLIGHTER);
+    this->miniBtnEraser = makeToolBtn(2, "临时橡皮擦", TOOL_ERASER);
+    this->miniToolLift[0].snap(1.0);
+    this->miniSwatchMorphSpring.snap(this->lastSmartInkDrawTool == TOOL_HIGHLIGHTER ? 1.0 : 0.0);
     gtk_box_pack_start(GTK_BOX(bar), this->miniBtnPen, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), this->miniBtnHl, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(bar), this->miniBtnEraser, FALSE, FALSE, 0);
@@ -11782,6 +12226,11 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                              const double cx = ww * 0.5;
                              const double cy = hh * 0.5;
                              const double s = std::min(ww, hh) / 20.0;
+                             const double capSc = std::clamp(self->miniCapScale[flat ? 0 : 1].x, 0.82, 1.24);
+                             cairo_save(cr);
+                             cairo_translate(cr, cx, cy);
+                             cairo_scale(cr, capSc, capSc);
+                             cairo_translate(cr, -cx, -cy);
                              if (flat) {
                                  cairo_rectangle(cr, cx - 7.0 * s, cy - 4.0 * s, 14.0 * s, 8.0 * s);
                                  cairo_set_source_rgba(cr, r, g, bl, 0.90);
@@ -11805,6 +12254,7 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                                  cairo_close_path(cr);
                                  cairo_stroke(cr);
                              }
+                             cairo_restore(cr);
                              return FALSE;
                          }),
                          this);
@@ -11901,33 +12351,27 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
 
                     const bool flatHl = !c->win->control->getSettings() ||
                                         c->win->control->getSettings()->isHighlighterFlatCap();
-                    if (isHl && flatHl) {
-                        if (sel) {
-                            cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);
-                            cairo_set_line_width(cr, 1.8 * s);
-                            cairo_rectangle(cr, cx - 8.5 * s, cy - 6.5 * s, 17.0 * s, 13.0 * s);
-                            cairo_stroke(cr);
-                        }
-                        cairo_set_source_rgb(cr, r, g, bl);
-                        cairo_rectangle(cr, cx - 6.5 * s, cy - 4.5 * s, 13.0 * s, 9.0 * s);
-                        cairo_fill_preserve(cr);
-                        cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.22);
-                        cairo_set_line_width(cr, 0.9 * s);
-                        cairo_stroke(cr);
-                    } else {
-                        if (sel) {
-                            cairo_arc(cr, cx, cy, 9.5 * s, 0.0, 2.0 * M_PI);
-                            cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);
-                            cairo_set_line_width(cr, 1.9 * s);
-                            cairo_stroke(cr);
-                        }
-                        cairo_arc(cr, cx, cy, (sel ? 6.8 : 7.4) * s, 0.0, 2.0 * M_PI);
-                        cairo_set_source_rgb(cr, r, g, bl);
-                        cairo_fill_preserve(cr);
-                        cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.22);
-                        cairo_set_line_width(cr, 0.9 * s);
+                    const double swScale = std::clamp(c->win->miniSwatchScale[c->idx].x, 0.80, 1.26);
+                    const double m = std::clamp(c->win->miniSwatchMorphSpring.x, 0.0, 1.0);
+                    const double baseW = (14.4 - 1.2 * m) * swScale * s;
+                    const double baseH = (14.4 - 4.8 * m) * swScale * s;
+                    const double ringPad = 2.1 * s;
+                    const double rad = (flatHl && isHl) ? (baseH * (0.5 - 0.36 * m)) : (baseH * 0.5);
+                    cairo_save(cr);
+                    if (sel) {
+                        drawRoundedBoxPath(cr, cx - baseW * 0.5 - ringPad, cy - baseH * 0.5 - ringPad,
+                                           baseW + ringPad * 2.0, baseH + ringPad * 2.0, rad + ringPad * 0.7);
+                        cairo_set_source_rgb(cr, 0.161, 0.373, 0.812);
+                        cairo_set_line_width(cr, 1.85 * s);
                         cairo_stroke(cr);
                     }
+                    drawRoundedBoxPath(cr, cx - baseW * 0.5, cy - baseH * 0.5, baseW, baseH, rad);
+                    cairo_set_source_rgb(cr, r, g, bl);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.1, 0.14, 0.22, 0.22);
+                    cairo_set_line_width(cr, 0.9 * s);
+                    cairo_stroke(cr);
+                    cairo_restore(cr);
                     return FALSE;
                 }),
                 sctx, [](gpointer p, GClosure*) { delete static_cast<SwatchCtx*>(p); }, GConnectFlags(0));
@@ -11942,6 +12386,11 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
                              const uint32_t col =
                                      (dt == TOOL_HIGHLIGHTER) ? kMiniHlColors[idx] : kMiniPenColors[idx];
                              self->control->getToolHandler()->getTool(dt).setColor(Color(col));
+                             if (!self->isReduceMotionEnabled()) {
+                                 self->miniSwatchScale[idx].retarget(1.0);
+                                 self->miniSwatchScale[idx].impulse(2.8, 9.5);
+                                 self->ensureMiniBarInnerTick();
+                             }
                              self->setSmartInkToolType(dt);
                              if (!self->miniInkStrokeActive) {
                                  self->notifySmartInkStrokeEnd();
@@ -11976,6 +12425,10 @@ void MainWindow::initMiniInkBar(GtkOverlay* overlay) {
     gtk_container_add(GTK_CONTAINER(this->miniInkEventBox), bar);
     gtk_overlay_add_overlay(overlay, this->miniInkEventBox);
     gtk_overlay_set_overlay_pass_through(overlay, this->miniInkEventBox, TRUE);
+    // Keep miniInkFloatingBar below rightAiOverlayBox in Z-order if right AI overlay exists
+    if (this->rightAiOverlayBox && gtk_widget_get_parent(this->rightAiOverlayBox) == GTK_WIDGET(overlay)) {
+        gtk_overlay_reorder_overlay(overlay, this->rightAiOverlayBox, -1);
+    }
     gtk_widget_set_opacity(this->miniInkEventBox, 0.0);
     gtk_widget_set_no_show_all(this->miniInkEventBox, TRUE);
     gtk_widget_hide(this->miniInkEventBox);
@@ -12140,7 +12593,8 @@ void MainWindow::startModeSegSliderAnim(double target, bool immediate) {
 }
 
 void MainWindow::setModeSegTempInkActive(bool active) {
-    if (!this->modeSegmentArea) {
+    if (!this->modeSegmentArea || !GTK_IS_WIDGET(this->modeSegmentArea) ||
+        gtk_widget_in_destruction(this->modeSegmentArea)) {
         return;
     }
     if (this->modeSegTempInkHoldTimerId != 0) {
@@ -12158,27 +12612,42 @@ void MainWindow::setModeSegTempInkActive(bool active) {
         }
         const bool freshStroke = (this->modeSegTempInkGlow <= 0.01);
         this->modeSegTempInkGlow = 1.0;
-        if (freshStroke && !isReduceMotionEnabled()) {
+        if (!isReduceMotionEnabled()) {
+            this->modeSegTempInkPop.retarget(1.0);
+            this->modeSegTempInkPop.impulse(freshStroke ? 3.4 : 2.2, 10.0);
+            this->modeSegTempInkLastUs = 0;
             this->modeSegTempInkPulseStartUs = g_get_monotonic_time();
             this->modeSegTempInkPulse = 0.01;
             auto onPulseTick = +[](GtkWidget* w, GdkFrameClock* clk, gpointer sp) -> gboolean {
                 auto* win = static_cast<MainWindow*>(sp);
-                const double sec = std::max(
-                        0.0, static_cast<double>(StudioSpring::frameTimeUs(clk) - win->modeSegTempInkPulseStartUs) /
-                                     1000000.0);
-                if (sec >= 0.28) {
+                if (win->isReduceMotionEnabled() || !win->isReaderMode()) {
                     win->modeSegTempInkPulse = 0.0;
+                    win->modeSegTempInkPop.snap(1.0);
                     win->modeSegTempInkTickId = 0;
                     gtk_widget_queue_draw(w);
                     return G_SOURCE_REMOVE;
                 }
-                win->modeSegTempInkPulse = std::max(0.0, 1.0 - sec / 0.28);
+                const double dt = StudioSpring::computeDt(win->modeSegTempInkLastUs, clk);
+                if (dt > 0.0) {
+                    win->modeSegTempInkPop.step(dt, StudioSpring::Pop);
+                }
+                const double sec = std::max(
+                        0.0, static_cast<double>(StudioSpring::frameTimeUs(clk) - win->modeSegTempInkPulseStartUs) /
+                                     1000000.0);
+                win->modeSegTempInkPulse = (sec >= 0.28) ? 0.0 : std::max(0.0, 1.0 - sec / 0.28);
                 gtk_widget_queue_draw(w);
+                if (sec >= 0.28 && win->modeSegTempInkPop.settled(0.002, 0.03)) {
+                    win->modeSegTempInkPulse = 0.0;
+                    win->modeSegTempInkPop.snap(1.0);
+                    win->modeSegTempInkTickId = 0;
+                    return G_SOURCE_REMOVE;
+                }
                 return G_SOURCE_CONTINUE;
             };
             this->modeSegTempInkTickId =
                     gtk_widget_add_tick_callback(this->modeSegmentArea, onPulseTick, this, nullptr);
         } else {
+            this->modeSegTempInkPop.snap(1.0);
             gtk_widget_queue_draw(this->modeSegmentArea);
         }
         return;
@@ -12188,14 +12657,17 @@ void MainWindow::setModeSegTempInkActive(bool active) {
         this->modeSegTempInkTickId = 0;
     }
     this->modeSegTempInkPulse = 0.0;
+    this->modeSegTempInkPop.snap(1.0);
     if (this->modeSegTempInkGlow <= 0.01) {
+        gtk_widget_queue_draw(this->modeSegmentArea);
         return;
     }
-    if (isReduceMotionEnabled()) {
+    if (isReduceMotionEnabled() || !isReaderMode()) {
         this->modeSegTempInkGlow = 0.0;
         gtk_widget_queue_draw(this->modeSegmentArea);
         return;
     }
+    gtk_widget_queue_draw(this->modeSegmentArea);
     this->modeSegTempInkHoldTimerId = g_timeout_add(
             750,
             +[](gpointer p) -> gboolean {
@@ -12515,7 +12987,21 @@ gboolean MainWindow::onModeSegmentDraw(GtkWidget* widget, cairo_t* cr, gpointer 
                 cairo_stroke(cr);
             }
         } else {
-            drawTiltedPenGlyph(cr, iconCx, segMidY, iconSz);
+            const bool popActive = (self->workspaceMode == WorkspaceMode::Reading) &&
+                                   std::abs(self->modeSegTempInkPop.x - 1.0) > 0.002;
+            if (popActive) {
+                const double sc = std::clamp(self->modeSegTempInkPop.x, 0.88, 1.20);
+                const double tilt = std::clamp((self->modeSegTempInkPop.x - 1.0) * -0.95, -0.16, 0.12);
+                cairo_save(cr);
+                cairo_translate(cr, iconCx, segMidY);
+                cairo_rotate(cr, tilt);
+                cairo_scale(cr, sc, sc);
+                cairo_translate(cr, -iconCx, -segMidY);
+                drawTiltedPenGlyph(cr, iconCx, segMidY, iconSz);
+                cairo_restore(cr);
+            } else {
+                drawTiltedPenGlyph(cr, iconCx, segMidY, iconSz);
+            }
         }
 
         if (layout) {

@@ -4634,7 +4634,7 @@ button.mini-ink-tool-btn:hover {
 }
 
 button.mini-ink-tool-btn.active {
-    background-color: #E7EFFF;
+    background-color: transparent;
     color: #295FCF;
 }
 
@@ -4647,7 +4647,7 @@ window.darkMode button.mini-ink-tool-btn:hover {
 }
 
 window.darkMode button.mini-ink-tool-btn.active {
-    background-color: rgba(41, 95, 207, 0.30);
+    background-color: transparent;
     color: #90B4FF;
 }
 

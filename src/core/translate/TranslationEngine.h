@@ -90,6 +90,7 @@ struct TranslationRequest {
 
 struct TranslationCallbackBundle {
     std::function<void(const std::string& sourceBadge)> onSourceInfo;
+    std::function<void(const std::string& reasoningDelta)> onReasoningDelta;
     std::function<void(const std::string& delta)> onDelta;
     std::function<void(const std::string& fullText, bool usedContext)> onDone;
     std::function<void(const std::string& errorMsg, bool needsConfig)> onError;
@@ -127,6 +128,7 @@ private:
 
         std::mutex uiMu;
         bool idleScheduled = false;
+        std::string pendingReasoningDelta;
         std::string pendingDelta;
         bool hasSourceInfo = false;
         std::string pendingSourceBadge;
@@ -158,6 +160,7 @@ private:
 
     static void scheduleFlushOnMain(const std::shared_ptr<SharedState>& st, uint64_t gen);
     static void emitSourceInfo(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& sourceBadge);
+    static void emitReasoningDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta);
     static void emitDelta(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& utf8Delta);
     static void emitDone(const std::shared_ptr<SharedState>& st, uint64_t gen, const std::string& full, bool usedCtx,
                          const std::string& sourceBadge = {});

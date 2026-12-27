@@ -131,6 +131,10 @@ public:
 
     static std::string computeDocKey(Document* doc);
 
+    /// Encodes a Cairo RGB24/ARGB32 surface as high-quality JPEG base64 (~10x smaller than PNG)
+    /// and falls back seamlessly to PNG if the platform JPEG pixbuf saver is unavailable. Always destroys `surf`.
+    static std::string encodeSurfaceToFastImageBase64AndDestroy(cairo_surface_t* surf, int jpegQuality = 86);
+
 private:
     DocumentContextExtractor() = default;
     ~DocumentContextExtractor();

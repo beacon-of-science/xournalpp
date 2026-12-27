@@ -169,10 +169,15 @@ bool isPointInsideExpander(GtkWidget* expanderBtn, GtkWidget* refWidget, double 
 }  // namespace
 
 SidebarIndexPage::TocNode::~TocNode() {
-    if (this->arrowTickId != 0 && this->expanderArea) {
+    if (this->arrowTickId != 0 && this->expanderArea && GTK_IS_WIDGET(this->expanderArea) &&
+        !gtk_widget_in_destruction(this->expanderArea)) {
         gtk_widget_remove_tick_callback(this->expanderArea, this->arrowTickId);
-        this->arrowTickId = 0;
     }
+    this->arrowTickId = 0;
+    if (this->expanderArea && G_IS_OBJECT(this->expanderArea)) {
+        g_signal_handlers_disconnect_by_data(this->expanderArea, this);
+    }
+    this->expanderArea = nullptr;
     if (this->link) {
         g_object_unref(this->link);
         this->link = nullptr;
@@ -233,6 +238,22 @@ SidebarIndexPage::SidebarIndexPage(Control* control):
     gtk_style_context_add_class(gtk_widget_get_style_context(scrollInner), "modern-toc-list");
 
     this->treeListBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    g_signal_connect(this->treeListBox, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         static_cast<SidebarIndexPage*>(sp)->treeListBox = nullptr;
+                     }),
+                     this);
+    g_signal_connect(this->rootBox, "destroy",
+                     G_CALLBACK(+[](GtkWidget*, gpointer sp) {
+                         auto* self = static_cast<SidebarIndexPage*>(sp);
+                         self->treeListBox = nullptr;
+                         self->searchEntry = nullptr;
+                         self->btnExpandToggle = nullptr;
+                         self->expandToggleIcon = nullptr;
+                         self->scrollBookmarks = nullptr;
+                         self->emptySearchLabel = nullptr;
+                     }),
+                     this);
     gtk_box_pack_start(GTK_BOX(scrollInner), this->treeListBox, FALSE, FALSE, 0);
 
     this->emptySearchLabel = gtk_label_new("未找到匹配的章节");
@@ -277,7 +298,7 @@ auto SidebarIndexPage::getWidget() -> GtkWidget* { return this->rootBox; }
 void SidebarIndexPage::clearTree() {
     this->activeNode = nullptr;
     this->rootNodes.clear();
-    if (this->treeListBox) {
+    if (this->treeListBox && GTK_IS_CONTAINER(this->treeListBox) && !gtk_widget_in_destruction(this->treeListBox)) {
         GList* children = gtk_container_get_children(GTK_CONTAINER(this->treeListBox));
         for (GList* it = children; it != nullptr; it = it->next) {
             gtk_widget_destroy(GTK_WIDGET(it->data));
@@ -382,6 +403,13 @@ std::unique_ptr<SidebarIndexPage::TocNode> SidebarIndexPage::buildNodeWidget(Raw
         gtk_widget_set_halign(node->expanderArea, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(node->expanderArea, GTK_ALIGN_CENTER);
         g_signal_connect(node->expanderArea, "draw", G_CALLBACK(onExpanderArrowDraw), node.get());
+        g_signal_connect(node->expanderArea, "destroy",
+                         G_CALLBACK(+[](GtkWidget*, gpointer np) {
+                             auto* n = static_cast<TocNode*>(np);
+                             n->expanderArea = nullptr;
+                             n->arrowTickId = 0;
+                         }),
+                         node.get());
         gtk_container_add(GTK_CONTAINER(node->expanderBtn), node->expanderArea);
         g_signal_connect(node->expanderBtn, "button-press-event", G_CALLBACK(onExpanderButtonPress), node.get());
         g_signal_connect(node->expanderBtn, "button-release-event", G_CALLBACK(onExpanderButtonRelease), node.get());
