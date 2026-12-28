@@ -66,12 +66,97 @@ auto Document::freeTreeContentEntry(GtkTreeModel* treeModel, GtkTreePath* path, 
     return false;
 }
 
-void Document::lock() { this->documentLock.lock(); }
-void Document::unlock() { this->documentLock.unlock(); }
-auto Document::try_lock() -> bool { return this->documentLock.try_lock(); }
-void Document::lock_shared() { this->documentLock.lock_shared(); }
-void Document::unlock_shared() { this->documentLock.unlock_shared(); }
-auto Document::try_lock_shared() -> bool { return this->documentLock.try_lock_shared(); }
+namespace {
+struct DocLockSlot {
+    const Document* doc = nullptr;
+    int depth = 0;
+};
+constexpr size_t MAX_TRACKED_DOC_LOCKS = 16;
+thread_local DocLockSlot tTrackedDocLocks[MAX_TRACKED_DOC_LOCKS]{};
+thread_local int tTrackedDocOverflowDepth = 0;
+
+void trackDocLockAcquire(const Document* doc) noexcept {
+    for (auto& slot: tTrackedDocLocks) {
+        if (slot.doc == doc) {
+            ++slot.depth;
+            return;
+        }
+    }
+    for (auto& slot: tTrackedDocLocks) {
+        if (slot.doc == nullptr) {
+            slot.doc = doc;
+            slot.depth = 1;
+            return;
+        }
+    }
+    ++tTrackedDocOverflowDepth;
+}
+
+void trackDocLockRelease(const Document* doc) noexcept {
+    for (auto& slot: tTrackedDocLocks) {
+        if (slot.doc == doc) {
+            if (--slot.depth <= 0) {
+                slot.doc = nullptr;
+                slot.depth = 0;
+            }
+            return;
+        }
+    }
+    if (tTrackedDocOverflowDepth > 0) {
+        --tTrackedDocOverflowDepth;
+    }
+}
+
+bool isDocLockedOnThread(const Document* doc) noexcept {
+    if (tTrackedDocOverflowDepth > 0) {
+        return true;
+    }
+    for (const auto& slot: tTrackedDocLocks) {
+        if (slot.doc == doc && slot.depth > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+void Document::lock() {
+    this->documentLock.lock();
+    trackDocLockAcquire(this);
+}
+void Document::unlock() {
+    trackDocLockRelease(this);
+    this->documentLock.unlock();
+}
+auto Document::try_lock() -> bool {
+    if (this->isLockedByCurrentThread()) {
+        return false;
+    }
+    if (this->documentLock.try_lock()) {
+        trackDocLockAcquire(this);
+        return true;
+    }
+    return false;
+}
+void Document::lock_shared() {
+    this->documentLock.lock_shared();
+    trackDocLockAcquire(this);
+}
+void Document::unlock_shared() {
+    trackDocLockRelease(this);
+    this->documentLock.unlock_shared();
+}
+auto Document::try_lock_shared() -> bool {
+    if (this->isLockedByCurrentThread()) {
+        return false;
+    }
+    if (this->documentLock.try_lock_shared()) {
+        trackDocLockAcquire(this);
+        return true;
+    }
+    return false;
+}
+bool Document::isLockedByCurrentThread() const noexcept { return isDocLockedOnThread(this); }
 
 void Document::clearDocument(bool destroy) {
     this->preview.reset();

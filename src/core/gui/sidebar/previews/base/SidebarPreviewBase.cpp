@@ -66,6 +66,16 @@ SidebarPreviewBase::~SidebarPreviewBase() {
     if (this->aliveToken) {
         *this->aliveToken = false;
     }
+    if (this->scrollableBox && GTK_IS_SCROLLED_WINDOW(this->scrollableBox.get())) {
+        GtkWidget* hsb = gtk_scrolled_window_get_hscrollbar(GTK_SCROLLED_WINDOW(this->scrollableBox.get()));
+        if (hsb && GTK_IS_RANGE(hsb)) {
+            if (GtkAdjustment* adj = gtk_range_get_adjustment(GTK_RANGE(hsb))) {
+                g_signal_handlers_disconnect_by_data(adj, this);
+            }
+        }
+        g_signal_handlers_disconnect_by_data(this->scrollableBox.get(), this);
+    }
+    this->previews.clear();
     this->control->removeChangedDocumentListener(this);
 }
 

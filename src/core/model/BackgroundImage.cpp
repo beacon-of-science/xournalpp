@@ -62,6 +62,8 @@ void BackgroundImage::setCloneId(int id) {
 
 void BackgroundImage::clearSaveState() { this->setCloneId(-1); }
 
+const void* BackgroundImage::getContentIdentity() const noexcept { return this->img.get(); }
+
 auto BackgroundImage::getFilepath() const -> fs::path { return this->img ? this->img->path : fs::path{}; }
 
 void BackgroundImage::setFilepath(fs::path path) {

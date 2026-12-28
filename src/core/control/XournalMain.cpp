@@ -29,6 +29,8 @@
 #include "control/settings/SettingsEnums.h"  // for ICON_THEME_COLOR, ICON_T...
 #include "control/xojfile/LoadHandler.h"     // for LoadHandler
 #include "control/xojfile/SaveHandler.h"     // for SaveHandler
+#include "translate/AcpCliClient.h"          // for AcpCliClient
+#include "translate/LocalAcademicStore.h"    // for LocalAcademicStore
 #include "gui/GladeSearchpath.h"             // for GladeSearchpath
 #include "gui/MainWindow.h"                  // for MainWindow
 #include "gui/XournalView.h"                 // for XournalView
@@ -43,6 +45,7 @@
 #include "util/i18n.h"                       // for _, FS, _F
 
 #include "Control.h"       // for Control
+#include "CrashHandler.h"  // for setEmergencyDocument, setEmergencySaveAllowed
 #include "ExportHelper.h"  // for exportImg, exportPdf
 #include "config-dev.h"    // for ERRORLOG_DIR
 #include "config-git.h"    // for GIT_BRANCH, GIT_ORIGIN_O...
@@ -189,12 +192,221 @@ auto migrateSettings() -> MigrateResult {
 
 void deleteFile(const fs::path& file, GtkWindow* win) {
     std::error_code error;
-    if (!fs::remove(file, error)) {
+    if (!SaveHandler::removeArchiveWithCompanions(file, &error)) {
         std::stringstream msg;
         msg << FS(_F("Failed to delete file: {1}") % file.u8string()) << std::endl;
         msg << error << std::endl << error.message() << std::endl;
         msg << FS(_F("Please delete the file manually"));
         XojMsgBox::showErrorToUser(win, msg.str());
+    }
+}
+
+void removeEmergencyFilesSilently(const fs::path& file) {
+    (void)SaveHandler::removeArchiveWithCompanions(file);
+}
+
+void cleanupOrphanEmergencyTempFiles(const fs::path& emergFile) {
+    const fs::path journalPath = fs::path{emergFile} += ".xopptx";
+    std::error_code jEc;
+    const fs::file_status jSt = fs::symlink_status(journalPath, jEc);
+    // Only clean orphan temp files when journal is strictly confirmed absent (no replay pending or probe error).
+    if (jSt.type() != fs::file_type::not_found) {
+        return;
+    }
+    const fs::path rawParent = emergFile.parent_path();
+    const fs::path scanDir = rawParent.empty() ? fs::path(".") : rawParent;
+    const std::string baseFn(char_cast(emergFile.filename().u8string()));
+    if (baseFn.empty()) {
+        return;
+    }
+    std::error_code dirEc;
+    for (const auto& entry: fs::directory_iterator(scanDir, dirEc)) {
+        if (dirEc) {
+            break;
+        }
+        const std::string fn(char_cast(entry.path().filename().u8string()));
+        if (!SaveHandler::isOwnedTempFilename(fn, baseFn)) {
+            continue;
+        }
+        std::error_code stEc;
+        const fs::file_status st = entry.symlink_status(stEc);
+        if (stEc || !fs::is_regular_file(st)) {
+            continue;
+        }
+        std::error_code rmEc;
+        fs::remove(entry.path(), rmEc);
+    }
+}
+
+void quarantineCorruptEmergencyFile(const fs::path& file) {
+    // Never separate or quarantine an archive whose save transaction journal is pending replay.
+    if (!SaveHandler::recoverPendingTransaction(file, nullptr)) {
+        g_warning("Skipping quarantine for \"%s\" because save transaction replay is pending/failed.",
+                  char_cast(file.u8string().c_str()));
+        return;
+    }
+
+    const fs::path companionBgPdf = fs::path{file} += ".bg.pdf";
+    const std::string baseFn(char_cast(file.filename().u8string()));
+    const fs::path rawParentDir = file.parent_path();
+    const fs::path parentDir = rawParentDir.empty() ? fs::path(".") : rawParentDir;
+
+    std::vector<fs::path> companionPngs;
+    {
+        std::error_code dirErr;
+        for (const auto& entry: fs::directory_iterator(parentDir, dirErr)) {
+            if (dirErr) {
+                g_warning("Failed to scan directory while quarantining \"%s\": %s",
+                          char_cast(file.u8string().c_str()), dirErr.message().c_str());
+                return;
+            }
+            const std::string fn(char_cast(entry.path().filename().u8string()));
+            if (SaveHandler::isAttachedBgPngFilename(fn, baseFn)) {
+                companionPngs.push_back(entry.path());
+            }
+        }
+        if (dirErr) {
+            g_warning("Directory iteration failed while quarantining \"%s\": %s",
+                      char_cast(file.u8string().c_str()), dirErr.message().c_str());
+            return;
+        }
+    }
+
+    enum class ProbeOutcome { Free, Collision, Error };
+    auto probeCandidate = [&](const fs::path& cand) -> ProbeOutcome {
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(cand, ec);
+        if (st.type() == fs::file_type::not_found) {
+            return ProbeOutcome::Free;
+        }
+        if (ec) {
+            g_warning("Failed to probe quarantine path \"%s\": %s", char_cast(cand.u8string().c_str()),
+                      ec.message().c_str());
+            return ProbeOutcome::Error;
+        }
+        return ProbeOutcome::Collision;
+    };
+
+    auto checkSuffix = [&](const std::string& suf) -> ProbeOutcome {
+        const ProbeOutcome mainOut = probeCandidate(fs::path{file} += suf);
+        if (mainOut != ProbeOutcome::Free) {
+            return mainOut;
+        }
+        const ProbeOutcome bgOut = probeCandidate(fs::path{companionBgPdf} += suf);
+        if (bgOut != ProbeOutcome::Free) {
+            return bgOut;
+        }
+        for (const auto& png: companionPngs) {
+            const ProbeOutcome pngOut = probeCandidate(fs::path{png} += suf);
+            if (pngOut != ProbeOutcome::Free) {
+                return pngOut;
+            }
+        }
+        return ProbeOutcome::Free;
+    };
+
+    std::string suffix = ".corrupt";
+    ProbeOutcome out = checkSuffix(suffix);
+    if (out == ProbeOutcome::Error) {
+        return;
+    }
+    if (out == ProbeOutcome::Collision) {
+        const auto nowSec = std::chrono::duration_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+        suffix = ".corrupt." + std::to_string(nowSec);
+        out = checkSuffix(suffix);
+        int seq = 1;
+        constexpr int MAX_QUARANTINE_SEQ = 1024;
+        while (out == ProbeOutcome::Collision && seq <= MAX_QUARANTINE_SEQ) {
+            suffix = ".corrupt." + std::to_string(nowSec) + "." + std::to_string(seq++);
+            out = checkSuffix(suffix);
+        }
+        if (out != ProbeOutcome::Free) {
+            g_warning("Aborting quarantine for \"%s\": could not pick unique suffix safely.",
+                      char_cast(file.u8string().c_str()));
+            return;
+        }
+    }
+
+    const fs::path corruptPath = fs::path{file} += suffix;
+    std::error_code mvErr;
+    fs::rename(file, corruptPath, mvErr);
+    if (mvErr) {
+        g_warning("Failed to quarantine corrupt emergency save \"%s\" to \"%s\": %s",
+                  char_cast(file.u8string().c_str()), char_cast(corruptPath.u8string().c_str()),
+                  mvErr.message().c_str());
+        return;
+    }
+    g_warning("Quarantined corrupt emergency save \"%s\" to \"%s\"", char_cast(file.u8string().c_str()),
+              char_cast(corruptPath.u8string().c_str()));
+
+    std::error_code bgExistsErr;
+    if (fs::exists(companionBgPdf, bgExistsErr) && !bgExistsErr) {
+        const fs::path corruptBg = fs::path{companionBgPdf} += suffix;
+        std::error_code bgMvErr;
+        fs::rename(companionBgPdf, corruptBg, bgMvErr);
+        if (bgMvErr) {
+            g_warning("Failed to quarantine emergency companion PDF \"%s\" to \"%s\": %s",
+                      char_cast(companionBgPdf.u8string().c_str()), char_cast(corruptBg.u8string().c_str()),
+                      bgMvErr.message().c_str());
+        }
+    }
+    for (const auto& png: companionPngs) {
+        const fs::path corruptPng = fs::path{png} += suffix;
+        std::error_code pngMvErr;
+        fs::rename(png, corruptPng, pngMvErr);
+        if (pngMvErr) {
+            g_warning("Failed to quarantine emergency companion image \"%s\" to \"%s\": %s",
+                      char_cast(png.u8string().c_str()), char_cast(corruptPng.u8string().c_str()),
+                      pngMvErr.message().c_str());
+        }
+    }
+}
+
+enum class EmergencyProbeResult { Valid, EmptyOrZeroPage, Corrupt, Unreadable };
+
+EmergencyProbeResult inspectEmergencySaveFile(const fs::path& file) {
+    if (!SaveHandler::recoverPendingTransaction(file, nullptr)) {
+        return EmergencyProbeResult::Unreadable;
+    }
+    std::error_code stErr;
+    if (!fs::exists(file, stErr) || stErr) {
+        return EmergencyProbeResult::Unreadable;
+    }
+    std::error_code szErr;
+    const auto sz = fs::file_size(file, szErr);
+    if (szErr) {
+        return EmergencyProbeResult::Unreadable;
+    }
+    if (sz == 0) {
+        return EmergencyProbeResult::EmptyOrZeroPage;
+    }
+
+    std::vector<std::string> probeErrors;
+    LoadHandler probeLoader(&probeErrors);
+    try {
+        auto probedDoc = probeLoader.loadDocument(file);
+        if (!probedDoc || probedDoc->getPageCount() == 0) {
+            return EmergencyProbeResult::EmptyOrZeroPage;
+        }
+        return EmergencyProbeResult::Valid;
+    } catch (const std::exception&) {
+        if (probeLoader.isZeroPagesCleanStub()) {
+            return EmergencyProbeResult::EmptyOrZeroPage;
+        }
+        // Distinguish permission/sharing errors from corrupt payloads so transient locks never destroy recovery files.
+        FILE* fp =
+#ifdef _WIN32
+                _wfopen(file.c_str(), L"rb");
+#else
+                std::fopen(file.c_str(), "rb");
+#endif
+        if (!fp) {
+            return EmergencyProbeResult::Unreadable;
+        }
+        std::fclose(fp);
+        return EmergencyProbeResult::Corrupt;
     }
 }
 
@@ -205,8 +417,23 @@ void checkForEmergencySave(Control* control, EmergencySaveLock& emergencyLock, s
     }
 
     auto file = Util::getConfigFile("emergencysave.xopp");
+    cleanupOrphanEmergencyTempFiles(file);
 
     if (!fs::exists(file)) {
+        return;
+    }
+
+    const EmergencyProbeResult probe = inspectEmergencySaveFile(file);
+    if (probe == EmergencyProbeResult::EmptyOrZeroPage) {
+        g_message("Removing empty or zero-page emergency save \"%s\" silently.", char_cast(file.u8string().c_str()));
+        removeEmergencyFilesSilently(file);
+        return;
+    }
+    if (probe == EmergencyProbeResult::Corrupt) {
+        quarantineCorruptEmergencyFile(file);
+        return;
+    }
+    if (probe == EmergencyProbeResult::Unreadable) {
         return;
     }
 
@@ -223,18 +450,16 @@ void checkForEmergencySave(Control* control, EmergencySaveLock& emergencyLock, s
                 if (response == DELETE_FILE) {
                     deleteFile(file, ctrl->getGtkWindow());
                 } else if (response == RESTORE_FILE) {
-                    ctrl->openFileWithoutSavingTheCurrentDocument(
-                            file, false, -1, [ctrl, file, aliveToken](bool) {
-                                auto stillAlive = aliveToken.lock();
-                                if (!stillAlive || !*stillAlive) {
-                                    return;
-                                }
-                                ctrl->getDocument()->setFilepath("");
-
-                                // Todo Make sure the document is changed + ask for saving
-                                ctrl->getUndoRedoHandler()->addUndoAction(std::make_unique<EmergencySaveRestore>());
-                                deleteFile(file, ctrl->getGtkWindow());
-                            });
+                    bool keepRecoveryFile = false;
+                    const bool ok = ctrl->restoreEmergencyDocument(file, &keepRecoveryFile);
+                    if (ok) {
+                        if (!keepRecoveryFile) {
+                            removeEmergencyFilesSilently(file);
+                        }
+                    } else if (inspectEmergencySaveFile(file) == EmergencyProbeResult::Corrupt) {
+                        // Never touch the currently open document on failed restore; quarantine broken file to stop loops.
+                        quarantineCorruptEmergencyFile(file);
+                    }
                 }
             });
 }
@@ -502,7 +727,8 @@ bool ensureWindow(GApplication* application, XMPtr app_data) {
 
         app_data->win->show(nullptr);
 
-        app_data->emergencySaveLock.tryAcquire(Util::getConfigFile("emergencysave.lock"));
+        const bool lockHeld = app_data->emergencySaveLock.tryAcquire(Util::getConfigFile("emergencysave.lock"));
+        setEmergencySaveAllowed(lockHeld);
 
         if (migrateResult.status != MigrateStatus::NotNeeded) {
             XojMsgBox::showErrorToUser(app_data->control->getGtkWindow(), migrateResult.message);
@@ -865,6 +1091,19 @@ auto XournalMain::run(int argc, char** argv) -> int {
     g_application_add_option_group(G_APPLICATION(app), exportGroup);
 
     auto rv = g_application_run(G_APPLICATION(app), argc, argv);
+    setEmergencySaveAllowed(false);
+    setEmergencyDocument(nullptr);
+    if (app_data.alive) {
+        *app_data.alive = false;
+    }
+    app_data.win.reset();
+    if (app_data.control) {
+        app_data.control->clearWindowPtr();
+    }
+    app_data.control.reset();
+    app_data.emergencySaveLock.release();
+    AcademicTranslate::AcpCliClient::instance().shutdown();
+    AcademicTranslate::LocalAcademicStore::instance().shutdownForExit();
     g_object_unref(app);
     return rv;
 }

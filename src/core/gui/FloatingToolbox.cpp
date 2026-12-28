@@ -190,7 +190,28 @@ FloatingToolbox::FloatingToolbox(MainWindow* theMainWindow, GtkOverlay* overlay)
     gtk_widget_hide(this->floatingToolbox);
 }
 
-FloatingToolbox::~FloatingToolbox() { stopSnapAnimation(); }
+FloatingToolbox::~FloatingToolbox() {
+    stopSnapAnimation();
+    if (this->overlay && G_IS_OBJECT(this->overlay)) {
+        g_signal_handlers_disconnect_by_data(this->overlay, this);
+    }
+    auto disconnectRecursive = [](GtkWidget* w, gpointer target, auto& selfFn) -> void {
+        if (!w || !GTK_IS_WIDGET(w)) {
+            return;
+        }
+        g_signal_handlers_disconnect_by_data(w, target);
+        if (GTK_IS_CONTAINER(w)) {
+            GList* children = gtk_container_get_children(GTK_CONTAINER(w));
+            for (GList* it = children; it != nullptr; it = it->next) {
+                selfFn(GTK_WIDGET(it->data), target, selfFn);
+            }
+            g_list_free(children);
+        }
+    };
+    if (this->floatingToolbox && GTK_IS_WIDGET(this->floatingToolbox)) {
+        disconnectRecursive(this->floatingToolbox, this, disconnectRecursive);
+    }
+}
 
 void FloatingToolbox::stopSnapAnimation() {
     if (this->snapTickId != 0) {

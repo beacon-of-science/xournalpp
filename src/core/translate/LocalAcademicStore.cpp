@@ -1185,27 +1185,36 @@ const char* getDomainGlossaryDisplayName(const std::string& domainId) {
 }
 
 LocalAcademicStore& LocalAcademicStore::instance() {
-    static LocalAcademicStore s;
-    return s;
+    // Intentionally heap-leaked so overdue detached worker threads never race a destroyed static mutex at exit.
+    static LocalAcademicStore* s = new LocalAcademicStore();
+    return *s;
 }
 
-LocalAcademicStore::~LocalAcademicStore() {
+void LocalAcademicStore::shutdownForExit() {
     std::lock_guard<std::mutex> lk(this->mu);
+    this->shuttingDown = true;
     if (this->db) {
         sqlite3_close(this->db);
         this->db = nullptr;
     }
 }
 
+LocalAcademicStore::~LocalAcademicStore() { shutdownForExit(); }
+
 void LocalAcademicStore::ensureInitializedLocked() {
-    if (this->initialized) {
+    if (this->shuttingDown || this->initialized) {
         return;
     }
     this->initialized = true;
 
-    const fs::path dbPath = Util::getConfigFile("academic_translate_cache.sqlite3");
-    const auto u8 = dbPath.u8string();
-    const std::string dbPathStr(char_cast(u8));
+    std::string dbPathStr;
+    if (!this->dbPathOverride.empty()) {
+        dbPathStr = this->dbPathOverride;
+    } else {
+        const fs::path dbPath = Util::getConfigFile("academic_translate_cache.sqlite3");
+        const auto u8 = dbPath.u8string();
+        dbPathStr.assign(char_cast(u8));
+    }
     if (sqlite3_open_v2(dbPathStr.c_str(), &this->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) !=
         SQLITE_OK) {
         if (this->db) {
@@ -1243,7 +1252,29 @@ void LocalAcademicStore::ensureInitializedLocked() {
             "  norm_path TEXT PRIMARY KEY,"
             "  mode INTEGER NOT NULL,"
             "  updated_at INTEGER"
-            ");";
+            ");"
+            "CREATE TABLE IF NOT EXISTS ai_chat_threads ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  doc_key TEXT NOT NULL,"
+            "  doc_name TEXT NOT NULL,"
+            "  page_num INTEGER NOT NULL DEFAULT 0,"
+            "  title TEXT NOT NULL,"
+            "  provider_badge TEXT NOT NULL DEFAULT '',"
+            "  preview_snippet TEXT NOT NULL DEFAULT '',"
+            "  turn_count INTEGER NOT NULL DEFAULT 0,"
+            "  updated_at INTEGER NOT NULL"
+            ");"
+            "CREATE TABLE IF NOT EXISTS ai_chat_turns ("
+            "  thread_id INTEGER NOT NULL,"
+            "  seq INTEGER NOT NULL,"
+            "  role TEXT NOT NULL,"
+            "  body_text TEXT NOT NULL,"
+            "  display_text TEXT NOT NULL,"
+            "  had_image INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (thread_id, seq)"
+            ");"
+            "CREATE INDEX IF NOT EXISTS idx_ai_threads_doc_time ON ai_chat_threads(doc_key, updated_at DESC);"
+            "CREATE INDEX IF NOT EXISTS idx_ai_threads_time ON ai_chat_threads(updated_at DESC);";
     char* err = nullptr;
     sqlite3_exec(this->db, kSchemaSql, nullptr, nullptr, &err);
     if (err) sqlite3_free(err);
@@ -1529,6 +1560,467 @@ void LocalAcademicStore::saveFileWorkspaceMode(const std::string& rawPath, int m
     sqlite3_bind_int(stmt, 2, mode);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+}
+
+namespace {
+
+std::string utf8SafePrefixTruncate(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) {
+        return s;
+    }
+    size_t pos = maxBytes;
+    while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0U) == 0x80U) {
+        --pos;
+    }
+    return s.substr(0, pos);
+}
+
+bool isBlankText(const std::string& s) {
+    for (unsigned char c: s) {
+        if (!std::isspace(c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string makeAiPreviewSnippet(const std::string& raw, size_t maxBytes) {
+    std::string out;
+    out.reserve(std::min(raw.size(), maxBytes + 8));
+    bool prevSpace = true;
+    for (size_t i = 0; i < raw.size() && out.size() < maxBytes + 16; ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!prevSpace) {
+                out.push_back(' ');
+                prevSpace = true;
+            }
+            continue;
+        }
+        if (c == '|' || c == '#' || c == '*' || c == '`') {
+            if (!prevSpace) {
+                out.push_back(' ');
+                prevSpace = true;
+            }
+            continue;
+        }
+        out.push_back(static_cast<char>(c));
+        prevSpace = false;
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    if (out.size() > maxBytes) {
+        out = utf8SafePrefixTruncate(out, maxBytes) + "…";
+    }
+    return out;
+}
+
+std::string colTextToString(sqlite3_stmt* stmt, int col) {
+    const unsigned char* p = sqlite3_column_text(stmt, col);
+    if (!p) {
+        return {};
+    }
+    const int n = sqlite3_column_bytes(stmt, col);
+    return std::string(reinterpret_cast<const char*>(p), static_cast<size_t>(std::max(0, n)));
+}
+
+}  // namespace
+
+void LocalAcademicStore::setDatabasePathForTest(const std::string& dbPath) {
+    std::lock_guard<std::mutex> lk(this->mu);
+    if (this->db) {
+        sqlite3_close(this->db);
+        this->db = nullptr;
+    }
+    this->dbPathOverride = dbPath;
+    this->shuttingDown = false;
+    this->initialized = false;
+}
+
+int64_t LocalAcademicStore::upsertAiThread(int64_t existingId, const std::string& docKey, const std::string& docName,
+                                           int pageNum1Based, const std::string& title,
+                                           const std::string& providerBadge, const std::vector<AiChatTurn>& turns) {
+    // Never archive empty or user-only incomplete threads without an assistant answer.
+    std::string lastAssistantText;
+    for (auto it = turns.rbegin(); it != turns.rend(); ++it) {
+        if (it->role == "assistant" && !isBlankText(it->text)) {
+            lastAssistantText = it->text;
+            break;
+        }
+    }
+    if (lastAssistantText.empty()) {
+        return 0;
+    }
+
+    const std::string safeDocKey = docKey.empty() ? "untitled" : docKey;
+    const std::string safeDocName = docName.empty() ? "未命名文档" : docName;
+    const std::string safeTitle =
+            isBlankText(title) ? makeAiPreviewSnippet(lastAssistantText, 54) : utf8SafePrefixTruncate(title, 96);
+    const std::string safeBadge = utf8SafePrefixTruncate(providerBadge, 64);
+    const std::string preview = makeAiPreviewSnippet(lastAssistantText, 140);
+    const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return 0;
+    }
+
+    auto execSql = [&](const char* sql) -> bool {
+        char* err = nullptr;
+        const int rc = sqlite3_exec(this->db, sql, nullptr, nullptr, &err);
+        if (err) sqlite3_free(err);
+        return rc == SQLITE_OK;
+    };
+
+    if (!execSql("BEGIN IMMEDIATE;")) {
+        return 0;
+    }
+
+    int64_t targetId = 0;
+    bool updatedExisting = false;
+    if (existingId > 0) {
+        sqlite3_stmt* upd = nullptr;
+        const char* kUpdSql =
+                "UPDATE ai_chat_threads SET doc_key=?1, doc_name=?2, page_num=?3, title=?4, "
+                "provider_badge=?5, preview_snippet=?6, turn_count=?7, updated_at=?8 WHERE id=?9;";
+        if (sqlite3_prepare_v2(this->db, kUpdSql, -1, &upd, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return 0;
+        }
+        sqlite3_bind_text(upd, 1, safeDocKey.c_str(), static_cast<int>(safeDocKey.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(upd, 2, safeDocName.c_str(), static_cast<int>(safeDocName.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_int(upd, 3, std::max(0, pageNum1Based));
+        sqlite3_bind_text(upd, 4, safeTitle.c_str(), static_cast<int>(safeTitle.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(upd, 5, safeBadge.c_str(), static_cast<int>(safeBadge.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(upd, 6, preview.c_str(), static_cast<int>(preview.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_int64(upd, 7, static_cast<sqlite3_int64>(turns.size()));
+        sqlite3_bind_int64(upd, 8, nowSec);
+        sqlite3_bind_int64(upd, 9, existingId);
+        const int rc = sqlite3_step(upd);
+        sqlite3_finalize(upd);
+        if (rc != SQLITE_DONE) {
+            // Distinguish UPDATE error from missing row: never fall through to INSERT on SQL error.
+            execSql("ROLLBACK;");
+            return 0;
+        }
+        if (sqlite3_changes(this->db) > 0) {
+            targetId = existingId;
+            updatedExisting = true;
+        }
+    }
+
+    if (!updatedExisting) {
+        sqlite3_stmt* ins = nullptr;
+        const char* kInsSql =
+                "INSERT INTO ai_chat_threads (doc_key, doc_name, page_num, title, provider_badge, "
+                "preview_snippet, turn_count, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);";
+        if (sqlite3_prepare_v2(this->db, kInsSql, -1, &ins, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return 0;
+        }
+        sqlite3_bind_text(ins, 1, safeDocKey.c_str(), static_cast<int>(safeDocKey.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins, 2, safeDocName.c_str(), static_cast<int>(safeDocName.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_int(ins, 3, std::max(0, pageNum1Based));
+        sqlite3_bind_text(ins, 4, safeTitle.c_str(), static_cast<int>(safeTitle.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins, 5, safeBadge.c_str(), static_cast<int>(safeBadge.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins, 6, preview.c_str(), static_cast<int>(preview.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_int64(ins, 7, static_cast<sqlite3_int64>(turns.size()));
+        sqlite3_bind_int64(ins, 8, nowSec);
+        const int rc = sqlite3_step(ins);
+        sqlite3_finalize(ins);
+        if (rc != SQLITE_DONE) {
+            execSql("ROLLBACK;");
+            return 0;
+        }
+        targetId = sqlite3_last_insert_rowid(this->db);
+    }
+
+    // Rewrite turns cleanly for targetId (never persist raw base64 image payloads).
+    sqlite3_stmt* delTurns = nullptr;
+    if (sqlite3_prepare_v2(this->db, "DELETE FROM ai_chat_turns WHERE thread_id=?1;", -1, &delTurns, nullptr) !=
+        SQLITE_OK) {
+        execSql("ROLLBACK;");
+        return 0;
+    }
+    sqlite3_bind_int64(delTurns, 1, targetId);
+    const int delRc = sqlite3_step(delTurns);
+    sqlite3_finalize(delTurns);
+    if (delRc != SQLITE_DONE) {
+        execSql("ROLLBACK;");
+        return 0;
+    }
+
+    sqlite3_stmt* insTurn = nullptr;
+    const char* kInsTurnSql =
+            "INSERT INTO ai_chat_turns (thread_id, seq, role, body_text, display_text, had_image) "
+            "VALUES (?1, ?2, ?3, ?4, ?5, ?6);";
+    if (sqlite3_prepare_v2(this->db, kInsTurnSql, -1, &insTurn, nullptr) != SQLITE_OK) {
+        execSql("ROLLBACK;");
+        return 0;
+    }
+    for (size_t i = 0; i < turns.size(); ++i) {
+        const auto& t = turns[i];
+        const std::string body = utf8SafePrefixTruncate(t.text, 65536);
+        const std::string disp = utf8SafePrefixTruncate(t.displayText, 1024);
+        const int hadImg = (!t.imagePngBase64.empty() || t.hadImageAttachment) ? 1 : 0;
+        sqlite3_reset(insTurn);
+        sqlite3_clear_bindings(insTurn);
+        sqlite3_bind_int64(insTurn, 1, targetId);
+        sqlite3_bind_int64(insTurn, 2, static_cast<sqlite3_int64>(i));
+        sqlite3_bind_text(insTurn, 3, t.role.c_str(), static_cast<int>(t.role.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(insTurn, 4, body.c_str(), static_cast<int>(body.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_text(insTurn, 5, disp.c_str(), static_cast<int>(disp.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_int(insTurn, 6, hadImg);
+        if (sqlite3_step(insTurn) != SQLITE_DONE) {
+            sqlite3_finalize(insTurn);
+            execSql("ROLLBACK;");
+            return 0;
+        }
+    }
+    sqlite3_finalize(insTurn);
+
+    // Enforce hard row cap (120 threads) and prune orphan turns atomically.
+    if (!updatedExisting) {
+        sqlite3_stmt* prune = nullptr;
+        const char* kPruneSql =
+                "DELETE FROM ai_chat_threads WHERE id NOT IN ("
+                "  SELECT id FROM ai_chat_threads ORDER BY updated_at DESC, id DESC LIMIT ?1"
+                ");";
+        if (sqlite3_prepare_v2(this->db, kPruneSql, -1, &prune, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return 0;
+        }
+        sqlite3_bind_int64(prune, 1, static_cast<sqlite3_int64>(MAX_SAVED_AI_THREADS));
+        const int pruneRc = sqlite3_step(prune);
+        sqlite3_finalize(prune);
+        if (pruneRc != SQLITE_DONE) {
+            execSql("ROLLBACK;");
+            return 0;
+        }
+        if (!execSql("DELETE FROM ai_chat_turns WHERE thread_id NOT IN (SELECT id FROM ai_chat_threads);")) {
+            execSql("ROLLBACK;");
+            return 0;
+        }
+    }
+
+    if (!execSql("COMMIT;")) {
+        execSql("ROLLBACK;");
+        return 0;
+    }
+    return targetId;
+}
+
+std::vector<AiSavedThreadSummary> LocalAcademicStore::listAiThreads(const std::string& docKeyFilter, size_t limit) {
+    std::vector<AiSavedThreadSummary> out;
+    const size_t safeLimit = std::clamp<size_t>(limit, 1, 200);
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return out;
+    }
+    sqlite3_stmt* stmt = nullptr;
+    const bool filtered = !docKeyFilter.empty();
+    const char* sql = filtered
+                              ? "SELECT id, doc_key, doc_name, page_num, title, provider_badge, "
+                                "preview_snippet, turn_count, updated_at "
+                                "FROM ai_chat_threads WHERE doc_key=?1 "
+                                "ORDER BY updated_at DESC, id DESC LIMIT ?2;"
+                              : "SELECT id, doc_key, doc_name, page_num, title, provider_badge, "
+                                "preview_snippet, turn_count, updated_at "
+                                "FROM ai_chat_threads "
+                                "ORDER BY updated_at DESC, id DESC LIMIT ?1;";
+    if (sqlite3_prepare_v2(this->db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return out;
+    }
+    if (filtered) {
+        sqlite3_bind_text(stmt, 1, docKeyFilter.c_str(), static_cast<int>(docKeyFilter.size()), SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(safeLimit));
+    } else {
+        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(safeLimit));
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        AiSavedThreadSummary s;
+        s.id = sqlite3_column_int64(stmt, 0);
+        s.docKey = colTextToString(stmt, 1);
+        s.docName = colTextToString(stmt, 2);
+        s.pageNum1Based = sqlite3_column_int(stmt, 3);
+        s.title = colTextToString(stmt, 4);
+        s.providerBadge = colTextToString(stmt, 5);
+        s.previewSnippet = colTextToString(stmt, 6);
+        s.turnCount = static_cast<size_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(stmt, 7)));
+        s.updatedAtEpochSec = sqlite3_column_int64(stmt, 8);
+        out.push_back(std::move(s));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+std::optional<AiSavedThreadRecord> LocalAcademicStore::loadAiThread(int64_t threadId) {
+    if (threadId <= 0) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return std::nullopt;
+    }
+    AiSavedThreadRecord rec;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        const char* sql =
+                "SELECT id, doc_key, doc_name, page_num, title, provider_badge, "
+                "preview_snippet, turn_count, updated_at "
+                "FROM ai_chat_threads WHERE id=?1 LIMIT 1;";
+        if (sqlite3_prepare_v2(this->db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+            return std::nullopt;
+        }
+        sqlite3_bind_int64(stmt, 1, threadId);
+        if (sqlite3_step(stmt) != SQLITE_ROW) {
+            sqlite3_finalize(stmt);
+            return std::nullopt;
+        }
+        rec.meta.id = sqlite3_column_int64(stmt, 0);
+        rec.meta.docKey = colTextToString(stmt, 1);
+        rec.meta.docName = colTextToString(stmt, 2);
+        rec.meta.pageNum1Based = sqlite3_column_int(stmt, 3);
+        rec.meta.title = colTextToString(stmt, 4);
+        rec.meta.providerBadge = colTextToString(stmt, 5);
+        rec.meta.previewSnippet = colTextToString(stmt, 6);
+        rec.meta.turnCount = static_cast<size_t>(std::max<sqlite3_int64>(0, sqlite3_column_int64(stmt, 7)));
+        rec.meta.updatedAtEpochSec = sqlite3_column_int64(stmt, 8);
+        sqlite3_finalize(stmt);
+    }
+    {
+        sqlite3_stmt* stmt = nullptr;
+        const char* sql =
+                "SELECT role, body_text, display_text, had_image "
+                "FROM ai_chat_turns WHERE thread_id=?1 ORDER BY seq ASC;";
+        if (sqlite3_prepare_v2(this->db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+            return std::nullopt;
+        }
+        sqlite3_bind_int64(stmt, 1, threadId);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            AiChatTurn t;
+            t.role = colTextToString(stmt, 0);
+            t.text = colTextToString(stmt, 1);
+            t.displayText = colTextToString(stmt, 2);
+            t.hadImageAttachment = (sqlite3_column_int(stmt, 3) != 0);
+            rec.turns.push_back(std::move(t));
+        }
+        sqlite3_finalize(stmt);
+    }
+    return rec;
+}
+
+bool LocalAcademicStore::deleteAiThread(int64_t threadId) {
+    if (threadId <= 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return false;
+    }
+    auto execSql = [&](const char* sql) -> bool {
+        char* err = nullptr;
+        const int rc = sqlite3_exec(this->db, sql, nullptr, nullptr, &err);
+        if (err) sqlite3_free(err);
+        return rc == SQLITE_OK;
+    };
+    if (!execSql("BEGIN IMMEDIATE;")) {
+        return false;
+    }
+    sqlite3_stmt* delTurns = nullptr;
+    if (sqlite3_prepare_v2(this->db, "DELETE FROM ai_chat_turns WHERE thread_id=?1;", -1, &delTurns, nullptr) !=
+        SQLITE_OK) {
+        execSql("ROLLBACK;");
+        return false;
+    }
+    sqlite3_bind_int64(delTurns, 1, threadId);
+    const int delTurnsRc = sqlite3_step(delTurns);
+    sqlite3_finalize(delTurns);
+    if (delTurnsRc != SQLITE_DONE) {
+        execSql("ROLLBACK;");
+        return false;
+    }
+    int changed = 0;
+    sqlite3_stmt* delHdr = nullptr;
+    if (sqlite3_prepare_v2(this->db, "DELETE FROM ai_chat_threads WHERE id=?1;", -1, &delHdr, nullptr) != SQLITE_OK) {
+        execSql("ROLLBACK;");
+        return false;
+    }
+    sqlite3_bind_int64(delHdr, 1, threadId);
+    const int delHdrRc = sqlite3_step(delHdr);
+    if (delHdrRc == SQLITE_DONE) {
+        changed = sqlite3_changes(this->db);
+    }
+    sqlite3_finalize(delHdr);
+    if (delHdrRc != SQLITE_DONE) {
+        execSql("ROLLBACK;");
+        return false;
+    }
+    if (!execSql("COMMIT;")) {
+        execSql("ROLLBACK;");
+        return false;
+    }
+    return changed > 0;
+}
+
+void LocalAcademicStore::clearAiThreads(const std::string& docKeyFilter) {
+    std::lock_guard<std::mutex> lk(this->mu);
+    ensureInitializedLocked();
+    if (!this->db) {
+        return;
+    }
+    auto execSql = [&](const char* sql) -> bool {
+        char* err = nullptr;
+        const int rc = sqlite3_exec(this->db, sql, nullptr, nullptr, &err);
+        if (err) sqlite3_free(err);
+        return rc == SQLITE_OK;
+    };
+    if (!execSql("BEGIN IMMEDIATE;")) {
+        return;
+    }
+    if (docKeyFilter.empty()) {
+        if (!execSql("DELETE FROM ai_chat_turns;") || !execSql("DELETE FROM ai_chat_threads;")) {
+            execSql("ROLLBACK;");
+            return;
+        }
+    } else {
+        sqlite3_stmt* delTurns = nullptr;
+        if (sqlite3_prepare_v2(this->db,
+                               "DELETE FROM ai_chat_turns WHERE thread_id IN "
+                               "(SELECT id FROM ai_chat_threads WHERE doc_key=?1);",
+                               -1, &delTurns, nullptr) != SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return;
+        }
+        sqlite3_bind_text(delTurns, 1, docKeyFilter.c_str(), static_cast<int>(docKeyFilter.size()), SQLITE_TRANSIENT);
+        const int delTurnsRc = sqlite3_step(delTurns);
+        sqlite3_finalize(delTurns);
+        if (delTurnsRc != SQLITE_DONE) {
+            execSql("ROLLBACK;");
+            return;
+        }
+        sqlite3_stmt* delHdr = nullptr;
+        if (sqlite3_prepare_v2(this->db, "DELETE FROM ai_chat_threads WHERE doc_key=?1;", -1, &delHdr, nullptr) !=
+            SQLITE_OK) {
+            execSql("ROLLBACK;");
+            return;
+        }
+        sqlite3_bind_text(delHdr, 1, docKeyFilter.c_str(), static_cast<int>(docKeyFilter.size()), SQLITE_TRANSIENT);
+        const int delHdrRc = sqlite3_step(delHdr);
+        sqlite3_finalize(delHdr);
+        if (delHdrRc != SQLITE_DONE) {
+            execSql("ROLLBACK;");
+            return;
+        }
+    }
+    if (!execSql("COMMIT;")) {
+        execSql("ROLLBACK;");
+    }
 }
 
 std::string LocalAcademicStore::extractCleanTermMeaning(const std::string& wordOrPhrase, const std::string& domain,

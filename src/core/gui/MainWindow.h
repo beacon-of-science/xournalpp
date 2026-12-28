@@ -181,6 +181,8 @@ public:
     RightAiLayoutTier getRightAiLayoutTier() const { return rightAiLayoutTier; }
     RightAiLayoutTier computeAiLayoutTierForWidth(int winW) const;
     void syncRightAiResponsiveLayout(bool immediate = false);
+    void clampRightAiPanedPosition();
+    void ensureRightAiDrawerHealthyWidth();
     void notifyDocumentChanged();
     GtkWidget* getRightAiOverlayBox() const { return rightAiOverlayBox; }
     GtkWidget* getWinXournal() const { return winXournal; }
@@ -414,6 +416,7 @@ private:
     GtkWidget* rightAiPanelWidget = nullptr;
     bool rightAiDrawerVisible = false;
     bool rightAiPanedInitDone = false;
+    bool clampingRightAiPaned = false;
     RightAiLayoutTier rightAiLayoutTier = RightAiLayoutTier::SplitDualSidebar;
     bool preAiSidebarSaved = false;
     bool preAiSidebarWasVisible = false;

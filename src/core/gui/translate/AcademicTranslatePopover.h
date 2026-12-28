@@ -151,6 +151,25 @@ private:
     bool currentProviderSupportsVision() const;
     void syncAiInkToggleButtonUi();
     void submitAiPromptFromUi();
+    std::string getAiPromptText() const;
+    void clearAiPromptText();
+    void focusAiPromptInput();
+    void setAiPromptPlaceholder(const char* text);
+    void updateAiPromptHeight();
+    void updateAiPromptPlaceholderVisibility();
+    bool archiveOrSyncCurrentAiThread();
+    void flushPendingArchiveRetries();
+    void stagePendingArchiveRetry(uint64_t clientKey, int64_t existingId, const std::string& docKey,
+                                  const std::string& docName, int pageNum1Based, const std::string& title,
+                                  const std::string& providerBadge,
+                                  const std::vector<AcademicTranslate::AiChatTurn>& turns);
+    std::string computeActiveDocDisplayName() const;
+    std::string deriveActiveThreadTitle() const;
+    void buildAiHistoryPage(GtkWidget* refWin);
+    void refreshAiHistoryList();
+    void openAiHistoryView(bool show);
+    void openSavedAiThread(int64_t threadId);
+    void dismissPanelForRegionCaptureIfBlocking();
     void refreshOcrCardUi();
     std::string renderOcrRegionPng(const PageRef& targetPage, const XojPdfRectangle& anchorRect) const;
     void startIndependentOcr(size_t pageIdx, size_t pdfPageNr, const std::string& pngBase64,
@@ -199,12 +218,30 @@ private:
         std::set<size_t> analyzedPages1Based;
     };
 
+    struct PendingArchiveRetry {
+        uint64_t clientKey = 0;
+        int64_t existingId = 0;
+        std::string docKey;
+        std::string docName;
+        int pageNum1Based = 0;
+        std::string title;
+        std::string providerBadge;
+        std::vector<AcademicTranslate::AiChatTurn> turns;
+    };
+
     PanelMode panelMode = PanelMode::Translate;
     bool aiStreaming = false;
     bool aiConfigOpen = false;
+    bool aiHistoryOpen = false;
+    bool aiHistoryAllDocs = false;
+    bool aiHistoryDirtyForArchive = false;
     bool aiEditingConfig = false;
     bool aiAdvancedOpen = false;
     bool aiKeyVisible = false;
+    int64_t activeAiThreadId = 0;
+    uint64_t nextAiThreadClientKey = 1;
+    uint64_t activeAiThreadClientKey = 1;
+    std::string activeDocDisplayName;
     std::string lastShownAiProvider;
     std::string draftHttpBase;
     std::string draftHttpTextModel;
@@ -218,7 +255,9 @@ private:
     bool dockedClosing = false;
     int responsiveTierInt = 0;
     uint64_t docSwitchEpoch = 0;
+    uint64_t aiSessionEpoch = 0;
     uint64_t untitledDocSeq = 1;
+    std::vector<PendingArchiveRetry> pendingArchiveRetries;
     std::string activeDocSessionKey;
     std::unordered_map<std::string, PerDocAiSession> savedDocSessions;
     std::vector<std::string> savedDocOrder;
@@ -300,6 +339,7 @@ private:
     GtkWidget* sourceMetaLabel = nullptr;
     GtkWidget* btnModeChip = nullptr;
     GtkWidget* btnAiProviderChip = nullptr;
+    GtkWidget* btnAiHistory = nullptr;
     GtkWidget* aiProviderChipLabel = nullptr;
     GtkWidget* aiProviderChipIcon = nullptr;
     GtkWidget* btnFontScale = nullptr;
@@ -379,9 +419,26 @@ private:
 
     GtkWidget* aiInputRow = nullptr;
     GtkWidget* aiInkToggleBtn = nullptr;
-    GtkWidget* aiPromptEntry = nullptr;
+    GtkWidget* aiPromptWrap = nullptr;
+    GtkWidget* aiPromptScroll = nullptr;
+    GtkWidget* aiPromptView = nullptr;
+    GtkTextBuffer* aiPromptBuffer = nullptr;
+    GtkWidget* aiPromptPlaceholderLbl = nullptr;
+    bool aiPromptImePreeditActive = false;
+    bool updatingAiPromptHeight = false;
+    int lastAiPromptReqH = 0;
+    int lastAiPromptAllocW = 0;
     GtkWidget* aiSendStopBtn = nullptr;
     std::unique_ptr<AcademicTranslate::InkPromptPad> inkPromptPad;
+
+    // --- AI History page widgets ---
+    GtkWidget* aiHistoryBox = nullptr;
+    GtkWidget* aiHistoryScopeDocBtn = nullptr;
+    GtkWidget* aiHistoryScopeAllBtn = nullptr;
+    GtkWidget* aiHistoryClearBtn = nullptr;
+    GtkWidget* aiHistoryScroll = nullptr;
+    GtkWidget* aiHistoryListBox = nullptr;
+    GtkWidget* aiHistoryEmptyLabel = nullptr;
 
     GtkWidget* aiFooterBox = nullptr;
     GtkWidget* aiCopyBtn = nullptr;

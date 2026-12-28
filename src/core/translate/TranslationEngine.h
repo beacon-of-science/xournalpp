@@ -64,6 +64,7 @@ struct AiChatTurn {
     std::string text;            // Full payload sent to the model API (may include document digest/context)
     std::string displayText;     // Optional concise text shown in UI transcript bubble (falls back to `text`)
     std::string imagePngBase64;  // Optional PNG base64 (PDF + handwriting overlay)
+    bool hadImageAttachment = false;  // True when turn originally had a vision snapshot (persisted without base64 bloat)
 };
 
 struct AiChatRequest {

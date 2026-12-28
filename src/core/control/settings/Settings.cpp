@@ -117,7 +117,8 @@ void Settings::loadDefault() {
     this->menubarVisible = false;
 
     this->autoloadMostRecent = false;
-    this->autoloadPdfXoj = true;
+    this->autoloadPdfXoj = false;
+    this->studioAutoloadPdfMigrated = true;
 
     this->stylusCursorType = STYLUS_CURSOR_DOT;
     this->eraserVisibility = ERASER_VISIBILITY_ALWAYS;
@@ -520,6 +521,8 @@ void Settings::parseItem(xmlDocPtr doc, xmlNodePtr cur) {
         this->autoloadMostRecent = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("autoloadPdfXoj")) == 0) {
         this->autoloadPdfXoj = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
+    } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("studioAutoloadPdfMigrated")) == 0) {
+        this->studioAutoloadPdfMigrated = xmlStrcmp(value, reinterpret_cast<const xmlChar*>("true")) == 0;
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("stylusCursorType")) == 0) {
         this->stylusCursorType = stylusCursorTypeFromString(reinterpret_cast<const char*>(value));
     } else if (xmlStrcmp(name, reinterpret_cast<const xmlChar*>("eraserVisibility")) == 0) {
@@ -1003,6 +1006,7 @@ void Settings::loadButtonConfig() {
 
 auto Settings::load() -> bool {
     xmlKeepBlanksDefault(0);
+    this->studioAutoloadPdfMigrated = false;
 
     if (!fs::exists(loadPath)) {
         g_warning("Settings file %s does not exist. Regenerating. ", loadPath.string().c_str());
@@ -1041,6 +1045,11 @@ auto Settings::load() -> bool {
     }
 
     xmlFreeDoc(doc);
+
+    if (!this->studioAutoloadPdfMigrated) {
+        this->autoloadPdfXoj = false;
+        this->studioAutoloadPdfMigrated = true;
+    }
 
     // Migrate legacy API-key providers to zero-key smart_free (Edge + local model/glossary); allow zero-key local_acp
     if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free" &&
@@ -1491,6 +1500,7 @@ void Settings::save() {
 
     SAVE_BOOL_PROP(autoloadMostRecent);
     SAVE_BOOL_PROP(autoloadPdfXoj);
+    SAVE_BOOL_PROP(studioAutoloadPdfMigrated);
     saveProperty("defaultSaveName", defaultSaveName.empty() ? "" : char_cast(defaultSaveName.c_str()), root);
     saveProperty("defaultPdfExportName", defaultPdfExportName.empty() ? "" : char_cast(defaultPdfExportName.c_str()),
                  root);

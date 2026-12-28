@@ -88,6 +88,8 @@ public:
     bool isXmlDeclaredAttachedPdf() const;
     /// True if an XML-declared attached PDF existed on disk / in archive but failed to load cleanly.
     bool isAttachedPdfLoadFailed() const;
+    /// True if a cleanly parsed <xournal> document had zero pages (typed signal, no exception substring matching).
+    bool isZeroPagesCleanStub() const;
 
     /** @return The name of the PDF background in case it was not found */
     const fs::path& getMissingPdfFilename() const;
@@ -235,6 +237,7 @@ private:
     bool attachedPdfMissing;
     bool xmlDeclaredAttachedPdf;
     bool attachedPdfLoadFailed;
+    bool zeroPagesCleanStub = false;
     bool pdfFilenameParsed;
 
     std::u8string creator;

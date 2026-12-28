@@ -112,6 +112,10 @@ using std::string;
 
 namespace {
 #ifdef _WIN32
+LPARAM stripWin32ImeCompositionWindowFlag(LPARAM lParam) {
+    return lParam & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW);
+}
+
 struct Win32SubclassEntry {
     WNDPROC origProc = nullptr;
     MainWindow* win = nullptr;
@@ -1294,6 +1298,13 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
         win->hideSnapLayoutFlyout();
     }
 
+    // GTK3 Win32 draws inline IME preedit inside GtkEntry/GtkTextView via GtkIMContextIME;
+    // suppress Windows' legacy default floating composition window so it never spawns a
+    // second dashed preedit strip that wraps to the far left edge of the monitor (x=0).
+    if (msg == WM_IME_SETCONTEXT) {
+        lParam = stripWin32ImeCompositionWindowFlag(lParam);
+    }
+
     if (msg == WM_DPICHANGED && lParam != 0 && win) {
         const auto* suggested = reinterpret_cast<const RECT*>(lParam);
         SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
@@ -2357,15 +2368,37 @@ GMenuModel* MainWindow::getMenuModel() const { return menubar->getModel(); }
 
 MainWindow::~MainWindow() {
     this->isDestroying = true;
+    if (this->aliveToken) {
+        *this->aliveToken = false;
+    }
     if (this->control) {
         this->control->cancelEyedropper();
     }
     ToolButton::setActiveDashProvider(nullptr);
     ToolButton::setStationeryColorProvider(nullptr);
     ToolButton::setThicknessPreviewProvider(nullptr);
+    // Disconnect signals referencing `this` / `this->control` before any member or GTK subtree tears down.
+    auto disconnectFor = [this](GtkWidget* w) {
+        if (w && GTK_IS_WIDGET(w)) {
+            g_signal_handlers_disconnect_by_data(w, this);
+        }
+    };
     if (this->window) {
+        if (GtkSettings* gs = gtk_widget_get_settings(this->window)) {
+            g_signal_handlers_disconnect_by_data(gs, this);
+        }
+        g_signal_handlers_disconnect_by_data(this->window, this);
+        if (this->control) {
+            g_signal_handlers_disconnect_by_data(this->window, this->control);
+        }
         g_object_set_data(G_OBJECT(this->window), "xopp-control", nullptr);
     }
+    disconnectFor(this->rightAiPaned);
+    disconnectFor(GTK_WIDGET(this->canvasOverlayWidget));
+    disconnectFor(this->modeSegmentArea);
+    disconnectFor(this->modeSegmentEventBox);
+    disconnectFor(this->miniInkEventBox);
+    disconnectFor(this->winXournal);
     uninstallWin32BorderlessSubclass();
     if (this->darkPopupCssProvider) {
         GdkScreen* screen = this->window ? gtk_widget_get_screen(this->window) : gdk_screen_get_default();
@@ -2441,9 +2474,6 @@ MainWindow::~MainWindow() {
     stopThemeGlyphAnimation();
     stopToolToastAnimation();
     stopModalSheetAnimation();
-    if (this->aliveToken) {
-        *this->aliveToken = false;
-    }
     if (this->btnHeaderAiLongPressTimerId != 0) {
         g_source_remove(this->btnHeaderAiLongPressTimerId);
         this->btnHeaderAiLongPressTimerId = 0;
@@ -2461,9 +2491,12 @@ MainWindow::~MainWindow() {
         this->translatePopover->prepareForShutdown();
         this->translatePopover.reset();
     }
+    this->rightAiPanelWidget = nullptr;
     this->lassoAiPillBox = nullptr;
     this->pdfFloatingToolBox.reset();
     this->floatingHud.reset();
+    // Destroy the GTK window while MainWindow's own members are still alive (GladeGui::~GladeGui is then a no-op).
+    this->destroyWindow();
 }
 
 struct ThemeProperties {
@@ -2767,6 +2800,34 @@ void MainWindow::initXournalWidget() {
     gtk_style_context_add_class(gtk_widget_get_style_context(this->rightAiDrawerBox), "right-ai-drawer");
     gtk_widget_set_size_request(this->rightAiDrawerBox, StudioDpi::dp(340.0, this->window), -1);
     gtk_paned_pack2(GTK_PANED(this->rightAiPaned), this->rightAiDrawerBox, FALSE, FALSE);
+    g_signal_connect(this->rightAiPaned, "notify::position",
+                     G_CALLBACK(+[](GObject*, GParamSpec*, gpointer selfPtr) {
+                         if (auto* self = static_cast<MainWindow*>(selfPtr)) {
+                             self->clampRightAiPanedPosition();
+                         }
+                     }),
+                     this);
+    g_signal_connect(this->rightAiPaned, "size-allocate",
+                     G_CALLBACK(+[](GtkWidget*, GtkAllocation*, gpointer selfPtr) {
+                         if (auto* self = static_cast<MainWindow*>(selfPtr)) {
+                             self->clampRightAiPanedPosition();
+                         }
+                     }),
+                     this);
+    g_signal_connect(this->rightAiPaned, "button-press-event",
+                     G_CALLBACK(+[](GtkWidget* paned, GdkEventButton* ev, gpointer) -> gboolean {
+                         if (!ev || !paned) {
+                             return FALSE;
+                         }
+                         GdkDevice* dev = gdk_event_get_source_device(reinterpret_cast<const GdkEvent*>(ev));
+                         if (dev && gdk_device_get_source(dev) == GDK_SOURCE_TOUCHSCREEN &&
+                             ev->window != gtk_widget_get_window(paned)) {
+                             // Swallow touchscreen palm presses on the GtkPaned handle window.
+                             return TRUE;
+                         }
+                         return FALSE;
+                     }),
+                     this);
     gtk_widget_show(this->rightAiPaned);
     gtk_widget_set_no_show_all(this->rightAiDrawerBox, TRUE);
     gtk_widget_hide(this->rightAiDrawerBox);
@@ -5205,6 +5266,96 @@ void MainWindow::syncRightAiResponsiveLayout(bool immediate) {
         this->translatePopover->onResponsiveTierChanged(static_cast<int>(tier));
     }
     syncLassoAiActionBar();
+}
+
+void MainWindow::clampRightAiPanedPosition() {
+    if (this->isDestroying || this->clampingRightAiPaned || !this->rightAiPaned || !this->rightAiDrawerVisible ||
+        this->rightAiAnimating || this->rightAiClosingAnim) {
+        return;
+    }
+    if (this->rightAiLayoutTier != RightAiLayoutTier::SplitDualSidebar &&
+        this->rightAiLayoutTier != RightAiLayoutTier::SplitAutoCollapseLeft) {
+        return;
+    }
+    const int innerHandle = queryPanedHandleSize(this->rightAiPaned);
+    int availW = gtk_widget_get_allocated_width(this->rightAiPaned) - innerHandle;
+    if (availW <= 100) {
+        availW = computeExpectedRightAiPanedAvailWidth(g_get_monotonic_time());
+    }
+    if (availW <= StudioDpi::dp(480.0, this->window)) {
+        return;
+    }
+
+    const int minDrawerW = StudioDpi::dp(320.0, this->window);
+    const int maxDrawerW = std::clamp(static_cast<int>(availW * 0.48), StudioDpi::dp(340.0, this->window),
+                                      StudioDpi::dp(560.0, this->window));
+    const int minCanvasW = std::min(StudioDpi::dp(380.0, this->window),
+                                    std::max(220, availW - StudioDpi::dp(340.0, this->window)));
+    const int minPos = std::max(minCanvasW, availW - maxDrawerW);
+    const int maxPos = std::max(minPos, availW - minDrawerW);
+
+    const int curPos = gtk_paned_get_position(GTK_PANED(this->rightAiPaned));
+    const int clampedPos = std::clamp(curPos, minPos, maxPos);
+    if (curPos != clampedPos) {
+        this->clampingRightAiPaned = true;
+        gtk_paned_set_position(GTK_PANED(this->rightAiPaned), clampedPos);
+        this->clampingRightAiPaned = false;
+    }
+    const int visDrawerW = std::max(0, availW - clampedPos);
+    this->rightAiSplitCurVisW = visDrawerW;
+    this->rightAiSplitTargetW = visDrawerW;
+}
+
+void MainWindow::ensureRightAiDrawerHealthyWidth() {
+    if (this->isDestroying || !this->rightAiPaned || !this->rightAiDrawerVisible || this->rightAiAnimating ||
+        this->rightAiClosingAnim) {
+        return;
+    }
+    if (this->rightAiLayoutTier != RightAiLayoutTier::SplitDualSidebar &&
+        this->rightAiLayoutTier != RightAiLayoutTier::SplitAutoCollapseLeft) {
+        return;
+    }
+    int winW = this->window ? gtk_widget_get_allocated_width(this->window) : 0;
+    if (winW <= 100 && this->boxContainerWidget) {
+        winW = gtk_widget_get_allocated_width(this->boxContainerWidget.get());
+    }
+    if (winW <= 100) {
+        winW = StudioDpi::dp(1280.0, this->window);
+    }
+
+    const int innerHandle = queryPanedHandleSize(this->rightAiPaned);
+    int availW = gtk_widget_get_allocated_width(this->rightAiPaned) - innerHandle;
+    if (availW <= 100) {
+        availW = computeExpectedRightAiPanedAvailWidth(g_get_monotonic_time());
+    }
+    if (availW <= StudioDpi::dp(480.0, this->window)) {
+        return;
+    }
+
+    const int minSide = StudioDpi::dp(320.0, this->window);
+    const int desiredW = std::clamp(
+            static_cast<int>(winW * (this->rightAiLayoutTier == RightAiLayoutTier::SplitDualSidebar ? 0.29 : 0.34)),
+            StudioDpi::dp(340.0, this->window), StudioDpi::dp(430.0, this->window));
+    const int maxDrawerW = std::clamp(static_cast<int>(availW * 0.48), StudioDpi::dp(340.0, this->window),
+                                      StudioDpi::dp(560.0, this->window));
+    const int minCanvasW = std::min(StudioDpi::dp(380.0, this->window),
+                                    std::max(220, availW - StudioDpi::dp(340.0, this->window)));
+    const int minPos = std::max(minCanvasW, availW - maxDrawerW);
+    const int maxPos = std::max(minPos, availW - minSide);
+
+    const int curPos = gtk_paned_get_position(GTK_PANED(this->rightAiPaned));
+    const int curDrawerW = availW - curPos;
+    if (curPos < minPos || curPos > maxPos || curDrawerW > desiredW + StudioDpi::dp(16.0, this->window)) {
+        const int healthyDrawerW = std::min(desiredW, std::max(minSide, availW - minCanvasW));
+        const int targetPos = std::clamp(availW - healthyDrawerW, minPos, maxPos);
+        this->clampingRightAiPaned = true;
+        gtk_paned_set_position(GTK_PANED(this->rightAiPaned), targetPos);
+        this->clampingRightAiPaned = false;
+        const int finalW = std::max(0, availW - targetPos);
+        this->rightAiSplitCurVisW = finalW;
+        this->rightAiSplitTargetW = finalW;
+        refreshCanvasChromeAfterDrawerSettle();
+    }
 }
 
 void MainWindow::setRightAiDrawerVisible(bool visible, GtkWidget* panelWidget) {
@@ -9450,6 +9601,9 @@ void MainWindow::releaseSpacePan() {
 }
 
 void MainWindow::startAiRegionCaptureMode() {
+    if (this->xournal && this->xournal->getLayout()) {
+        this->xournal->getLayout()->cancelSmoothScroll();
+    }
     releaseSpacePan();
     if (this->control && this->control->isEyedropperActive()) {
         this->control->cancelEyedropper();
@@ -9474,6 +9628,9 @@ void MainWindow::startAiRegionCaptureMode() {
 }
 
 void MainWindow::startOcrRegionCaptureMode() {
+    if (this->xournal && this->xournal->getLayout()) {
+        this->xournal->getLayout()->cancelSmoothScroll();
+    }
     releaseSpacePan();
     if (this->control && this->control->isEyedropperActive()) {
         this->control->cancelEyedropper();

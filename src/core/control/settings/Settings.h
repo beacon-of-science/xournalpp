@@ -1020,6 +1020,11 @@ private:
     bool autoloadPdfXoj{};
 
     /**
+     * One-time migration flag disabling legacy autoloadPdfXoj hijacking in Studio.
+     */
+    bool studioAutoloadPdfMigrated = true;
+
+    /**
      * Automatically load most recent document on application startup (true/false)
      */
     bool autoloadMostRecent{};

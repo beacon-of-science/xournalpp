@@ -486,15 +486,16 @@ void ZoomControl::beginViewportResizeCycle() {
     if (reuseLocked) {
         return;
     }
-    this->passiveAnchorRatioY = (rect.y <= 24.0) ? 0.0 : 0.5;
+    const auto centerPad = this->view->getLayout()->getCenteringPadding();
+    this->passiveAnchorRatioY = (rect.y <= 24.0 && centerPad.y <= 0) ? 0.0 : 0.5;
     const xoj::util::Point<double> oldWidgetAnchor{rect.width * 0.5, rect.height * this->passiveAnchorRatioY};
     const xoj::util::Point<double> oldViewPos{rect.x, rect.y};
     const auto fixedPad = this->view->getLayout()->getFixedPaddingBeforePoint(oldViewPos + oldWidgetAnchor);
-    const auto centerPad = this->view->getLayout()->getCenteringPadding();
     this->passiveFixedPadding = {static_cast<double>(fixedPad.x), static_cast<double>(fixedPad.y)};
     this->passiveDocAnchor = (oldViewPos + oldWidgetAnchor - this->passiveFixedPadding -
                               xoj::util::Point<double>(centerPad.x, centerPad.y)) /
                              this->zoom;
+    this->passiveDocAnchor.y = std::max(0.0, this->passiveDocAnchor.y);
     this->lastPassiveFitPadPx = curFitPadPx;
     this->lastPassiveContentW = curContentW;
     this->passiveAnchorValid = true;
@@ -549,7 +550,8 @@ void ZoomControl::onViewportResized(int allocWidth, int allocHeight) {
     if (std::isfinite(this->zoomFitValue) && std::abs(this->zoom - this->zoomFitValue) > 1e-6) {
         if (!this->passiveAnchorValid) {
             const auto rect = getVisibleRect();
-            const double anchorY = (rect.y <= 24.0) ? 0.0 : (static_cast<double>(allocHeight) * 0.5);
+            const auto centerPad = this->view->getLayout()->getCenteringPadding();
+            const double anchorY = (rect.y <= 24.0 && centerPad.y <= 0) ? 0.0 : (static_cast<double>(allocHeight) * 0.5);
             startZoomSequence({static_cast<double>(allocWidth) * 0.5, anchorY});
         } else {
             this->zoomSequenceStart = this->zoom;

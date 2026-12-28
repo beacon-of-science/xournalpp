@@ -324,10 +324,25 @@ void PdfFloatingToolbox::applyPillOrder() {
 PdfFloatingToolbox::~PdfFloatingToolbox() {
     stopRevealAnim();
     disconnectScrollListeners();
-    if (this->overlay && this->overlayPosHandlerId != 0 &&
-        g_signal_handler_is_connected(this->overlay.get(), this->overlayPosHandlerId)) {
-        g_signal_handler_disconnect(this->overlay.get(), this->overlayPosHandlerId);
-        this->overlayPosHandlerId = 0;
+    if (this->overlay && G_IS_OBJECT(this->overlay.get())) {
+        g_signal_handlers_disconnect_by_data(this->overlay.get(), this);
+    }
+    this->overlayPosHandlerId = 0;
+    auto disconnectRecursive = [](GtkWidget* w, gpointer target, auto& selfFn) -> void {
+        if (!w || !GTK_IS_WIDGET(w)) {
+            return;
+        }
+        g_signal_handlers_disconnect_by_data(w, target);
+        if (GTK_IS_CONTAINER(w)) {
+            GList* children = gtk_container_get_children(GTK_CONTAINER(w));
+            for (GList* it = children; it != nullptr; it = it->next) {
+                selfFn(GTK_WIDGET(it->data), target, selfFn);
+            }
+            g_list_free(children);
+        }
+    };
+    if (this->floatingToolbox && GTK_IS_WIDGET(this->floatingToolbox)) {
+        disconnectRecursive(this->floatingToolbox, this, disconnectRecursive);
     }
 }
 

@@ -43,7 +43,10 @@ void AutosaveJob::run() {
         std::error_code mtimeErr;
         const auto wt = fs::last_write_time(sourcePath, mtimeErr);
         if (!mtimeErr) {
-            sourceMtimeSec = std::chrono::duration_cast<std::chrono::seconds>(wt.time_since_epoch()).count();
+            // Convert file_clock to Unix epoch seconds (MinGW libstdc++ file_clock epoch is year 2174, yielding negative values).
+            const auto sysTime = std::chrono::time_point_cast<std::chrono::seconds>(
+                    wt - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+            sourceMtimeSec = static_cast<int64_t>(sysTime.time_since_epoch().count());
         }
     }
     auto filepath = sourcePath;

@@ -446,6 +446,7 @@ struct InkPromptPad::Impl {
     GtkWidget* undoBtn = nullptr;
     GtkWidget* clearBtn = nullptr;
     GtkWidget* submitBtn = nullptr;
+    GtkWidget* closeBtn = nullptr;
     GtkWidget* canvas = nullptr;
 
     bool rootDestroyed = false;
@@ -453,6 +454,7 @@ struct InkPromptPad::Impl {
     bool visible = false;
     bool darkMode = false;
     size_t heightTierIdx = 0;
+    gint64 lastStylusEventUs = 0;
 
     std::vector<InkStroke> strokes;
     InkStroke activeStroke;
@@ -465,6 +467,29 @@ struct InkPromptPad::Impl {
 
     std::function<void(bool)> onInkChanged;
     std::function<void()> onSubmitRequested;
+    std::function<void()> onCloseRequested;
+
+    /// Rejects touchscreen palm contacts shortly after stylus activity without blocking pure-touch users.
+    bool shouldIgnoreTouchPalm(const GdkEvent* ev) {
+        if (!ev) {
+            return false;
+        }
+        GdkDevice* srcDev = gdk_event_get_source_device(ev);
+        if (!srcDev) {
+            return false;
+        }
+        const GdkInputSource src = gdk_device_get_source(srcDev);
+        const gint64 nowUs = g_get_monotonic_time();
+        if (src == GDK_SOURCE_PEN || src == GDK_SOURCE_ERASER) {
+            this->lastStylusEventUs = nowUs;
+            return false;
+        }
+        if (src == GDK_SOURCE_TOUCHSCREEN && this->lastStylusEventUs > 0 &&
+            (nowUs - this->lastStylusEventUs) < 1500000) {
+            return true;
+        }
+        return false;
+    }
 
     GtkWidget* dpiContextWidget() const noexcept {
         if (this->canvas && !this->rootDestroyed) {
@@ -686,6 +711,7 @@ struct InkPromptPad::Impl {
         self->undoBtn = nullptr;
         self->clearBtn = nullptr;
         self->submitBtn = nullptr;
+        self->closeBtn = nullptr;
         self->canvas = nullptr;
     }
 
@@ -824,6 +850,9 @@ struct InkPromptPad::Impl {
         }
 
         const GdkEvent* ev = reinterpret_cast<const GdkEvent*>(bev);
+        if (self->shouldIgnoreTouchPalm(ev)) {
+            return TRUE;
+        }
         if (isEraserInputEvent(ev, bev->button, bev->state)) {
             self->isDrawing = false;
             self->activeStroke = InkStroke{};
@@ -858,6 +887,9 @@ struct InkPromptPad::Impl {
         }
 
         const GdkEvent* ev = reinterpret_cast<const GdkEvent*>(mev);
+        if (self->shouldIgnoreTouchPalm(ev)) {
+            return TRUE;
+        }
         const bool btn1Held = (mev->state & GDK_BUTTON1_MASK) != 0;
         const bool btn3Held = (mev->state & GDK_BUTTON3_MASK) != 0;
         const bool eraserDevice = isEraserDeviceEvent(ev);
@@ -934,6 +966,10 @@ struct InkPromptPad::Impl {
         auto* self = static_cast<Impl*>(data);
         if (!self || !bev || self->rootDestroyed) {
             return FALSE;
+        }
+
+        if (self->shouldIgnoreTouchPalm(reinterpret_cast<const GdkEvent*>(bev))) {
+            return TRUE;
         }
 
         if (self->isErasing || bev->button == GDK_BUTTON_SECONDARY) {
@@ -1032,6 +1068,29 @@ struct InkPromptPad::Impl {
             self->onSubmitRequested();
         }
     }
+
+    static void onCloseClicked(GtkButton* /*btn*/, gpointer data) {
+        auto* pad = static_cast<InkPromptPad*>(data);
+        if (!pad || !pad->impl || pad->impl->rootDestroyed) {
+            return;
+        }
+        if (pad->impl->onCloseRequested && !pad->impl->destroying) {
+            pad->impl->onCloseRequested();
+        } else {
+            pad->setVisible(false);
+        }
+    }
+
+    static gboolean onCanvasTouch(GtkWidget* /*widget*/, GdkEventTouch* tev, gpointer data) {
+        auto* self = static_cast<Impl*>(data);
+        if (!self || self->rootDestroyed) {
+            return FALSE;
+        }
+        if (self->shouldIgnoreTouchPalm(reinterpret_cast<const GdkEvent*>(tev))) {
+            return TRUE;
+        }
+        return FALSE;
+    }
 };
 
 InkPromptPad::InkPromptPad(GtkWidget* refWindow) : impl(std::make_unique<Impl>()) {
@@ -1077,16 +1136,20 @@ InkPromptPad::InkPromptPad(GtkWidget* refWindow) : impl(std::make_unique<Impl>()
     this->impl->undoBtn = makeToolBtn("↶ 撤销", "撤销上一笔", false);
     this->impl->clearBtn = makeToolBtn("清空", "清空全部手写笔迹", false);
     this->impl->submitBtn = makeToolBtn("✦ 发送", "发送手写问题", true);
+    this->impl->closeBtn = makeToolBtn("×", "收起手写提问板", false);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->impl->closeBtn), "ink-pad-close-btn");
 
     g_signal_connect(this->impl->heightBtn, "clicked", G_CALLBACK(&Impl::onHeightClicked), this->impl.get());
     g_signal_connect(this->impl->undoBtn, "clicked", G_CALLBACK(&Impl::onUndoClicked), this);
     g_signal_connect(this->impl->clearBtn, "clicked", G_CALLBACK(&Impl::onClearClicked), this);
     g_signal_connect(this->impl->submitBtn, "clicked", G_CALLBACK(&Impl::onSubmitClicked), this->impl.get());
+    g_signal_connect(this->impl->closeBtn, "clicked", G_CALLBACK(&Impl::onCloseClicked), this);
 
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->heightBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->undoBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->clearBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->submitBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(headerBox), this->impl->closeBtn, FALSE, FALSE, 0);
 
     // Stylus drawing canvas
     GtkWidget* canvasArea = gtk_drawing_area_new();
@@ -1097,7 +1160,7 @@ InkPromptPad::InkPromptPad(GtkWidget* refWindow) : impl(std::make_unique<Impl>()
     gtk_widget_add_events(canvasArea,
                           GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                   GDK_BUTTON_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_PROXIMITY_IN_MASK |
-                                  GDK_PROXIMITY_OUT_MASK);
+                                  GDK_PROXIMITY_OUT_MASK | GDK_TOUCH_MASK);
 
     g_signal_connect(canvasArea, "realize", G_CALLBACK(&Impl::onCanvasRealize), this->impl.get());
     g_signal_connect(canvasArea, "unmap", G_CALLBACK(&Impl::onCanvasUnmap), this->impl.get());
@@ -1106,6 +1169,7 @@ InkPromptPad::InkPromptPad(GtkWidget* refWindow) : impl(std::make_unique<Impl>()
     g_signal_connect(canvasArea, "button-press-event", G_CALLBACK(&Impl::onCanvasButtonPress), this->impl.get());
     g_signal_connect(canvasArea, "motion-notify-event", G_CALLBACK(&Impl::onCanvasMotion), this->impl.get());
     g_signal_connect(canvasArea, "button-release-event", G_CALLBACK(&Impl::onCanvasButtonRelease), this->impl.get());
+    g_signal_connect(canvasArea, "touch-event", G_CALLBACK(&Impl::onCanvasTouch), this->impl.get());
     g_signal_connect(canvasArea, "leave-notify-event", G_CALLBACK(&Impl::onCanvasLeaveOrProximityOut),
                      this->impl.get());
     g_signal_connect(canvasArea, "proximity-out-event", G_CALLBACK(&Impl::onCanvasLeaveOrProximityOut),
@@ -1156,6 +1220,8 @@ void InkPromptPad::setVisible(bool visible) {
     }
     if (!visible) {
         this->impl->resetActivePointerInteraction(/*commitMultiPointStroke=*/true, /*allowAutoExpand=*/false);
+        this->impl->heightTierIdx = 0;
+        this->impl->applyCanvasHeightTier();
     }
     this->impl->visible = visible;
     if (this->impl->root && !this->impl->rootDestroyed) {
@@ -1249,6 +1315,20 @@ void InkPromptPad::setOnSubmitRequested(std::function<void()> cb) {
     if (this->impl) {
         this->impl->onSubmitRequested = std::move(cb);
     }
+}
+
+void InkPromptPad::setOnCloseRequested(std::function<void()> cb) {
+    if (this->impl) {
+        this->impl->onCloseRequested = std::move(cb);
+    }
+}
+
+void InkPromptPad::resetHeightTier() {
+    if (!this->impl) {
+        return;
+    }
+    this->impl->heightTierIdx = 0;
+    this->impl->applyCanvasHeightTier();
 }
 
 std::string InkPromptPad::renderTightHandwritingBase64(int* outWidthPx, int* outHeightPx) const {

@@ -30,6 +30,8 @@ struct BackgroundImage {
     int getCloneId() const;
     void setCloneId(int id);
     void clearSaveState();
+    /// Read-only identity token for the underlying shared Content object (safe under shared lock).
+    const void* getContentIdentity() const noexcept;
 
     fs::path getFilepath() const;
     void setFilepath(fs::path filepath);

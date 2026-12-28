@@ -10,7 +10,8 @@
 
 #include "control/Control.h"              // for Control
 #include "control/jobs/BlockingJob.h"     // for BlockingJob
-#include "control/xojfile/SaveHandler.h"      // for SaveHandler
+#include "control/xojfile/LoadHandler.h"  // for LoadHandler
+#include "control/xojfile/SaveHandler.h"  // for SaveHandler
 #include "model/Document.h"                   // for Document
 #include "model/PageRef.h"                    // for PageRef
 #include "model/PageType.h"                   // for PageType
@@ -46,22 +47,32 @@ void removeMatchingAutosave(const fs::path& savedPath) {
     autosavePath.replace_filename(fs::path(".") += autosavePath.filename());
     Util::clearExtensions(autosavePath);
     autosavePath += ".autosave.xopp";
-    std::error_code ec;
-    if (fs::exists(autosavePath, ec) && !ec) {
-        fs::remove(autosavePath, ec);
-        if (ec) {
-            g_warning("Could not remove autosave file \"%s\": %s", char_cast(autosavePath.u8string().c_str()),
-                      ec.message().c_str());
-        }
+
+    if (!SaveHandler::recoverPendingTransaction(autosavePath, nullptr)) {
+        return;
     }
-    const fs::path companionBgPdf = fs::path{autosavePath} += ".bg.pdf";
-    std::error_code bgEc;
-    if (fs::exists(companionBgPdf, bgEc) && !bgEc) {
-        fs::remove(companionBgPdf, bgEc);
-        if (bgEc) {
-            g_warning("Could not remove autosave companion PDF \"%s\": %s",
-                      char_cast(companionBgPdf.u8string().c_str()), bgEc.message().c_str());
-        }
+
+    std::error_code ec;
+    if (!fs::exists(autosavePath, ec) || ec) {
+        return;
+    }
+    const auto meta = LoadHandler::readAutosaveMetadata(autosavePath);
+    // Require positive ownership proof so legacy metadata-less backups (e.g. .A.pdf.autosave.xopp) are never deleted.
+    if (!meta.present || meta.sourcePath.empty()) {
+        return;
+    }
+    std::error_code eqErr;
+    const bool sameSource =
+            (fs::exists(meta.sourcePath, eqErr) && !eqErr && fs::exists(savedPath, eqErr) && !eqErr &&
+             fs::equivalent(meta.sourcePath, savedPath, eqErr) && !eqErr) ||
+            meta.sourcePath.lexically_normal() == savedPath.lexically_normal();
+    if (!sameSource) {
+        return;
+    }
+
+    if (!SaveHandler::removeArchiveWithCompanions(autosavePath, &ec)) {
+        g_warning("Could not remove autosave file \"%s\": %s", char_cast(autosavePath.u8string().c_str()),
+                  ec.message().c_str());
     }
 }
 }  // namespace

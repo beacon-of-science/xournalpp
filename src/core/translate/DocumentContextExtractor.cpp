@@ -860,6 +860,7 @@ void DocumentContextExtractor::reapFinishedWorkers() {
 void DocumentContextExtractor::spawnWorker(std::function<void()> fn) {
     reapFinishedWorkers();
     auto finished = std::make_shared<std::atomic<bool>>(false);
+    std::lock_guard<std::mutex> lk(this->workersMu);
     std::thread t([fn = std::move(fn), finished]() mutable {
         struct DoneGuard {
             std::shared_ptr<std::atomic<bool>> flag;
@@ -867,19 +868,23 @@ void DocumentContextExtractor::spawnWorker(std::function<void()> fn) {
         } guard{finished};
         fn();
     });
-    std::lock_guard<std::mutex> lk(this->workersMu);
     this->workers.push_back(WorkerSlot{std::move(t), std::move(finished)});
 }
 
 void DocumentContextExtractor::waitForPendingTasks() {
-    std::vector<WorkerSlot> pending;
-    {
-        std::lock_guard<std::mutex> lk(this->workersMu);
-        pending.swap(this->workers);
-    }
-    for (auto& slot: pending) {
-        if (slot.thread.joinable()) {
-            slot.thread.join();
+    while (true) {
+        std::vector<WorkerSlot> pending;
+        {
+            std::lock_guard<std::mutex> lk(this->workersMu);
+            if (this->workers.empty()) {
+                break;
+            }
+            pending.swap(this->workers);
+        }
+        for (auto& slot: pending) {
+            if (slot.thread.joinable()) {
+                slot.thread.join();
+            }
         }
     }
 }

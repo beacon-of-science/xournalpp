@@ -106,6 +106,8 @@ auto LoadHandler::isXmlDeclaredAttachedPdf() const -> bool { return this->xmlDec
 
 auto LoadHandler::isAttachedPdfLoadFailed() const -> bool { return this->attachedPdfLoadFailed; }
 
+auto LoadHandler::isZeroPagesCleanStub() const -> bool { return this->zeroPagesCleanStub; }
+
 auto LoadHandler::getMissingPdfFilename() const -> const fs::path& { return this->missingPdf; }
 
 auto LoadHandler::getFileVersion() const -> int { return this->fileVersion; }
@@ -113,7 +115,9 @@ auto LoadHandler::getFileVersion() const -> int { return this->fileVersion; }
 auto LoadHandler::getAutosaveMetadata() const -> const AutosaveMetadata& { return this->autosaveMeta; }
 
 auto LoadHandler::readAutosaveMetadata(const fs::path& filepath) -> AutosaveMetadata {
-    (void)SaveHandler::recoverPendingTransaction(filepath, nullptr);
+    if (!SaveHandler::recoverPendingTransaction(filepath, nullptr)) {
+        return AutosaveMetadata{};
+    }
     struct MetadataOnlyBuilder final: DocumentBuilderInterface {
         AutosaveMetadata meta;
         bool seenRoot = false;
@@ -346,13 +350,14 @@ void LoadHandler::setBgPixmap(bool attach, const fs::path& filename) {
 }
 
 void LoadHandler::setBgPixmapCloned(size_t pageNr) {
-    if (pageNr >= this->doc->getPageCount()) {
+    const size_t currentPageIdx = this->pages.empty() ? 0 : (this->pages.size() - 1);
+    if (pageNr >= currentPageIdx) {
         logError(FS(_F("Cloned pixmap page background on page {1} references inexistent page {2}") %
-                    this->doc->getPageCount() % pageNr));
+                    currentPageIdx % pageNr));
         return;
     }
 
-    auto p = this->doc->getPage(pageNr);
+    const auto& p = this->pages[pageNr];
     if (p) {
         this->page->setBackgroundImage(p->getBackgroundImage());
     }
@@ -881,7 +886,9 @@ void LoadHandler::parseXml(std::unique_ptr<xoj::util::InputStream> xmlContentStr
     }
 
     // Sanity checks for document validity
+    bool cleanParseEnd = true;
     if (!g_markup_parse_context_end_parse(context.get(), xoj::util::out_ptr(error)) || !this->parsingComplete) {
+        cleanParseEnd = false;
         handleGError(std::move(error));
 
         // The end may be cut off. Attempt to recover contents by closing the remaining open nodes.
@@ -900,6 +907,10 @@ void LoadHandler::parseXml(std::unique_ptr<xoj::util::InputStream> xmlContentStr
         throw std::runtime_error{_("Document is corrupted (no document tag found in file)")};
     }
     if (this->doc->getPageCount() == 0) {
+        if (cleanParseEnd && this->creator != u8"Unknown" && this->fileVersion >= 2 &&
+            (!this->errorMessages || this->errorMessages->empty())) {
+            this->zeroPagesCleanStub = true;
+        }
         throw std::runtime_error{_("Document is corrupted (no pages found in file)")};
     }
 }
@@ -914,6 +925,7 @@ auto LoadHandler::loadDocument(fs::path const& filepath) -> std::unique_ptr<Docu
     this->attachedPdfMissing = false;
     this->xmlDeclaredAttachedPdf = false;
     this->attachedPdfLoadFailed = false;
+    this->zeroPagesCleanStub = false;
     this->pdfFilenameParsed = false;
 
     auto xmlContentStream = openFile(filepath);
@@ -1058,6 +1070,7 @@ auto LoadHandler::loadDocumentFromXmlBuffer(std::string xmlContent, const fs::pa
     this->attachedPdfMissing = false;
     this->xmlDeclaredAttachedPdf = false;
     this->attachedPdfLoadFailed = false;
+    this->zeroPagesCleanStub = false;
     this->missingPdf.clear();
     this->pages.clear();
     this->page.reset();

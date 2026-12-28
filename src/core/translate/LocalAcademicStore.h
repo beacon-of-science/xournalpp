@@ -10,9 +10,28 @@
 #include <utility>
 #include <vector>
 
+#include "translate/TranslationEngine.h"
+
 struct sqlite3;
 
 namespace AcademicTranslate {
+
+struct AiSavedThreadSummary {
+    int64_t id = 0;
+    std::string docKey;
+    std::string docName;
+    int pageNum1Based = 0;
+    std::string title;
+    std::string providerBadge;
+    std::string previewSnippet;
+    int64_t updatedAtEpochSec = 0;
+    size_t turnCount = 0;
+};
+
+struct AiSavedThreadRecord {
+    AiSavedThreadSummary meta;
+    std::vector<AiChatTurn> turns;
+};
 
 struct DomainGlossaryPreset {
     const char* id;
@@ -36,6 +55,7 @@ const char* getDomainGlossaryDisplayName(const std::string& domainId);
 class LocalAcademicStore {
 public:
     static LocalAcademicStore& instance();
+    void shutdownForExit();
 
     LocalAcademicStore(const LocalAcademicStore&) = delete;
     LocalAcademicStore& operator=(const LocalAcademicStore&) = delete;
@@ -53,6 +73,17 @@ public:
     // --- Per-file workspace mode memory (Reading vs Handwriting) ---
     std::optional<int> lookupFileWorkspaceMode(const std::string& rawPath);
     void saveFileWorkspaceMode(const std::string& rawPath, int mode);
+
+    // --- Persistent AI conversation history (SQLite, image base64 excluded) ---
+    static constexpr size_t MAX_SAVED_AI_THREADS = 120;
+    void setDatabasePathForTest(const std::string& dbPath);
+    int64_t upsertAiThread(int64_t existingId, const std::string& docKey, const std::string& docName,
+                           int pageNum1Based, const std::string& title, const std::string& providerBadge,
+                           const std::vector<AiChatTurn>& turns);
+    std::vector<AiSavedThreadSummary> listAiThreads(const std::string& docKeyFilter = {}, size_t limit = 50);
+    std::optional<AiSavedThreadRecord> loadAiThread(int64_t threadId);
+    bool deleteAiThread(int64_t threadId);
+    void clearAiThreads(const std::string& docKeyFilter = {});
 
     // --- Built-in & external TSV dictionary / domain term matching ---
     static std::string stripOuterPunct(const std::string& raw);
@@ -85,6 +116,8 @@ private:
 
     std::mutex mu;
     bool initialized = false;
+    bool shuttingDown = false;
+    std::string dbPathOverride;
     uint64_t glossaryRev = 1;
     sqlite3* db = nullptr;
 

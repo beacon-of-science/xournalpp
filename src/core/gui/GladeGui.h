@@ -48,6 +48,8 @@ private:
     GladeSearchpath* gladeSearchPath;
 
 protected:
+    void destroyWindow();
+
     /**
      * This window
      */

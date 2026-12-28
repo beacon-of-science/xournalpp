@@ -2213,7 +2213,11 @@ bool openEditablePdf(Control* control, const fs::path& pdfPath, std::unique_ptr<
 }
 
 bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, const fs::path& autosaveXoppPath,
-                                    std::unique_ptr<Document>& outDoc, std::string& outError) {
+                                    std::unique_ptr<Document>& outDoc, std::string& outError,
+                                    std::vector<std::string>* outLoadWarnings, bool* outProtectedLoad) {
+    if (outProtectedLoad) {
+        *outProtectedLoad = false;
+    }
     std::string rawBytes;
     if (!readFileBytes(pdfPath, rawBytes, outError)) {
         return false;
@@ -2245,11 +2249,21 @@ bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, c
 
     const fs::path companionBgPdf = fs::path{autosaveXoppPath} += ".bg.pdf";
     try {
-        LoadHandler loader;
+        std::vector<std::string> loadWarnings;
+        LoadHandler loader(&loadWarnings);
         auto restored = loader.loadDocument(autosaveXoppPath);
         if (!restored) {
             outError = "Failed to load autosave document.";
             return false;
+        }
+        const bool isProtectedLoad = !loadWarnings.empty() || loader.getFileVersion() == 1 ||
+                                     restored->getFilepath().empty() || loader.isAttachedPdfMissing() ||
+                                     loader.isAttachedPdfLoadFailed() || !loader.getMissingPdfFilename().empty();
+        if (!loadWarnings.empty() && outLoadWarnings) {
+            *outLoadWarnings = loadWarnings;
+        }
+        if (outProtectedLoad) {
+            *outProtectedLoad = isProtectedLoad;
         }
 
         // Rely strictly on the autosave XML's own attachment declaration rather than blindly trusting stale files
@@ -2282,7 +2296,7 @@ bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, c
             restored->setOriginalPdfData(std::move(rawBytes));
             // Disk PDF may diverge from the restored full baseline until the user explicitly saves.
             restored->setOrigToDiskPdfPageMap(std::vector<size_t>(bgCount, npos));
-            restored->setFilepath(pdfPath);
+            restored->setFilepath(isProtectedLoad ? fs::path{} : pdfPath);
             restored->setCreateBackupOnSave(false);
             (void)control;
             outDoc = std::move(restored);
@@ -2316,15 +2330,10 @@ bool restoreEditablePdfFromAutosave(Control* control, const fs::path& pdfPath, c
             }
         }
 
-        // Only remove stale companion .bg.pdf after external-reference restore passed all validations.
-        std::error_code rmEc;
-        if (fs::exists(companionBgPdf, rmEc) && !rmEc) {
-            fs::remove(companionBgPdf, rmEc);
-        }
-
+        // Never delete companion .bg.pdf during restore before the user explicitly saves.
         restored->setCleanBasePdfData(std::move(cleanBytes));
         restored->setOriginalPdfData(std::move(rawBytes));
-        restored->setFilepath(pdfPath);
+        restored->setFilepath(isProtectedLoad ? fs::path{} : pdfPath);
         restored->setCreateBackupOnSave(false);
         (void)control;
         outDoc = std::move(restored);

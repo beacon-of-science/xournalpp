@@ -109,6 +109,28 @@ PageGridOverview::~PageGridOverview() {
     if (this->aliveToken) {
         *this->aliveToken = false;
     }
+    auto disconnectRecursive = [](GtkWidget* w, gpointer target, auto& selfFn) -> void {
+        if (!w || !GTK_IS_WIDGET(w)) {
+            return;
+        }
+        g_signal_handlers_disconnect_by_data(w, target);
+        if (GTK_IS_CONTAINER(w)) {
+            GList* children = gtk_container_get_children(GTK_CONTAINER(w));
+            for (GList* it = children; it != nullptr; it = it->next) {
+                selfFn(GTK_WIDGET(it->data), target, selfFn);
+            }
+            g_list_free(children);
+        }
+    };
+    if (this->mainBox && GTK_IS_WIDGET(this->mainBox.get())) {
+        disconnectRecursive(this->mainBox.get(), this, disconnectRecursive);
+        if (GtkWidget* parent = gtk_widget_get_parent(this->mainBox.get())) {
+            if (GTK_IS_CONTAINER(parent) && !gtk_widget_in_destruction(parent) &&
+                !gtk_widget_in_destruction(this->mainBox.get())) {
+                gtk_container_remove(GTK_CONTAINER(parent), this->mainBox.get());
+            }
+        }
+    }
 }
 
 void PageGridOverview::buildHeaderStrip() {

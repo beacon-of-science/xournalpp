@@ -3870,8 +3870,9 @@ private:
 };
 
 AcpCliRuntime& runtimeSingleton() {
-    static AcpCliRuntime rt;
-    return rt;
+    // Intentionally heap-leaked so overdue detached worker threads never touch a destroyed runtime mutex at exit.
+    static AcpCliRuntime* rt = new AcpCliRuntime();
+    return *rt;
 }
 
 }  // namespace

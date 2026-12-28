@@ -12,6 +12,7 @@
 #pragma once
 
 class Document;
-void setEmergencyDocument(const Document* doc);
+void setEmergencyDocument(Document* doc);
+void setEmergencySaveAllowed(bool allowed);
 void installCrashHandlers();
 void emergencySave();

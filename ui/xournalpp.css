@@ -1341,6 +1341,10 @@ window.darkMode #panelMainContents > separator {
     min-width: 1px;
 }
 
+#rightAiPaned > separator:hover {
+    background-color: rgba(41, 95, 207, 0.28);
+}
+
 /* =========================================================
  * Popovers, Search Bar, Status Bar & Slim Scrollbars
  * ========================================================= */
@@ -3427,31 +3431,66 @@ window.darkMode button.ai-page-jump-chip {
     border-color: rgba(130, 173, 255, 0.30);
 }
 
-entry.ai-prompt-entry {
-    min-height: 46px;
-    padding: 0 14px;
+.ai-prompt-wrap {
     border-radius: 12px;
-    font-size: 15px;
     background-color: #F8FAFD;
     border: 1px solid #DCE4F0;
+    transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.ai-input-row button.translate-primary-btn {
-    min-height: 46px;
-    padding: 0 18px;
-    border-radius: 12px;
-    font-size: 14.5px;
-}
-
-entry.ai-prompt-entry:focus {
+.ai-prompt-wrap.focused {
     border-color: #295FCF;
     background-color: #FFFFFF;
 }
 
-window.darkMode entry.ai-prompt-entry {
+window.darkMode .ai-prompt-wrap {
     background-color: #252C3A;
     border-color: #2F3849;
+}
+
+window.darkMode .ai-prompt-wrap.focused {
+    border-color: #5C93FF;
+    background-color: #222936;
+}
+
+.ai-prompt-scroll,
+.ai-prompt-scroll undershoot,
+.ai-prompt-scroll overshoot {
+    background-color: transparent;
+    border: none;
+}
+
+textview.ai-prompt-textview,
+textview.ai-prompt-textview text {
+    background-color: transparent;
+    color: #1E293B;
+    font-size: 14.5px;
+    caret-color: #295FCF;
+}
+
+window.darkMode textview.ai-prompt-textview,
+window.darkMode textview.ai-prompt-textview text {
+    background-color: transparent;
     color: #F1F5F9;
+    caret-color: #7AA7FF;
+}
+
+label.ai-prompt-placeholder {
+    color: #94A3B8;
+    font-size: 14px;
+    margin-left: 12px;
+    margin-right: 12px;
+}
+
+window.darkMode label.ai-prompt-placeholder {
+    color: #64748B;
+}
+
+.ai-input-row button.translate-primary-btn {
+    min-height: 40px;
+    padding: 0 18px;
+    border-radius: 12px;
+    font-size: 14.5px;
 }
 
 button.ai-stop-btn {
@@ -5872,6 +5911,177 @@ window.darkMode .ink-prompt-pad-card button.ai-chip-btn.active {
     background-color: rgba(59, 118, 246, 0.26);
     color: #A8C7FF;
     border-color: rgba(130, 173, 255, 0.48);
+}
+
+.ink-prompt-pad-card button.ink-pad-close-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 4px;
+    border-radius: 7px;
+    font-size: 14px;
+}
+
+/* AI Conversation History Button & Card List */
+button.ai-history-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px 5px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+button.ai-history-btn:hover {
+    background-color: rgba(36, 52, 74, 0.08);
+}
+
+button.ai-history-btn.active {
+    background-color: rgba(41, 95, 207, 0.14);
+    border-color: rgba(41, 95, 207, 0.35);
+}
+
+window.darkMode button.ai-history-btn:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+window.darkMode button.ai-history-btn.active {
+    background-color: rgba(59, 118, 246, 0.24);
+    border-color: rgba(130, 173, 255, 0.42);
+}
+
+.ai-history-box {
+    padding: 2px 0;
+}
+
+.ai-history-scope-seg {
+    background-color: rgba(36, 52, 74, 0.07);
+    border-radius: 8px;
+    padding: 2px;
+}
+
+window.darkMode .ai-history-scope-seg {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+button.ai-history-scope-btn {
+    min-height: 24px;
+    padding: 2px 10px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #475569;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+button.ai-history-scope-btn:checked {
+    background-color: #FFFFFF;
+    color: #1D4ED8;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
+}
+
+window.darkMode button.ai-history-scope-btn {
+    color: #94A3B8;
+}
+
+window.darkMode button.ai-history-scope-btn:checked {
+    background-color: #2E3A4F;
+    color: #93C5FD;
+}
+
+.ai-history-card {
+    border-radius: 10px;
+    border: 1px solid #DCE4F0;
+    background-color: #F8FAFD;
+    padding: 2px 4px;
+}
+
+.ai-history-card:hover {
+    border-color: #93B4F5;
+    background-color: #F1F6FE;
+}
+
+window.darkMode .ai-history-card {
+    border-color: #2F3A4D;
+    background-color: #222B3A;
+}
+
+window.darkMode .ai-history-card:hover {
+    border-color: #4B6FA8;
+    background-color: #283447;
+}
+
+button.ai-history-open-btn {
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 6px 6px 6px 8px;
+}
+
+label.ai-history-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #0F172A;
+}
+
+window.darkMode label.ai-history-title {
+    color: #F1F5F9;
+}
+
+label.ai-history-meta {
+    font-size: 11.5px;
+    color: #64748B;
+}
+
+window.darkMode label.ai-history-meta {
+    color: #94A3B8;
+}
+
+label.ai-history-preview {
+    font-size: 12.5px;
+    color: #475569;
+}
+
+window.darkMode label.ai-history-preview {
+    color: #CBD5E1;
+}
+
+button.ai-history-del-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0 3px;
+    border-radius: 6px;
+    color: #94A3B8;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    font-size: 14px;
+}
+
+button.ai-history-del-btn:hover {
+    color: #DC2626;
+    background-color: rgba(220, 38, 38, 0.10);
+}
+
+window.darkMode button.ai-history-del-btn:hover {
+    color: #FCA5A5;
+    background-color: rgba(248, 113, 113, 0.16);
+}
+
+label.ai-history-empty {
+    font-size: 13px;
+    color: #64748B;
+    padding: 36px 16px;
+}
+
+window.darkMode label.ai-history-empty {
+    color: #94A3B8;
 }
 
 

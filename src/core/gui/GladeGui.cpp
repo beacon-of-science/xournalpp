@@ -1,6 +1,7 @@
 #include "GladeGui.h"
 
 #include <cstdlib>  // for exit
+#include <utility>  // for exchange
 
 #include <glib-object.h>  // for g_object_unref
 #include <glib.h>         // for g_error_free, GError, g_warning
@@ -36,11 +37,14 @@ GladeGui::GladeGui(GladeSearchpath* gladeSearchPath, const std::string& glade, c
     this->window = get(mainWnd);
 }
 
-GladeGui::~GladeGui() {
-    if (!gtk_widget_get_parent(window)) {
-        gtk_widget_destroy(window);
+void GladeGui::destroyWindow() {
+    GtkWidget* w = std::exchange(this->window, nullptr);
+    if (w && !gtk_widget_get_parent(w)) {
+        gtk_widget_destroy(w);
     }
 }
+
+GladeGui::~GladeGui() { destroyWindow(); }
 
 auto GladeGui::get(const std::string& name) -> GtkWidget* {
     GtkWidget* w = GTK_WIDGET(gtk_builder_get_object(builder.get(), name.c_str()));

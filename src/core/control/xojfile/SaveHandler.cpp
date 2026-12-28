@@ -1,10 +1,12 @@
 #include "SaveHandler.h"
 
+#include <algorithm>     // for sort
 #include <atomic>        // for atomic
 #include <cinttypes>     // for PRIx32
 #include <cstdint>       // for uint32_t
 #include <cstdio>        // for sprintf, size_t
 #include <fstream>       // for ofstream, ifstream
+#include <limits>        // for numeric_limits
 #include <set>           // for set
 #include <shared_mutex>  // for shared_lock
 #include <sstream>       // for stringstream
@@ -120,6 +122,29 @@ bool isValidTmpTag(std::string_view tag) {
     return isAllDigits(rest.substr(0, dot)) && isAllDigits(rest.substr(dot + 1));
 }
 
+int parseAttachedBgPngIndex(std::string_view fn, std::string_view archiveFilename) {
+    if (archiveFilename.empty()) {
+        return -1;
+    }
+    const std::string pngPrefix = std::string(archiveFilename) + ".bg_";
+    constexpr std::string_view pngSuffix = ".png";
+    if (fn.size() <= pngPrefix.size() + pngSuffix.size() || !fn.starts_with(pngPrefix) || !fn.ends_with(pngSuffix)) {
+        return -1;
+    }
+    const std::string_view numPart(fn.data() + pngPrefix.size(), fn.size() - pngPrefix.size() - pngSuffix.size());
+    if (!isPositiveDigits(numPart)) {
+        return -1;
+    }
+    int64_t val = 0;
+    for (char c: numPart) {
+        val = val * 10 + (c - '0');
+        if (val > std::numeric_limits<int>::max()) {
+            return -1;
+        }
+    }
+    return static_cast<int>(val);
+}
+
 bool isAllowedFinalName(const std::string& fn, const std::string& targetName) {
     if (targetName.empty() || !isSafeSingleFilename(pathFromUtf8(fn))) {
         return false;
@@ -130,13 +155,7 @@ bool isAllowedFinalName(const std::string& fn, const std::string& targetName) {
     if (fn == targetName + ".bg.pdf") {
         return true;
     }
-    const std::string pngPrefix = targetName + ".bg_";
-    constexpr std::string_view pngSuffix = ".png";
-    if (fn.size() > pngPrefix.size() + pngSuffix.size() && fn.starts_with(pngPrefix) && fn.ends_with(pngSuffix)) {
-        const std::string_view numPart(fn.data() + pngPrefix.size(), fn.size() - pngPrefix.size() - pngSuffix.size());
-        return isPositiveDigits(numPart);
-    }
-    return false;
+    return parseAttachedBgPngIndex(fn, targetName) > 0;
 }
 
 bool isAllowedBackupPair(const std::string& finalFn, const std::string& bakFn, const std::string& targetName) {
@@ -292,6 +311,7 @@ void SaveHandler::prepareSave(const Document* doc, const fs::path& target) {
 
     this->firstPdfPageVisited = false;
     this->attachBgId = 1;
+    this->bgCloneIds.clear();
     this->autoPdfPageNrOverrides.clear();
     this->forceAttachFullBasePdf = false;
     this->usedAttachedPdfInXml = false;
@@ -335,14 +355,11 @@ void SaveHandler::prepareSave(const Document* doc, const fs::path& target) {
         this->root->addChild(image);
     }
 
-    for (size_t i = 0; i < doc->getPageCount(); i++) {
-        PageRef p = doc->getPage(i);
-        p->getBackgroundImage().clearSaveState();
-    }
-
+    this->visitedPageCount = 0;
     for (size_t i = 0; i < doc->getPageCount(); i++) {
         PageRef p = doc->getPage(i);
         visitPage(root.get(), p, doc, static_cast<int>(i), target);
+        ++this->visitedPageCount;
     }
 }
 
@@ -362,6 +379,10 @@ void SaveHandler::setDeferAttachments(bool defer) { this->deferAttachments = def
 void SaveHandler::setAllowSkipExistingAttachedPdf(bool allowSkip) { this->allowSkipExistingAttachedPdf = allowSkip; }
 
 void SaveHandler::setIgnoreDocDiskPdfPageMap(bool ignore) { this->ignoreDocDiskPdfPageMap = ignore; }
+
+void SaveHandler::setCallerHoldsDocReadLock(bool held) { this->callerHoldsDocReadLock = held; }
+
+size_t SaveHandler::getVisitedPageCount() const { return this->visitedPageCount; }
 
 bool SaveHandler::isUsingAttachedPdf() const { return this->usedAttachedPdfInXml; }
 
@@ -402,7 +423,9 @@ bool SaveHandler::stageAttachments(Document* doc, const fs::path& target, const 
                 }
             } else {
                 GError* error = nullptr;
-                {
+                if (this->callerHoldsDocReadLock) {
+                    doc->getPdfDocument().save(stagedPdf, &error);
+                } else {
                     std::shared_lock<Document> docLock(*doc);
                     doc->getPdfDocument().save(stagedPdf, &error);
                 }
@@ -778,8 +801,36 @@ bool SaveHandler::commitAtomicSaveTransaction(Document* doc, const fs::path& tar
             obsoleteAttachments.push_back(BackupEntry{oldBgPdf, fs::path{oldBgPdf} += (tmpSuffix + ".bak"), true, false});
         }
     }
-    for (int k = this->attachBgId; k < this->attachBgId + 64; ++k) {
-        const fs::path oldPng = (fs::path{target} += ".bg_") += (std::to_string(k) + ".png");
+    std::vector<std::pair<int, fs::path>> stalePngs;
+    const std::string targetName = toUtf8Str(target.filename());
+    const fs::path rawParentDir = target.parent_path();
+    const fs::path parentDir = rawParentDir.empty() ? fs::path(".") : rawParentDir;
+    {
+        std::error_code dirEc;
+        for (const auto& entry: fs::directory_iterator(parentDir, dirEc)) {
+            if (dirEc) {
+                cleanupStagedFiles();
+                outError = "Failed to scan directory for obsolete attachments in \"" + parentDir.string() +
+                           "\": " + dirEc.message();
+                return false;
+            }
+            const std::string fn = toUtf8Str(entry.path().filename());
+            const int bgIdx = parseAttachedBgPngIndex(fn, targetName);
+            if (bgIdx >= this->attachBgId) {
+                stalePngs.emplace_back(bgIdx, entry.path());
+            }
+        }
+        if (dirEc) {
+            cleanupStagedFiles();
+            outError = "Failed while iterating directory for obsolete attachments in \"" + parentDir.string() +
+                       "\": " + dirEc.message();
+            return false;
+        }
+    }
+    std::sort(stalePngs.begin(), stalePngs.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [bgIdx, oldPng]: stalePngs) {
+        (void)bgIdx;
         const PathProbe p = probePath(oldPng, obsProbeErr);
         if (p == PathProbe::Error) {
             cleanupStagedFiles();
@@ -788,8 +839,6 @@ bool SaveHandler::commitAtomicSaveTransaction(Document* doc, const fs::path& tar
         }
         if (p == PathProbe::Exists) {
             obsoleteAttachments.push_back(BackupEntry{oldPng, fs::path{oldPng} += (tmpSuffix + ".bak"), true, false});
-        } else {
-            break;
         }
     }
 
@@ -1291,13 +1340,22 @@ void SaveHandler::visitPage(XmlNode* root, ConstPageRef p, const Document* doc, 
     } else if (p->getBackgroundType().isImagePage()) {
         background->setAttrib(xoj::xml_attrs::TYPE_STR, BackgroundType::NAMES[BackgroundType::PIXMAP]);
 
-        int cloneId = p->getBackgroundImage().getCloneId();
+        const void* bgIdentity = p->getBackgroundImage().getContentIdentity();
+        int cloneId = -1;
+        if (bgIdentity != nullptr) {
+            if (auto it = this->bgCloneIds.find(bgIdentity); it != this->bgCloneIds.end()) {
+                cloneId = it->second;
+            }
+        }
         if (cloneId != -1) {
             background->setAttrib(xoj::xml_attrs::DOMAIN_STR, Domain::NAMES[Domain::CLONE]);
             char* filename = g_strdup_printf("%i", cloneId);
             background->setAttrib(xoj::xml_attrs::FILENAME_STR, filename);
             g_free(filename);
         } else if (p->getBackgroundImage().isAttached() && p->getBackgroundImage().getPixbuf()) {
+            if (bgIdentity != nullptr) {
+                this->bgCloneIds[bgIdentity] = id;
+            }
             char* filename = g_strdup_printf("bg_%d.png", this->attachBgId++);
             background->setAttrib(xoj::xml_attrs::DOMAIN_STR, Domain::NAMES[Domain::ATTACH]);
             background->setAttrib(xoj::xml_attrs::FILENAME_STR, filename);
@@ -1306,6 +1364,9 @@ void SaveHandler::visitPage(XmlNode* root, ConstPageRef p, const Document* doc, 
             backgroundImages.emplace_back(ImageInfo{p->getBackgroundImage(), fs::path(filename), id});
             g_free(filename);
         } else {
+            if (bgIdentity != nullptr) {
+                this->bgCloneIds[bgIdentity] = id;
+            }
             // "absolute" just means path. For backward compatibility, it is hard to change the word
             background->setAttrib(xoj::xml_attrs::DOMAIN_STR, Domain::NAMES[Domain::ABSOLUTE]);
             auto normalizedPath = Util::normalizeAssetPath(p->getBackgroundImage().getFilepath(), target.parent_path(),
@@ -1498,3 +1559,85 @@ void SaveHandler::updateDocumentInfo(Document* doc) {
 
 
 auto SaveHandler::getErrorMessage() -> const std::string& { return this->errorMessage; }
+
+bool SaveHandler::isAttachedBgPngFilename(std::string_view candidateFilename, std::string_view archiveFilename) {
+    return parseAttachedBgPngIndex(candidateFilename, archiveFilename) > 0;
+}
+
+bool SaveHandler::isOwnedTempFilename(std::string_view candidateFilename, std::string_view archiveFilename) {
+    if (candidateFilename.empty() || archiveFilename.empty()) {
+        return false;
+    }
+    const std::string fn(candidateFilename);
+    const std::string targetName(archiveFilename);
+    if (isAllowedCleanupTempName(fn, targetName)) {
+        return true;
+    }
+    constexpr std::string_view bakSuffix = ".bak";
+    if (fn.ends_with(bakSuffix)) {
+        const size_t pos = fn.find(".xopptmp.", targetName.size());
+        if (pos != std::string::npos) {
+            return isAllowedBackupPair(fn.substr(0, pos), fn, targetName);
+        }
+    }
+    return false;
+}
+
+bool SaveHandler::removeArchiveWithCompanions(const fs::path& archivePath, std::error_code* outMainErr) {
+    if (archivePath.empty()) {
+        if (outMainErr) {
+            *outMainErr = std::make_error_code(std::errc::invalid_argument);
+        }
+        return false;
+    }
+    // Never delete an archive while an interrupted save transaction journal is pending replay.
+    if (!SaveHandler::recoverPendingTransaction(archivePath, nullptr)) {
+        if (outMainErr) {
+            *outMainErr = std::make_error_code(std::errc::device_or_resource_busy);
+        }
+        return false;
+    }
+    std::error_code mainEc;
+    const bool removed = fs::remove(archivePath, mainEc);
+    if (mainEc || !removed) {
+        if (outMainErr) {
+            *outMainErr = mainEc ? mainEc : std::make_error_code(std::errc::no_such_file_or_directory);
+        }
+        return false;
+    }
+    if (outMainErr) {
+        outMainErr->clear();
+    }
+
+    const fs::path companionBgPdf = fs::path{archivePath} += ".bg.pdf";
+    std::error_code bgEc;
+    if (fs::exists(companionBgPdf, bgEc) && !bgEc) {
+        fs::remove(companionBgPdf, bgEc);
+        if (bgEc) {
+            g_warning("Could not remove companion PDF \"%s\": %s",
+                      char_cast(companionBgPdf.u8string().c_str()), bgEc.message().c_str());
+        }
+    }
+
+    const fs::path rawParentDir = archivePath.parent_path();
+    const fs::path parentDir = rawParentDir.empty() ? fs::path(".") : rawParentDir;
+    const std::string archiveName = toUtf8Str(archivePath.filename());
+    if (!archiveName.empty()) {
+        std::error_code dirEc;
+        for (const auto& entry: fs::directory_iterator(parentDir, dirEc)) {
+            if (dirEc) {
+                break;
+            }
+            const std::string fn = toUtf8Str(entry.path().filename());
+            if (SaveHandler::isAttachedBgPngFilename(fn, archiveName)) {
+                std::error_code pngEc;
+                fs::remove(entry.path(), pngEc);
+                if (pngEc) {
+                    g_warning("Could not remove companion background PNG \"%s\": %s",
+                              char_cast(entry.path().u8string().c_str()), pngEc.message().c_str());
+                }
+            }
+        }
+    }
+    return true;
+}

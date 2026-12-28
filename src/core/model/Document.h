@@ -116,6 +116,8 @@ public:
     void lock_shared();
     void unlock_shared();
     bool try_lock_shared();
+    /// True if the calling thread currently holds an exclusive or shared lock on this Document.
+    bool isLockedByCurrentThread() const noexcept;
 
     inline Util::PathStorageMode getPathStorageMode() const { return pathStorageMode; }
     inline void setPathStorageMode(Util::PathStorageMode m) { pathStorageMode = m; }

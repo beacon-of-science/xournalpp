@@ -87,6 +87,7 @@ public:
     ~Control() override;
 
     void initWindow(MainWindow* win, bool disableAudio);
+    void clearWindowPtr() noexcept { this->win = nullptr; }
 
 public:
     /// Asymchronously closes the current document and replaces it by a new file
@@ -112,6 +113,21 @@ public:
      */
     void openFileWithoutSavingTheCurrentDocument(fs::path filepath, bool attachToDocument, int scrollToPage,
                                                  std::function<void(bool)> callback);
+
+    /**
+     * Two-phase emergency save recovery: validates & loads into a temporary Document first,
+     * leaving the currently active document (path, pages, undo state) completely untouched on failure.
+     * On partial/warning-bearing restore, clears the restored filepath (forcing Save As) and sets
+     * *outKeepRecoveryFile = true so callers preserve the recovery snapshot.
+     */
+    bool restoreEmergencyDocument(const fs::path& emergencyFile, bool* outKeepRecoveryFile = nullptr);
+
+    /**
+     * Handle autosave prompt response (RECOVER = 1, DISCARD = 2, anything else = keep backup & proceed).
+     */
+    static void handleAutosaveRecoveryResponse(Control* ctrl, const fs::path& origPath, const fs::path& autosavePath,
+                                               int scrollToPage, int response, std::function<void(bool)> onDone,
+                                               std::function<void()> proceedOpen);
 
     void print();
     void exportAsPdf();

@@ -54,6 +54,7 @@
 #include "control/settings/ViewModes.h"                          // for ViewM..
 #include "control/tools/TextEditor.h"                            // for Text...
 #include "control/xojfile/LoadHandler.h"                         // for Load...
+#include "control/xojfile/SaveHandler.h"                         // for Save...
 #include "control/zoom/ZoomControl.h"                            // for Zoom...
 #include "gui/FloatingToolbox.h"                                 // for Floa...
 #include "gui/Layout.h"                                          // for Layout
@@ -135,6 +136,7 @@
 #include "view/overlays/OverlayView.h"                           // for Over...
 
 #include "CrashHandler.h"                    // for emer...
+#include "undo/EmergencySaveRestore.h"       // for EmergencySaveRestore
 #include "PageBackgroundChangeController.h"  // for Page...
 #include "PrintHandler.h"                    // for print
 #include "UndoRedoController.h"              // for Undo...
@@ -172,10 +174,6 @@ Control::Control(GApplication* gtkApp, GladeSearchpath* gladeSearchPath): gtkApp
 
     this->doc = new Document(this);
 
-    // for crashhandling
-    setEmergencyDocument(this->doc);
-
-
     this->zoom = new ZoomControl();
 
     this->toolHandler = new ToolHandler(this, this->settings);
@@ -211,6 +209,7 @@ struct Control::EyedropperState {
 };
 
 Control::~Control() {
+    setEmergencyDocument(nullptr);
     this->cancelEyedropper();
     AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     g_source_remove(this->changeTimout);
@@ -1690,9 +1689,12 @@ void Control::replaceDocument(std::unique_ptr<Document> doc, int scrollToPage) {
 
     this->doc->lock();
     *this->doc = *doc;  // This calls fireDocumentChanged(DOCUMENT_CHANGE_COMPLETE). No need to fire it again
+    const bool hasPages = this->doc->getPageCount() > 0;
     this->doc->unlock();
 
-    setEmergencyDocument(this->doc);
+    if (hasPages) {
+        setEmergencyDocument(this->doc);
+    }
 
     // Set folder as last save path, so the next save will be at the current document location
     // This is important because of the new .xopp format, where Xournal .xoj handled as import,
@@ -1751,6 +1753,222 @@ static auto formatErrorMessages(const std::vector<std::string>& errorMessages) -
         result.append('\n' + *it);
     }
     return result;
+}
+
+bool Control::restoreEmergencyDocument(const fs::path& emergencyFile, bool* outKeepRecoveryFile) {
+    if (outKeepRecoveryFile) {
+        *outKeepRecoveryFile = false;
+    }
+    std::error_code exErr;
+    if (emergencyFile.empty() || !fs::exists(emergencyFile, exErr) || exErr) {
+        if (outKeepRecoveryFile) {
+            *outKeepRecoveryFile = true;
+        }
+        return false;
+    }
+
+    std::string txErr;
+    if (!SaveHandler::recoverPendingTransaction(emergencyFile, &txErr)) {
+        if (outKeepRecoveryFile) {
+            *outKeepRecoveryFile = true;
+        }
+        std::string msg = FS(_F("无法恢复崩溃前的文档 \"{1}\"，因为保存事务回放尚未完成。\n\n<b>{2}</b>") %
+                             emergencyFile.u8string() % txErr);
+        XojMsgBox::showMarkupMessageToUser(this->getGtkWindow(), msg, "", GTK_MESSAGE_ERROR);
+        return false;
+    }
+
+    const auto meta = LoadHandler::readAutosaveMetadata(emergencyFile);
+    bool externalPdfUpdatedAfterBackup = false;
+
+    // Branch A: Original session was an in-place editable PDF whose original file still exists on disk.
+    if (meta.present && !meta.sourcePath.empty() && Util::hasPdfFileExt(meta.sourcePath)) {
+        std::error_code srcErr;
+        if (fs::exists(meta.sourcePath, srcErr) && !srcErr) {
+            std::unique_ptr<Document> restoredDoc;
+            std::string errMsg;
+            std::vector<std::string> loadWarnings;
+            bool isProtectedLoad = false;
+            if (!InplacePdfPersistence::restoreEditablePdfFromAutosave(this, meta.sourcePath, emergencyFile,
+                                                                       restoredDoc, errMsg, &loadWarnings,
+                                                                       &isProtectedLoad) ||
+                !restoredDoc || restoredDoc->getPageCount() == 0) {
+                std::string msg = FS(_F("无法恢复崩溃前的 PDF 文档 \"{1}\"。\n\n<b>{2}</b>") %
+                                     emergencyFile.u8string() %
+                                     (errMsg.empty() ? std::string("恢复文件已损坏或缺少必要页面。") : errMsg));
+                XojMsgBox::showMarkupMessageToUser(this->getGtkWindow(), msg, "", GTK_MESSAGE_ERROR);
+                return false;
+            }
+
+            const bool isPartialRestore = isProtectedLoad || !loadWarnings.empty();
+            if (isPartialRestore) {
+                restoredDoc->setFilepath("");
+                if (outKeepRecoveryFile) {
+                    *outKeepRecoveryFile = true;
+                }
+            } else if (meta.sourceMtime > 0) {
+                std::error_code mtErr;
+                const auto curWt = fs::last_write_time(meta.sourcePath, mtErr);
+                if (!mtErr) {
+                    const auto sysTime = std::chrono::time_point_cast<std::chrono::seconds>(
+                            curWt - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+                    const long long curMtimeSec = static_cast<long long>(sysTime.time_since_epoch().count());
+                    externalPdfUpdatedAfterBackup = (curMtimeSec > meta.sourceMtime);
+                }
+            }
+
+            this->replaceDocument(std::move(restoredDoc), -1);
+            this->undoRedo->addUndoAction(std::make_unique<EmergencySaveRestore>());
+            this->updateWindowTitle();
+
+            if (isPartialRestore) {
+                std::string warnMsg =
+                        FS(_F("已按受保护模式恢复 \"{1}\"（存在加载错误、旧版格式或缺失背景引用）。为保护原 PDF 不被覆盖，已清除保存路径（请另存为新文件），并保留崩溃恢复副本。") %
+                           meta.sourcePath.filename().u8string());
+                if (!loadWarnings.empty()) {
+                    warnMsg += "\n\n错误信息：\n<tt>" + formatErrorMessages(loadWarnings) + "</tt>";
+                }
+                XojMsgBox::showMarkupMessageToUser(this->getGtkWindow(), warnMsg, "", GTK_MESSAGE_WARNING);
+            } else if (externalPdfUpdatedAfterBackup) {
+                std::string warnMsg =
+                        FS(_F("已恢复 \"{1}\" 的崩溃前内容。\n"
+                              "注意：磁盘上的原 PDF 在备份后曾被外部程序修改。按 Ctrl+S 将覆盖原 PDF，或按 "
+                              "Ctrl+Shift+S 另存为新文件。") %
+                           meta.sourcePath.filename().u8string());
+                XojMsgBox::showMarkupMessageToUser(this->getGtkWindow(), warnMsg, "", GTK_MESSAGE_WARNING);
+            }
+            return true;
+        }
+    }
+
+    // Branch B: Standard .xopp document, unsaved note, missing PDF source, or legacy metadata-less snapshot.
+    std::unique_ptr<Document> restoredDoc;
+    std::optional<MissingPdfData> missingPdf{};
+    std::vector<std::string> errorMessages{};
+    int fileVersion = 0;
+    bool attachedPdfFailed = false;
+    try {
+        LoadHandler loadHandler(&errorMessages);
+        restoredDoc = loadHandler.loadDocument(emergencyFile);
+        fileVersion = loadHandler.getFileVersion();
+        attachedPdfFailed = loadHandler.isAttachedPdfLoadFailed();
+        if (!loadHandler.getMissingPdfFilename().empty() || loadHandler.isAttachedPdfMissing()) {
+            missingPdf = {loadHandler.isAttachedPdfMissing(), loadHandler.getMissingPdfFilename()};
+        }
+    } catch (const std::exception& e) {
+        g_warning("restoreEmergencyDocument failed: %s", e.what());
+        std::string msg = FS(_F("无法恢复崩溃前的文档 \"{1}\"。\n\n<tt>{2}</tt>\n<b>{3}</b>") %
+                             emergencyFile.u8string() % formatErrorMessages(errorMessages) % e.what());
+        XojMsgBox::showMarkupMessageToUser(this->getGtkWindow(), msg, "", GTK_MESSAGE_ERROR);
+        return false;
+    }
+
+    if (!restoredDoc || restoredDoc->getPageCount() == 0) {
+        return false;
+    }
+
+    const bool isPartialRestore =
+            !errorMessages.empty() || fileVersion == 1 || attachedPdfFailed ||
+            (missingPdf && (missingPdf->wasPdfAttached || !missingPdf->missingFileName.empty()));
+
+    fs::path targetPath;
+    if (!isPartialRestore && meta.present && !meta.sourcePath.empty() && !Util::hasPdfFileExt(meta.sourcePath)) {
+        targetPath = meta.sourcePath;
+    }
+    restoredDoc->setFilepath(targetPath);
+    if (isPartialRestore && outKeepRecoveryFile) {
+        *outKeepRecoveryFile = true;
+    }
+
+    this->replaceDocument(std::move(restoredDoc), -1);
+
+    if (!errorMessages.empty()) {
+        std::string msg =
+                FS(_F("There were some errors while loading the file. Some information might have been lost. "
+                      "To protect your original file, Save As will be required and the recovery snapshot has been kept.\n\n"
+                      "Error messages:\n<tt>{1}</tt>") %
+                   formatErrorMessages(errorMessages));
+        XojMsgBox::showMarkupMessageToUser(this->getGtkWindow(), msg, "", GTK_MESSAGE_WARNING);
+    }
+    if (missingPdf && (missingPdf->wasPdfAttached || !missingPdf->missingFileName.empty())) {
+        this->promptMissingPdf(missingPdf.value(), emergencyFile);
+    }
+
+    this->undoRedo->addUndoAction(std::make_unique<EmergencySaveRestore>());
+    this->updateWindowTitle();
+    return true;
+}
+
+void Control::handleAutosaveRecoveryResponse(Control* ctrl, const fs::path& origPath, const fs::path& autosavePath,
+                                             int scrollToPage, int response, std::function<void(bool)> onDone,
+                                             std::function<void()> proceedOpen) {
+    enum { RECOVER = 1, DISCARD = 2 };
+    if (response == RECOVER) {
+        if (Util::hasPdfFileExt(origPath)) {
+            std::unique_ptr<Document> restoredDoc;
+            std::string errMsg;
+            std::vector<std::string> loadWarnings;
+            bool isProtectedLoad = false;
+            const bool ok = InplacePdfPersistence::restoreEditablePdfFromAutosave(
+                    ctrl, origPath, autosavePath, restoredDoc, errMsg, &loadWarnings, &isProtectedLoad);
+            if (ok && restoredDoc) {
+                const bool isPartial = isProtectedLoad || !loadWarnings.empty();
+                if (isPartial) {
+                    restoredDoc->setFilepath("");
+                }
+                ctrl->replaceDocument(std::move(restoredDoc), scrollToPage);
+                if (ctrl->undoRedo) {
+                    ctrl->undoRedo->addUndoAction(std::make_unique<EmergencySaveRestore>());
+                }
+                ctrl->updateWindowTitle();
+                if (isPartial) {
+                    std::string warnMsg =
+                            "已按受保护模式恢复 PDF 自动备份（存在加载错误、旧版格式或缺失背景引用）。为保护原 PDF 不被覆盖，已清除保存路径（请另存为新文件）。";
+                    if (!loadWarnings.empty()) {
+                        warnMsg += "\n\n<tt>" + formatErrorMessages(loadWarnings) + "</tt>";
+                    }
+                    XojMsgBox::showMarkupMessageToUser(ctrl->getGtkWindow(), warnMsg, "", GTK_MESSAGE_WARNING);
+                }
+            } else {
+                std::string eMsg = FS(_F("无法从 PDF 自动备份恢复：\n{1}") % errMsg);
+                XojMsgBox::showErrorToUser(ctrl->getGtkWindow(), eMsg);
+            }
+            if (onDone) {
+                onDone(ok);
+            }
+        } else {
+            ctrl->openXoppFile(
+                    autosavePath, scrollToPage,
+                    [ctrl, origPath, autosavePath, onDone](bool ok) {
+                        if (ok && ctrl->doc) {
+                            ctrl->doc->lock();
+                            const bool hasUnloadedPdf =
+                                    ((ctrl->doc->isAttachPdf() || !ctrl->doc->getPdfFilepath().empty()) &&
+                                     ctrl->doc->getPdfPageCount() == 0);
+                            const bool cleanFullLoad = (ctrl->doc->getFilepath() == autosavePath) && !hasUnloadedPdf;
+                            ctrl->doc->setFilepath(cleanFullLoad ? origPath : fs::path{});
+                            ctrl->doc->unlock();
+                            if (ctrl->undoRedo) {
+                                ctrl->undoRedo->addUndoAction(std::make_unique<EmergencySaveRestore>());
+                            }
+                            ctrl->updateWindowTitle();
+                        }
+                        if (onDone) {
+                            onDone(ok);
+                        }
+                    });
+        }
+    } else if (response == DISCARD) {
+        (void)SaveHandler::removeArchiveWithCompanions(autosavePath);
+        if (proceedOpen) {
+            proceedOpen();
+        }
+    } else {
+        // Window dismissal (e.g. GTK_RESPONSE_DELETE_EVENT) must NEVER delete a recoverable autosave.
+        if (proceedOpen) {
+            proceedOpen();
+        }
+    }
 }
 
 void Control::openXoppFile(fs::path filepath, int scrollToPage, std::function<void(bool)> callback) {
@@ -1933,19 +2151,6 @@ void Control::openFileWithoutSavingTheCurrentDocument(fs::path filepath, bool at
         }
 
         if (Util::hasPdfFileExt(filepath)) {
-            if (!attachToDocument && this->settings->isAutoloadPdfXoj()) {
-                const std::vector<std::string> exts = {".xopp", ".xoj", ".pdf.xopp", ".pdf.xoj"};
-                fs::path root = filepath;
-                Util::clearExtensions(root, ".pdf");
-                for (const std::string& ext: exts) {
-                    fs::path f = root;
-                    f += ext;
-                    if (fs::exists(f)) {
-                        this->openXoppFile(std::move(f), scrollToPage, *sharedCb);
-                        return;
-                    }
-                }
-            }
             (*sharedCb)(this->openPdfFile(std::move(filepath), attachToDocument, scrollToPage));
             return;
         }
@@ -1957,13 +2162,21 @@ void Control::openFileWithoutSavingTheCurrentDocument(fs::path filepath, bool at
         const fs::path autosavePath = getSiblingAutosavePath(filepath);
         std::error_code exErr;
         if (!autosavePath.empty() && fs::exists(autosavePath, exErr) && !exErr) {
+            if (!SaveHandler::recoverPendingTransaction(autosavePath, nullptr)) {
+                proceedOpen();
+                return;
+            }
             bool shouldPrompt = false;
             const auto meta = LoadHandler::readAutosaveMetadata(autosavePath);
 
             std::error_code srcErr;
             const auto srcWt = fs::last_write_time(filepath, srcErr);
-            const long long srcMtimeSec =
-                    srcErr ? 0LL : std::chrono::duration_cast<std::chrono::seconds>(srcWt.time_since_epoch()).count();
+            long long srcMtimeSec = 0LL;
+            if (!srcErr) {
+                const auto sysTime = std::chrono::time_point_cast<std::chrono::seconds>(
+                        srcWt - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+                srcMtimeSec = static_cast<long long>(sysTime.time_since_epoch().count());
+            }
 
             std::error_code autoErr;
             const auto autoWt = fs::last_write_time(autosavePath, autoErr);
@@ -1997,60 +2210,14 @@ void Control::openFileWithoutSavingTheCurrentDocument(fs::path filepath, bool at
                         this->getGtkWindow(), "发现自动保存备份", msg, buttons,
                         [ctrl = this, origPath = filepath, autosavePath, scrollToPage, sharedCb,
                          proceedOpen = std::move(proceedOpen)](int response) mutable {
-                            if (response == RECOVER) {
-                                if (Util::hasPdfFileExt(origPath)) {
-                                    std::unique_ptr<Document> restoredDoc;
-                                    std::string errMsg;
-                                    const bool ok = InplacePdfPersistence::restoreEditablePdfFromAutosave(
-                                            ctrl, origPath, autosavePath, restoredDoc, errMsg);
-                                    if (ok && restoredDoc) {
-                                        ctrl->replaceDocument(std::move(restoredDoc), scrollToPage);
-                                        if (ctrl->undoRedo) {
-                                            class EmergencySaveRestoreUndoAction: public UndoAction {
-                                            public:
-                                                explicit EmergencySaveRestoreUndoAction(const PageRef& p):
-                                                        UndoAction("EmergencySaveRestore") {
-                                                    this->page = p;
-                                                }
-                                                bool undo(Control*) override { return true; }
-                                                bool redo(Control*) override { return true; }
-                                                std::string getText() override { return "从自动备份恢复文档"; }
-                                            };
-                                            PageRef firstPage = (ctrl->doc && ctrl->doc->getPageCount() > 0)
-                                                                        ? ctrl->doc->getPage(0)
-                                                                        : nullptr;
-                                            ctrl->undoRedo->addUndoAction(
-                                                    std::make_unique<EmergencySaveRestoreUndoAction>(firstPage));
+                            Control::handleAutosaveRecoveryResponse(
+                                    ctrl, origPath, autosavePath, scrollToPage, response,
+                                    [sharedCb](bool ok) {
+                                        if (*sharedCb) {
+                                            (*sharedCb)(ok);
                                         }
-                                        ctrl->updateWindowTitle();
-                                    } else {
-                                        std::string eMsg = FS(_F("无法从 PDF 自动备份恢复：\n{1}") % errMsg);
-                                        XojMsgBox::showErrorToUser(ctrl->getGtkWindow(), eMsg);
-                                    }
-                                    if (*sharedCb) {
-                                        (*sharedCb)(ok);
-                                    }
-                                } else {
-                                    ctrl->openXoppFile(
-                                            autosavePath, scrollToPage,
-                                            [ctrl, origPath, sharedCb](bool ok) {
-                                                if (ok && ctrl->doc) {
-                                                    ctrl->doc->lock();
-                                                    ctrl->doc->setFilepath(origPath);
-                                                    ctrl->doc->unlock();
-                                                    ctrl->updateWindowTitle();
-                                                }
-                                                if (*sharedCb) {
-                                                    (*sharedCb)(ok);
-                                                }
-                                            });
-                                }
-                            } else {
-                                std::error_code rmErr;
-                                fs::remove(autosavePath, rmErr);
-                                fs::remove(fs::path{autosavePath} += ".bg.pdf", rmErr);
-                                proceedOpen();
-                            }
+                                    },
+                                    std::move(proceedOpen));
                         });
                 return;
             }
@@ -2362,7 +2529,8 @@ void Control::askToAnnotatePdf() {
             xoj::OpenDlg::showAnnotatePdfDialog(ctrl->getGtkWindow(), ctrl->settings,
                                                 [ctrl](fs::path path, bool attachPdf) {
                                                     if (!path.empty()) {
-                                                        ctrl->openPdfFile(std::move(path), attachPdf, -1);
+                                                        ctrl->openFileWithoutSavingTheCurrentDocument(
+                                                                std::move(path), attachPdf, -1, [](bool) {});
                                                     }
                                                 });
         }
@@ -2817,16 +2985,25 @@ void Control::saveImpl(bool saveAs, std::function<void(bool)> callback) {
     fs::path filepath = this->doc->getFilepath();
     this->doc->unlock_shared();
 
-    auto doSave = [ctrl = this, cb = std::move(callback)](fs::path targetPath = {}) {
+    auto sharedCb = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    auto doSave = [ctrl = this, sharedCb](fs::path targetPath = {}) {
         // clear selection before saving
         ctrl->clearSelectionEndText();
 
-        auto* job = new SaveJob(ctrl, std::move(cb), std::move(targetPath));
+        auto* job = new SaveJob(
+                ctrl, [sharedCb](bool ok) {
+                    if (*sharedCb) {
+                        (*sharedCb)(ok);
+                    }
+                },
+                std::move(targetPath));
         ctrl->scheduler->addJob(job, JOB_PRIORITY_URGENT);
         job->unref();
     };
 
-    if (saveAs || filepath.empty()) {
+    const bool parentMissing =
+            !filepath.empty() && !filepath.parent_path().empty() && !fs::exists(filepath.parent_path());
+    if (saveAs || filepath.empty() || parentMissing) {
         fs::path suggestedPath;
         {
             std::shared_lock<Document> lock(*this->doc);
@@ -2835,18 +3012,26 @@ void Control::saveImpl(bool saveAs, std::function<void(bool)> callback) {
                 fs::path name = filepath.filename();
                 Util::clearExtensions(name, ".pdf");
                 suggestedPath /= name;
+            } else if (!this->doc->getPdfFilepath().empty()) {
+                // Keep the original PDF stem without forcing "_annotated" on Save dialogs (Export keeps defaultPdfExportName).
+                fs::path name = this->doc->getPdfFilepath().filename();
+                Util::clearExtensions(name, ".pdf");
+                suggestedPath /= name;
             } else {
                 suggestedPath /= this->doc->createSaveFilename(Document::PDF, this->settings->getDefaultSaveName(),
-                                                               this->settings->getDefaultPdfExportName());
+                                                               u8"%{name}");
             }
         }
-        xoj::SaveExportDialog::showSaveFileDialog(getGtkWindow(), settings, std::move(suggestedPath),
-                                                  [doSave = std::move(doSave), ctrl = this](std::optional<fs::path> p) {
-                                                      if (p && !p->empty()) {
-                                                          ctrl->settings->setLastSavePath(p->parent_path());
-                                                          doSave(std::move(p.value()));
-                                                      }
-                                                  });
+        xoj::SaveExportDialog::showSaveFileDialog(
+                getGtkWindow(), settings, std::move(suggestedPath),
+                [doSave = std::move(doSave), sharedCb, ctrl = this](std::optional<fs::path> p) {
+                    if (p && !p->empty()) {
+                        ctrl->settings->setLastSavePath(p->parent_path());
+                        doSave(std::move(p.value()));
+                    } else if (*sharedCb) {
+                        (*sharedCb)(false);
+                    }
+                });
     } else {
         doSave();
     }
@@ -2879,7 +3064,7 @@ void Control::quit(bool allowCancel) {
                 audioController->stopRecording();
             }
 #endif
-            this->closeDocument();
+            // close(..., allowDestroy=true) already executed closeDocument().
             this->scheduler->stop();
             settings->save();
             g_application_quit(G_APPLICATION(gtkApp));
@@ -2950,6 +3135,7 @@ void Control::close(std::function<void(bool)> callback, const bool allowDestroy,
 }
 
 void Control::closeDocument() {
+    setEmergencyDocument(nullptr);
     AcademicTranslate::DocumentContextExtractor::instance().waitForPendingTasks();
     this->undoRedo->clearContents();
 
@@ -3769,7 +3955,9 @@ auto Control::getScheduler() const -> XournalScheduler* { return this->scheduler
 
 auto Control::getWindow() const -> MainWindow* { return this->win; }
 
-auto Control::getGtkWindow() const -> GtkWindow* { return GTK_WINDOW(this->win->getWindow()); }
+auto Control::getGtkWindow() const -> GtkWindow* {
+    return this->win ? GTK_WINDOW(this->win->getWindow()) : nullptr;
+}
 
 void Control::setRotationSnapping(bool enable) {
     settings->setSnapRotation(enable);
