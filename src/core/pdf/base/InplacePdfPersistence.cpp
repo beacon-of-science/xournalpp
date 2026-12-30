@@ -46,6 +46,7 @@
 #include "model/Stroke.h"
 #include "model/StrokeContour.h"
 #include "model/XojPage.h"
+#include "pdf/base/UniversalPdfNoteFormat.h"
 #include "pdf/base/XojCairoPdfExport.h"
 #include "pdf/base/XojPdfDocument.h"
 #include "util/Color.h"
@@ -81,9 +82,16 @@ constexpr auto KEY_INSERTED_PAGE_TAG = "/XournalppInsertedPage";
 constexpr auto KEY_ANNOT_TAG = "/XournalppAnnot";
 constexpr auto KEY_NOTE_TAG = "/XournalppNote";
 constexpr auto KEY_NOTE_QUOTE = "/XoppQuote";
+constexpr auto KEY_NOTE_RAW_TEXT = "/XoppRawText";
+constexpr auto KEY_NOTE_PLAIN_SNAP = "/XoppPlainSnap";
+constexpr auto KEY_NOTE_HEADER_SNAP = "/XoppHeaderSnap";
+constexpr auto KEY_NOTE_ORIG_COLOR = "/XoppOrigColor";
+constexpr auto KEY_NOTE_EXPORT_COLOR = "/XoppExportColor";
+constexpr auto KEY_EXPORTED_NOTE_IDS = "/XoppExportedNoteIds";
 constexpr auto KEY_ANNOT_PTS = "/XoppPts";
 constexpr auto KEY_BAKED_INK_SEQS = "/XoppBakedInkSeqs";
 constexpr auto INK_NM_PREFIX = "xopp-ink-";
+constexpr double STICKY_NOTE_ICON_SIZE = 20.0;
 
 /// Encodes a UTF-8 string into a PDF UTF-16BE string with FE FF BOM so Edge / Acrobat show CJK cleanly.
 std::string encodePdfUtf16BeBom(const std::string& utf8) {
@@ -125,13 +133,21 @@ std::string decodePdfStringUtf8(QPDFObjectHandle h) {
         for (size_t i = 2; i + 1 < raw.size(); i += 2) {
             uint32_t u = (static_cast<uint32_t>(static_cast<unsigned char>(raw[i])) << 8U) |
                          static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 1]));
-            if (u >= 0xD800U && u <= 0xDBFFU && i + 3 < raw.size()) {
-                uint32_t u2 = (static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 2])) << 8U) |
-                              static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 3]));
-                if (u2 >= 0xDC00U && u2 <= 0xDFFFU) {
-                    u = 0x10000U + (((u - 0xD800U) << 10U) | (u2 - 0xDC00U));
-                    i += 2;
+            if (u >= 0xD800U && u <= 0xDBFFU) {
+                if (i + 3 < raw.size()) {
+                    uint32_t u2 = (static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 2])) << 8U) |
+                                  static_cast<uint32_t>(static_cast<unsigned char>(raw[i + 3]));
+                    if (u2 >= 0xDC00U && u2 <= 0xDFFFU) {
+                        u = 0x10000U + (((u - 0xD800U) << 10U) | (u2 - 0xDC00U));
+                        i += 2;
+                    } else {
+                        u = 0xFFFDU;
+                    }
+                } else {
+                    u = 0xFFFDU;
                 }
+            } else if (u >= 0xDC00U && u <= 0xDFFFU) {
+                u = 0xFFFDU;
             }
             char buf[6]{};
             int n = g_unichar_to_utf8(static_cast<gunichar>(u), buf);
@@ -269,11 +285,21 @@ struct ExtractedInkAnnot {
 struct ExtractedStickyNote {
     std::string id;
     std::string noteText;
+    std::string diskPlainLf;
+    std::string headerSnap;
     std::string author;
     std::string quoteText;
     Color color{0xFFFFDC33U};
+    Color diskColor{0xFFFFDC33U};
+    bool hasExportColor = false;
+    uint32_t exportRgb = 0;
+    bool hasOrigColor = false;
+    bool hasPrivateSnapshot = false;
     bool fromExternalPdf = false;
+    bool isXoppTagged = false;
     bool isTranslationNote = false;
+    bool hasExternalTextEdit = false;
+    bool hasExternalColorEdit = false;
     std::string origPdfKey;
     bool hasRect = false;
     double rectX1 = 0.0;
@@ -302,6 +328,7 @@ struct PageInkSnapshot {
     PdfPageTransform transform;
     std::vector<ExtractedInkAnnot> annots;
     std::vector<ExtractedStickyNote> notes;
+    std::unordered_set<std::string> exportedNoteIds;
     std::vector<ExtractedTextMarkup> markups;
 };
 
@@ -310,6 +337,10 @@ std::string makeObjKey(QPDFObjectHandle obj) {
         return {};
     }
     return std::to_string(obj.getObjectID()) + ":" + std::to_string(obj.getGeneration());
+}
+
+std::string makePageSubtypeNmKey(size_t origPageIdx, const std::string& subtype, const std::string& nm) {
+    return "p" + std::to_string(origPageIdx) + ":" + subtype + ":" + nm;
 }
 
 void buildMarkupAppearanceStream(QPDF& pdf, QPDFObjectHandle& annot, const PdfTextMarkup& m,
@@ -483,8 +514,8 @@ QPDFObjectHandle copyExternalAnnotCleanly(QPDF& targetPdf, QPDFObjectHandle page
     if (!copied.isIndirect()) {
         copied = targetPdf.makeIndirectObject(copied);
     }
+    copied.replaceKey("/P", pageDict);
     if (!savedP.isNull()) {
-        copied.replaceKey("/P", pageDict);
         origAnnot.replaceKey("/P", savedP);
     }
     outAnnotsList.push_back(copied);
@@ -492,17 +523,25 @@ QPDFObjectHandle copyExternalAnnotCleanly(QPDF& targetPdf, QPDFObjectHandle page
     if (!savedPopup.isNull() && savedPopup.isDictionary()) {
         QPDFObjectHandle savedPopParent =
                 savedPopup.hasKey("/Parent") ? savedPopup.getKey("/Parent") : QPDFObjectHandle::newNull();
+        QPDFObjectHandle savedPopP = savedPopup.hasKey("/P") ? savedPopup.getKey("/P") : QPDFObjectHandle::newNull();
         if (!savedPopParent.isNull()) {
             savedPopup.removeKey("/Parent");
+        }
+        if (!savedPopP.isNull()) {
+            savedPopup.removeKey("/P");
         }
         QPDFObjectHandle copiedPopup = targetPdf.copyForeignObject(savedPopup);
         if (!copiedPopup.isIndirect()) {
             copiedPopup = targetPdf.makeIndirectObject(copiedPopup);
         }
         copiedPopup.replaceKey("/Parent", copied);
+        copiedPopup.replaceKey("/P", pageDict);
         copied.replaceKey("/Popup", copiedPopup);
         if (!savedPopParent.isNull()) {
             savedPopup.replaceKey("/Parent", savedPopParent);
+        }
+        if (!savedPopP.isNull()) {
+            savedPopup.replaceKey("/P", savedPopP);
         }
         origAnnot.replaceKey("/Popup", savedPopup);
         outAnnotsList.push_back(copiedPopup);
@@ -512,10 +551,142 @@ QPDFObjectHandle copyExternalAnnotCleanly(QPDF& targetPdf, QPDFObjectHandle page
     return copied;
 }
 
+/// Computes a standards-compliant /Popup /Rect in the rotated visual display space
+/// and transforms it back to PDF coordinates so 0/90/180/270-degree pages stay upright & clamped.
+std::vector<QPDFObjectHandle> computeClampedPopupRect(double noteX, double noteY, double iconSize,
+                                                      const PdfPageTransform& tf) {
+    const double cropW = std::max(1.0, tf.urx - tf.llx);
+    const double cropH = std::max(1.0, tf.ury - tf.lly);
+    const double dispW = (tf.rot == 90 || tf.rot == 270) ? cropH : cropW;
+    const double dispH = (tf.rot == 90 || tf.rot == 270) ? cropW : cropH;
+    const double sx = std::max(1e-6, tf.sx);
+    const double sy = std::max(1e-6, tf.sy);
+
+    const double marginX = (dispW > 48.0) ? 12.0 : 0.0;
+    const double marginY = (dispH > 48.0) ? 12.0 : 0.0;
+    const double safeMinX = marginX;
+    const double safeMaxX = dispW - marginX;
+    const double safeMinY = marginY;
+    const double safeMaxY = dispH - marginY;
+    const double popW = std::min(260.0, std::max(140.0, safeMaxX - safeMinX));
+    const double popH = std::min(180.0, std::max(100.0, safeMaxY - safeMinY));
+
+    const double dx1 = noteX * sx;
+    const double dy1 = noteY * sy;
+    const double dx2 = (noteX + iconSize) * sx;
+
+    double px1 = dx2 + 8.0;
+    double px2 = px1 + popW;
+    if (px2 > safeMaxX) {
+        px2 = dx1 - 8.0;
+        px1 = px2 - popW;
+    }
+    if (px1 < safeMinX) {
+        px1 = safeMinX;
+        px2 = std::min(safeMaxX, px1 + popW);
+    }
+    if (px2 > safeMaxX) {
+        px2 = safeMaxX;
+        px1 = std::max(safeMinX, px2 - popW);
+    }
+
+    double py1 = dy1 - 12.0;
+    double py2 = py1 + popH;
+    if (py1 < safeMinY) {
+        py1 = safeMinY;
+        py2 = std::min(safeMaxY, py1 + popH);
+    }
+    if (py2 > safeMaxY) {
+        py2 = safeMaxY;
+        py1 = std::max(safeMinY, py2 - popH);
+    }
+
+    const auto c1 = tf.toPdf(px1 / sx, py1 / sy);
+    const auto c2 = tf.toPdf(px2 / sx, py2 / sy);
+    return {
+            QPDFObjectHandle::newReal(std::min(c1.first, c2.first), 2),
+            QPDFObjectHandle::newReal(std::min(c1.second, c2.second), 2),
+            QPDFObjectHandle::newReal(std::max(c1.first, c2.first), 2),
+            QPDFObjectHandle::newReal(std::max(c1.second, c2.second), 2),
+    };
+}
+
+bool isAiStickyNoteModel(const PdfStickyNote& n) {
+    return !n.isTranslationNote && n.author.find("AI") != std::string::npos;
+}
+
+Color chooseExternalNoteColor(const PdfStickyNote& n, bool isAi) {
+    // Use a brighter sky-blue tint in external PDF popups so Acrobat/Edge/WPS dark title text stays readable
+    if (isAi && uint32_t(n.color) == 0xFF295FCFU) {
+        return Color(0xFF61ADFFU);
+    }
+    return n.color;
+}
+
+Color parseAnnotColor(QPDFObjectHandle dict);
+
+void applyUniversalNoteFields(QPDFObjectHandle annot, const PdfStickyNote& n, const std::string& modDate) {
+    const bool isAi = isAiStickyNoteModel(n);
+    const std::string headerSnap = UniversalPdfNoteFormat::buildCompactQuoteHeader(n.quoteText);
+    const std::string plainLf = UniversalPdfNoteFormat::formatUniversalPdfStickyNote(n.noteText, n.quoteText, isAi);
+    const std::string plainCrLf = UniversalPdfNoteFormat::toPdfCrLf(plainLf);
+    const Color extCol = chooseExternalNoteColor(n, isAi);
+
+    const std::string prevPlainLf =
+            annot.hasKey("/Contents") ? UniversalPdfNoteFormat::normalizePdfLf(decodePdfStringUtf8(annot.getKey("/Contents")))
+                                      : "";
+    const bool contentChanged = !annot.hasKey("/Contents") || (prevPlainLf != plainLf);
+    const Color prevCol = annot.hasKey("/C") ? parseAnnotColor(annot) : extCol;
+    const bool colorChanged = !annot.hasKey("/C") || prevCol.red != extCol.red || prevCol.green != extCol.green ||
+                              prevCol.blue != extCol.blue;
+    const bool iconChanged = !annot.hasKey("/Name") || !annot.getKey("/Name").isName() ||
+                             annot.getKey("/Name").getName() != "/Comment";
+
+    if (contentChanged && annot.hasKey("/RC")) {
+        annot.removeKey("/RC");
+    }
+    if ((colorChanged || iconChanged) && annot.hasKey("/AP")) {
+        annot.removeKey("/AP");
+    }
+
+    const char* subjText = isAi ? "AI 批注" : (n.isTranslationNote ? "译注便签" : "批注便签");
+    annot.replaceKey("/Name", QPDFObjectHandle::newName("/Comment"));
+    annot.replaceKey("/F", QPDFObjectHandle::newInteger(28));  // Print (4) | NoZoom (8) | NoRotate (16)
+    annot.replaceKey("/Subj", QPDFObjectHandle::newString(encodePdfUtf16BeBom(subjText)));
+    annot.replaceKey("/C", QPDFObjectHandle::newArray({
+                                   QPDFObjectHandle::newReal(extCol.red / 255.0, 3),
+                                   QPDFObjectHandle::newReal(extCol.green / 255.0, 3),
+                                   QPDFObjectHandle::newReal(extCol.blue / 255.0, 3),
+                           }));
+    annot.replaceKey("/Contents", QPDFObjectHandle::newString(encodePdfUtf16BeBom(plainCrLf)));
+    annot.replaceKey("/T",
+                     QPDFObjectHandle::newString(encodePdfUtf16BeBom(n.author.empty() ? "Xournal++ Studio" : n.author)));
+    annot.replaceKey(KEY_NOTE_TAG, QPDFObjectHandle::newBool(true));
+    annot.replaceKey(KEY_NOTE_RAW_TEXT, QPDFObjectHandle::newString(encodePdfUtf16BeBom(n.noteText)));
+    annot.replaceKey(KEY_NOTE_PLAIN_SNAP, QPDFObjectHandle::newString(encodePdfUtf16BeBom(plainLf)));
+    if (!headerSnap.empty()) {
+        annot.replaceKey(KEY_NOTE_HEADER_SNAP, QPDFObjectHandle::newString(encodePdfUtf16BeBom(headerSnap)));
+    } else if (annot.hasKey(KEY_NOTE_HEADER_SNAP)) {
+        annot.removeKey(KEY_NOTE_HEADER_SNAP);
+    }
+    annot.replaceKey(KEY_NOTE_ORIG_COLOR,
+                     QPDFObjectHandle::newInteger(static_cast<long long>(uint32_t(n.color) & 0x00FFFFFFU)));
+    annot.replaceKey(KEY_NOTE_EXPORT_COLOR,
+                     QPDFObjectHandle::newInteger(static_cast<long long>(uint32_t(extCol) & 0x00FFFFFFU)));
+    if (!n.quoteText.empty()) {
+        annot.replaceKey(KEY_NOTE_QUOTE, QPDFObjectHandle::newString(encodePdfUtf16BeBom(n.quoteText)));
+    } else if (annot.hasKey(KEY_NOTE_QUOTE)) {
+        annot.removeKey(KEY_NOTE_QUOTE);
+    }
+    if (!modDate.empty()) {
+        annot.replaceKey("/M", QPDFObjectHandle::newString(modDate));
+    }
+}
+
 QPDFObjectHandle createTextNoteAnnot(QPDF& pdf, QPDFObjectHandle pageDict, const PdfStickyNote& n,
                                      const PdfPageTransform& tf, const std::string& modDate) {
     const auto p1 = tf.toPdf(n.x, n.y);
-    const auto p2 = tf.toPdf(n.x + 20.0, n.y + 20.0);
+    const auto p2 = tf.toPdf(n.x + STICKY_NOTE_ICON_SIZE, n.y + STICKY_NOTE_ICON_SIZE);
     const double rx1 = std::min(p1.first, p2.first);
     const double ry1 = std::min(p1.second, p2.second);
     const double rx2 = std::max(p1.first, p2.first);
@@ -525,12 +696,11 @@ QPDFObjectHandle createTextNoteAnnot(QPDF& pdf, QPDFObjectHandle pageDict, const
     annot.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
     annot.replaceKey("/Subtype", QPDFObjectHandle::newName("/Text"));
     annot.replaceKey("/P", pageDict);
-    annot.replaceKey("/Name", QPDFObjectHandle::newName(n.isTranslationNote ? "/Comment" : "/Note"));
-    annot.replaceKey(KEY_NOTE_TAG, QPDFObjectHandle::newBool(true));
-    annot.replaceKey("/F", QPDFObjectHandle::newInteger(4));  // Print flag
     annot.replaceKey("/Open", QPDFObjectHandle::newBool(false));
     annot.replaceKey("/NM", QPDFObjectHandle::newString(n.id.empty() ? "xopp-note" : n.id));
-    annot.replaceKey("/M", QPDFObjectHandle::newString(modDate));
+    if (!modDate.empty()) {
+        annot.replaceKey("/CreationDate", QPDFObjectHandle::newString(modDate));
+    }
 
     std::vector<QPDFObjectHandle> rectArr = {
             QPDFObjectHandle::newReal(rx1, 2),
@@ -539,34 +709,18 @@ QPDFObjectHandle createTextNoteAnnot(QPDF& pdf, QPDFObjectHandle pageDict, const
             QPDFObjectHandle::newReal(ry2, 2),
     };
     annot.replaceKey("/Rect", QPDFObjectHandle::newArray(rectArr));
+    applyUniversalNoteFields(annot, n, modDate);
 
-    std::vector<QPDFObjectHandle> colArr = {
-            QPDFObjectHandle::newReal(n.color.red / 255.0, 3),
-            QPDFObjectHandle::newReal(n.color.green / 255.0, 3),
-            QPDFObjectHandle::newReal(n.color.blue / 255.0, 3),
-    };
-    annot.replaceKey("/C", QPDFObjectHandle::newArray(colArr));
-    annot.replaceKey("/Contents", QPDFObjectHandle::newString(encodePdfUtf16BeBom(n.noteText)));
-    annot.replaceKey("/T",
-                     QPDFObjectHandle::newString(encodePdfUtf16BeBom(n.author.empty() ? "Xournal++ Studio" : n.author)));
-    if (!n.quoteText.empty()) {
-        annot.replaceKey(KEY_NOTE_QUOTE, QPDFObjectHandle::newString(encodePdfUtf16BeBom(n.quoteText)));
-    }
-
-    // Paired /Subtype /Popup dictionary for standards-compliant Acrobat / Edge rendering
+    // Paired /Subtype /Popup dictionary clamped inside rotated visual page bounds
     QPDFObjectHandle popup = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary());
     popup.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
     popup.replaceKey("/Subtype", QPDFObjectHandle::newName("/Popup"));
+    popup.replaceKey("/P", pageDict);
     popup.replaceKey(KEY_NOTE_TAG, QPDFObjectHandle::newBool(true));
     popup.replaceKey("/Parent", annot);
     popup.replaceKey("/Open", QPDFObjectHandle::newBool(false));
-    std::vector<QPDFObjectHandle> popRect = {
-            QPDFObjectHandle::newReal(rx2 + 8.0, 2),
-            QPDFObjectHandle::newReal(ry1 - 120.0, 2),
-            QPDFObjectHandle::newReal(rx2 + 248.0, 2),
-            QPDFObjectHandle::newReal(ry2 + 12.0, 2),
-    };
-    popup.replaceKey("/Rect", QPDFObjectHandle::newArray(popRect));
+    popup.replaceKey("/Rect",
+                     QPDFObjectHandle::newArray(computeClampedPopupRect(n.x, n.y, STICKY_NOTE_ICON_SIZE, tf)));
     annot.replaceKey("/Popup", popup);
 
     return annot;
@@ -702,6 +856,23 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
         snap.transform.sx = 1.0;
         snap.transform.sy = 1.0;
 
+        if (dict.hasKey(KEY_EXPORTED_NOTE_IDS) && dict.getKey(KEY_EXPORTED_NOTE_IDS).isArray()) {
+            QPDFObjectHandle expArr = dict.getKey(KEY_EXPORTED_NOTE_IDS);
+            const int expCount = expArr.getArrayNItems();
+            for (int ei = 0; ei < expCount; ++ei) {
+                QPDFObjectHandle item = expArr.getArrayItem(ei);
+                if (item.isString()) {
+                    const std::string expId = decodePdfStringUtf8(item);
+                    if (!expId.empty()) {
+                        snap.exportedNoteIds.insert(expId);
+                    }
+                }
+            }
+        }
+        if (stripOverlaysAndInsertedPages && dict.hasKey(KEY_EXPORTED_NOTE_IDS)) {
+            dict.removeKey(KEY_EXPORTED_NOTE_IDS);
+        }
+
         if (dict.hasKey("/Annots") && dict.getKey("/Annots").isArray()) {
             QPDFObjectHandle annots = dict.getKey("/Annots");
             const int n = annots.getArrayNItems();
@@ -725,13 +896,72 @@ void inspectAndStripPdfArtifacts(QPDF& qpdf, bool stripOverlaysAndInsertedPages,
                     extNote.id = (item.hasKey("/NM") && item.getKey("/NM").isString())
                                          ? item.getKey("/NM").getUTF8Value()
                                          : ("ext-note-p" + std::to_string(snap.diskPageIdx) + "-" + std::to_string(i));
-                    extNote.noteText = item.hasKey("/Contents") ? decodePdfStringUtf8(item.getKey("/Contents")) : "";
+                    const std::string diskPlainLf =
+                            item.hasKey("/Contents") ? UniversalPdfNoteFormat::normalizePdfLf(
+                                                               decodePdfStringUtf8(item.getKey("/Contents")))
+                                                     : "";
+                    extNote.diskPlainLf = diskPlainLf;
                     extNote.author = item.hasKey("/T") ? decodePdfStringUtf8(item.getKey("/T")) : "";
                     extNote.quoteText =
                             item.hasKey(KEY_NOTE_QUOTE) ? decodePdfStringUtf8(item.getKey(KEY_NOTE_QUOTE)) : "";
-                    extNote.color = parseAnnotColor(item);
-                    extNote.fromExternalPdf = !isBoolTrue(item, KEY_NOTE_TAG);
-                    extNote.isTranslationNote = isBoolTrue(item, KEY_NOTE_TAG) || item.hasKey(KEY_NOTE_QUOTE);
+                    extNote.headerSnap =
+                            item.hasKey(KEY_NOTE_HEADER_SNAP) ? decodePdfStringUtf8(item.getKey(KEY_NOTE_HEADER_SNAP))
+                                                              : "";
+                    if (item.hasKey(KEY_NOTE_RAW_TEXT) && item.hasKey(KEY_NOTE_PLAIN_SNAP)) {
+                        extNote.hasPrivateSnapshot = true;
+                        const std::string rawText = decodePdfStringUtf8(item.getKey(KEY_NOTE_RAW_TEXT));
+                        const std::string plainSnapLf = UniversalPdfNoteFormat::normalizePdfLf(
+                                decodePdfStringUtf8(item.getKey(KEY_NOTE_PLAIN_SNAP)));
+                        if (diskPlainLf == plainSnapLf) {
+                            extNote.noteText = rawText;
+                            extNote.hasExternalTextEdit = false;
+                        } else {
+                            extNote.noteText = UniversalPdfNoteFormat::stripAutoQuoteHeaderIfPresent(
+                                    diskPlainLf, extNote.quoteText, extNote.headerSnap);
+                            extNote.hasExternalTextEdit = true;
+                        }
+                    } else {
+                        extNote.hasPrivateSnapshot = false;
+                        extNote.noteText = diskPlainLf;
+                        extNote.hasExternalTextEdit = false;
+                    }
+                    extNote.diskColor = parseAnnotColor(item);
+                    const uint32_t diskRgb = uint32_t(extNote.diskColor) & 0x00FFFFFFU;
+                    extNote.color = extNote.diskColor;
+                    if (item.hasKey(KEY_NOTE_EXPORT_COLOR) && item.getKey(KEY_NOTE_EXPORT_COLOR).isInteger()) {
+                        extNote.hasExportColor = true;
+                        extNote.exportRgb = static_cast<uint32_t>(
+                                item.getKey(KEY_NOTE_EXPORT_COLOR).getIntValue() & 0x00FFFFFFLL);
+                    }
+                    if (item.hasKey(KEY_NOTE_ORIG_COLOR) && item.getKey(KEY_NOTE_ORIG_COLOR).isInteger()) {
+                        extNote.hasOrigColor = true;
+                        const uint32_t origRgb = static_cast<uint32_t>(
+                                item.getKey(KEY_NOTE_ORIG_COLOR).getIntValue() & 0x00FFFFFFLL);
+                        if (extNote.hasExportColor) {
+                            if (diskRgb == extNote.exportRgb) {
+                                extNote.color = Color(0xFF000000U | origRgb);
+                                extNote.hasExternalColorEdit = false;
+                            } else {
+                                extNote.color = extNote.diskColor;
+                                extNote.hasExternalColorEdit = true;
+                            }
+                        } else {
+                            // Legacy file without /XoppExportColor: keep original only when disk color still matches
+                            // default AI tint or original RGB; otherwise honor external recolor.
+                            if (diskRgb == origRgb || (origRgb == 0x295FCFU && diskRgb == 0x61ADFFU)) {
+                                extNote.color = Color(0xFF000000U | origRgb);
+                                extNote.hasExternalColorEdit = false;
+                            } else {
+                                extNote.color = extNote.diskColor;
+                                extNote.hasExternalColorEdit = true;
+                            }
+                        }
+                    }
+                    extNote.isXoppTagged = isBoolTrue(item, KEY_NOTE_TAG);
+                    extNote.fromExternalPdf = !extNote.isXoppTagged;
+                    const bool looksAiAuthor = extNote.author.find("AI") != std::string::npos;
+                    extNote.isTranslationNote =
+                            !looksAiAuthor && (extNote.isXoppTagged || item.hasKey(KEY_NOTE_QUOTE));
                     extNote.origPdfKey = makeObjKey(item);
                     if (item.hasKey("/Rect") && item.getKey("/Rect").isArray() &&
                         item.getKey("/Rect").getArrayNItems() == 4) {
@@ -1216,13 +1446,110 @@ void syncStickyNotesIntoDocument(Document* doc, const std::vector<PageInkSnapsho
     std::unique_lock<Document> lock(*doc);
     for (size_t i = 0; i < doc->getPageCount(); i++) {
         const PageInkSnapshot* snap = pageSnapMap[i];
-        if (!snap || snap->notes.empty()) {
+        if (!snap) {
             continue;
         }
         PageRef p = doc->getPage(i);
         const PdfPageTransform tf = finalizeTransformForPage(snap->transform, p->getWidth(), p->getHeight());
+
+        std::unordered_set<std::string> presentIds;
+        presentIds.reserve(snap->notes.size());
         for (const auto& ext: snap->notes) {
-            if (p->findStickyNoteById(ext.id) != nullptr) {
+            presentIds.insert(ext.id);
+        }
+
+        // Remove sticky notes that were previously exported on this PDF page but deleted externally.
+        // Notes never exported to this PDF (absent from exportedNoteIds) are preserved.
+        if (!snap->exportedNoteIds.empty()) {
+            std::vector<std::string> deletedIds;
+            for (const auto& existing: p->getStickyNotes()) {
+                if (snap->exportedNoteIds.count(existing.id) != 0 && presentIds.count(existing.id) == 0) {
+                    deletedIds.push_back(existing.id);
+                }
+            }
+            for (const auto& delId: deletedIds) {
+                p->removeStickyNote(delId);
+            }
+        }
+
+        for (const auto& ext: snap->notes) {
+            if (const auto* existing = p->findStickyNoteById(ext.id); existing != nullptr) {
+                PdfStickyNote updated = *existing;
+                bool changed = false;
+                if (updated.origPdfKey != ext.origPdfKey && !ext.origPdfKey.empty()) {
+                    updated.origPdfKey = ext.origPdfKey;
+                }
+
+                // 1) Text sync: use private snapshot when available; otherwise compare against regenerated plain text.
+                if (ext.hasPrivateSnapshot) {
+                    if (ext.hasExternalTextEdit && ext.noteText != existing->noteText) {
+                        updated.noteText = ext.noteText;
+                        changed = true;
+                    }
+                } else {
+                    const bool isAi = isAiStickyNoteModel(*existing);
+                    const std::string expectedPlain =
+                            UniversalPdfNoteFormat::formatUniversalPdfStickyNote(existing->noteText,
+                                                                                 existing->quoteText, isAi);
+                    const std::string rawNorm = UniversalPdfNoteFormat::normalizePdfLf(existing->noteText);
+                    if (ext.diskPlainLf != expectedPlain && ext.diskPlainLf != rawNorm) {
+                        const std::string stripped = UniversalPdfNoteFormat::stripAutoQuoteHeaderIfPresent(
+                                ext.diskPlainLf, existing->quoteText, ext.headerSnap);
+                        if (stripped != existing->noteText) {
+                            updated.noteText = stripped;
+                            changed = true;
+                        }
+                    }
+                }
+
+                // 2) Color sync: honor external recolor instead of blindly reverting to /XoppOrigColor.
+                const bool diskRgbDiffersFromExisting =
+                        ext.color.red != existing->color.red || ext.color.green != existing->color.green ||
+                        ext.color.blue != existing->color.blue;
+                if (ext.hasExternalColorEdit && diskRgbDiffersFromExisting) {
+                    updated.color = ext.color;
+                    changed = true;
+                } else if (!ext.hasOrigColor && !ext.hasExportColor) {
+                    const bool isAi = isAiStickyNoteModel(*existing);
+                    const Color expectedExt = chooseExternalNoteColor(*existing, isAi);
+                    const bool diskMatchesExpected =
+                            ext.diskColor.red == expectedExt.red && ext.diskColor.green == expectedExt.green &&
+                            ext.diskColor.blue == expectedExt.blue;
+                    if (!diskMatchesExpected && diskRgbDiffersFromExisting) {
+                        updated.color = ext.diskColor;
+                        changed = true;
+                    }
+                }
+
+                // 3) Position sync when moved in an external reader.
+                if (ext.hasRect) {
+                    const auto p1 = tf.toXoj(ext.rectX1, ext.rectY2);
+                    const auto p2 = tf.toXoj(ext.rectX2, ext.rectY1);
+                    const double nx =
+                            std::clamp(std::min(p1.first, p2.first), 0.0,
+                                       std::max(0.0, p->getWidth() - STICKY_NOTE_ICON_SIZE));
+                    const double ny =
+                            std::clamp(std::min(p1.second, p2.second), 0.0,
+                                       std::max(0.0, p->getHeight() - STICKY_NOTE_ICON_SIZE));
+                    if (std::hypot(nx - existing->x, ny - existing->y) > 0.5) {
+                        updated.x = nx;
+                        updated.y = ny;
+                        changed = true;
+                    }
+                }
+
+                // 4) Author sync when non-empty and changed externally.
+                if (!ext.author.empty() && ext.author != existing->author) {
+                    updated.author = ext.author;
+                    changed = true;
+                }
+
+                if (changed) {
+                    updated.dirty = true;
+                    p->addOrUpdateStickyNote(updated);
+                } else if (updated.origPdfKey != existing->origPdfKey) {
+                    p->addOrUpdateStickyNote(updated);
+                }
                 continue;
             }
             PdfStickyNote note;
@@ -1238,8 +1565,10 @@ void syncStickyNotesIntoDocument(Document* doc, const std::vector<PageInkSnapsho
             if (ext.hasRect) {
                 const auto p1 = tf.toXoj(ext.rectX1, ext.rectY2);
                 const auto p2 = tf.toXoj(ext.rectX2, ext.rectY1);
-                note.x = std::clamp(std::min(p1.first, p2.first), 0.0, std::max(0.0, p->getWidth() - 18.0));
-                note.y = std::clamp(std::min(p1.second, p2.second), 0.0, std::max(0.0, p->getHeight() - 18.0));
+                note.x = std::clamp(std::min(p1.first, p2.first), 0.0,
+                                    std::max(0.0, p->getWidth() - STICKY_NOTE_ICON_SIZE));
+                note.y = std::clamp(std::min(p1.second, p2.second), 0.0,
+                                    std::max(0.0, p->getHeight() - STICKY_NOTE_ICON_SIZE));
             }
             p->addOrUpdateStickyNote(note);
         }
@@ -2636,9 +2965,16 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
 
         // Step 3.5: Emit /Ink strokes, lossless external annotations, native text markups & sticky notes
         const std::string modDate = createPdfModDateNow();
+        struct OrigAnnotEntry {
+            QPDFObjectHandle obj;
+            size_t origPageIdx = 0;
+            std::string subtype;
+            std::string nm;
+        };
         QPDF origPdf;
         bool hasOrigPdf = false;
-        std::unordered_map<std::string, QPDFObjectHandle> origAnnotMap;
+        std::unordered_map<std::string, OrigAnnotEntry> origAnnotByObjKey;
+        std::unordered_map<std::string, OrigAnnotEntry> origAnnotByPageNm;
         std::string origBytes;
         {
             std::shared_lock<Document> origLock(*doc);
@@ -2650,31 +2986,72 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                     origPdf.processMemoryFile("orig-pdf", origBytes.data(), origBytes.size());
                     origPdf.setImmediateCopyFrom(true);
                     hasOrigPdf = true;
-                    for (auto& op: origPdf.getAllPages()) {
+                    auto origPages = origPdf.getAllPages();
+                    for (size_t opIdx = 0; opIdx < origPages.size(); ++opIdx) {
+                        auto& op = origPages[opIdx];
                         if (op.hasKey("/Annots") && op.getKey("/Annots").isArray()) {
                             QPDFObjectHandle oa = op.getKey("/Annots");
                             const int n = oa.getArrayNItems();
                             for (int k = 0; k < n; ++k) {
                                 QPDFObjectHandle item = oa.getArrayItem(k);
+                                if (!item.isDictionary()) {
+                                    continue;
+                                }
+                                const std::string subtype =
+                                        (item.hasKey("/Subtype") && item.getKey("/Subtype").isName())
+                                                ? item.getKey("/Subtype").getName()
+                                                : "";
+                                const std::string nm =
+                                        (item.hasKey("/NM") && item.getKey("/NM").isString())
+                                                ? item.getKey("/NM").getUTF8Value()
+                                                : "";
+                                OrigAnnotEntry entry{item, opIdx, subtype, nm};
                                 const std::string key = makeObjKey(item);
                                 if (!key.empty()) {
-                                    origAnnotMap[key] = item;
+                                    origAnnotByObjKey[key] = entry;
                                 }
-                                if (item.isDictionary() && item.hasKey("/NM") && item.getKey("/NM").isString()) {
-                                    const std::string nm = item.getKey("/NM").getUTF8Value();
-                                    if (!nm.empty()) {
-                                        origAnnotMap["nm:" + nm] = item;
-                                    }
+                                if (!subtype.empty() && !nm.empty()) {
+                                    origAnnotByPageNm[makePageSubtypeNmKey(opIdx, subtype, nm)] = entry;
                                 }
                             }
                         }
                     }
                 } catch (...) {
                     hasOrigPdf = false;
-                    origAnnotMap.clear();
+                    origAnnotByObjKey.clear();
+                    origAnnotByPageNm.clear();
                 }
             }
         }
+        auto findOrigAnnot = [&](const std::string& origPdfKey, const std::string& expectedSubtype,
+                                 const std::string& expectedNm, size_t pageIdxFallback) -> QPDFObjectHandle {
+            if (!hasOrigPdf) {
+                return QPDFObjectHandle::newNull();
+            }
+            if (!origPdfKey.empty()) {
+                if (auto it = origAnnotByObjKey.find(origPdfKey); it != origAnnotByObjKey.end()) {
+                    const auto& e = it->second;
+                    if (e.subtype == expectedSubtype &&
+                        (expectedNm.empty() || e.nm.empty() || e.nm == expectedNm)) {
+                        return e.obj;
+                    }
+                }
+                if (auto it = origAnnotByPageNm.find(origPdfKey); it != origAnnotByPageNm.end()) {
+                    if (it->second.subtype == expectedSubtype) {
+                        return it->second.obj;
+                    }
+                }
+            }
+            if (!expectedNm.empty()) {
+                // Page-scoped lookup prevents cross-page /NM collisions permitted by ISO 32000-1.
+                if (auto it = origAnnotByPageNm.find(
+                            makePageSubtypeNmKey(pageIdxFallback, expectedSubtype, expectedNm));
+                    it != origAnnotByPageNm.end()) {
+                    return it->second.obj;
+                }
+            }
+            return QPDFObjectHandle::newNull();
+        };
         {
             std::shared_lock<Document> annotLock(*doc);
             auto finalPages = background.getAllPages();
@@ -2734,18 +3111,15 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
 
                 // Emit native PDF text markups (/Highlight, /Underline, /StrikeOut)
                 for (const auto& mk: p->getTextMarkups()) {
-                    auto itOrig = origAnnotMap.end();
-                    if (hasOrigPdf && (mk.fromExternalPdf || !mk.origPdfKey.empty())) {
-                        if (!mk.origPdfKey.empty()) {
-                            itOrig = origAnnotMap.find(mk.origPdfKey);
-                        }
-                        if (itOrig == origAnnotMap.end() && !mk.id.empty()) {
-                            itOrig = origAnnotMap.find("nm:" + mk.id);
-                        }
-                    }
-                    if (itOrig != origAnnotMap.end()) {
+                    const std::string mkSubtype = (mk.kind == PdfMarkupKind::Highlight) ? "/Highlight"
+                                                  : (mk.kind == PdfMarkupKind::Underline) ? "/Underline"
+                                                                                          : "/StrikeOut";
+                    QPDFObjectHandle origObj = (hasOrigPdf && (mk.fromExternalPdf || !mk.origPdfKey.empty()))
+                                                       ? findOrigAnnot(mk.origPdfKey, mkSubtype, mk.id, i)
+                                                       : QPDFObjectHandle::newNull();
+                    if (!origObj.isNull()) {
                         QPDFObjectHandle copied =
-                                copyExternalAnnotCleanly(background, pageDict, itOrig->second, annotsList);
+                                copyExternalAnnotCleanly(background, pageDict, origObj, annotsList);
                         if (!copied.isNull()) {
                             if (mk.dirty) {
                                 copied.replaceKey("/C",
@@ -2754,6 +3128,11 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                                                           QPDFObjectHandle::newReal(mk.color.green / 255.0, 4),
                                                           QPDFObjectHandle::newReal(mk.color.blue / 255.0, 4)}));
                                 copied.replaceKey("/CA", QPDFObjectHandle::newReal(std::clamp(mk.opacity, 0.18, 1.0), 3));
+                                const std::string prevPlain =
+                                        copied.hasKey("/Contents") ? decodePdfStringUtf8(copied.getKey("/Contents")) : "";
+                                if (prevPlain != mk.noteText && copied.hasKey("/RC")) {
+                                    copied.removeKey("/RC");
+                                }
                                 if (!mk.noteText.empty()) {
                                     copied.replaceKey("/Contents",
                                                       QPDFObjectHandle::newString(encodePdfUtf16BeBom(mk.noteText)));
@@ -2792,23 +3171,19 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                 }
 
                 // Emit sticky & translation notes (/Subtype /Text) preserving untouched external dicts verbatim
+                std::vector<std::string> exportedIdsThisPage;
                 for (const auto& note: p->getStickyNotes()) {
-                    auto itOrig = origAnnotMap.end();
-                    if (hasOrigPdf && (note.fromExternalPdf || !note.origPdfKey.empty())) {
-                        if (!note.origPdfKey.empty()) {
-                            itOrig = origAnnotMap.find(note.origPdfKey);
-                        }
-                        if (itOrig == origAnnotMap.end() && !note.id.empty()) {
-                            itOrig = origAnnotMap.find("nm:" + note.id);
-                        }
-                    }
-                    if (itOrig != origAnnotMap.end()) {
+                    QPDFObjectHandle origObj = (hasOrigPdf && (note.fromExternalPdf || !note.origPdfKey.empty()))
+                                                       ? findOrigAnnot(note.origPdfKey, "/Text", note.id, i)
+                                                       : QPDFObjectHandle::newNull();
+                    if (!origObj.isNull()) {
                         QPDFObjectHandle copied =
-                                copyExternalAnnotCleanly(background, pageDict, itOrig->second, annotsList);
+                                copyExternalAnnotCleanly(background, pageDict, origObj, annotsList);
                         if (!copied.isNull()) {
+                            const bool isXoppNote = isBoolTrue(copied, KEY_NOTE_TAG);
                             if (note.dirty) {
                                 const auto p1 = tf.toPdf(note.x, note.y);
-                                const auto p2 = tf.toPdf(note.x + 20.0, note.y + 20.0);
+                                const auto p2 = tf.toPdf(note.x + STICKY_NOTE_ICON_SIZE, note.y + STICKY_NOTE_ICON_SIZE);
                                 const double rx1 = std::min(p1.first, p2.first);
                                 const double ry1 = std::min(p1.second, p2.second);
                                 const double rx2 = std::max(p1.first, p2.first);
@@ -2821,23 +3196,50 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                                                           QPDFObjectHandle::newReal(ry2, 2)}));
                                 if (copied.hasKey("/Popup") && copied.getKey("/Popup").isDictionary()) {
                                     QPDFObjectHandle popup = copied.getKey("/Popup");
+                                    popup.replaceKey("/P", pageDict);
                                     popup.replaceKey("/Rect",
-                                                     QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
-                                                             QPDFObjectHandle::newReal(rx2 + 8.0, 2),
-                                                             QPDFObjectHandle::newReal(ry1 - 120.0, 2),
-                                                             QPDFObjectHandle::newReal(rx2 + 248.0, 2),
-                                                             QPDFObjectHandle::newReal(ry2 + 12.0, 2)}));
+                                                     QPDFObjectHandle::newArray(computeClampedPopupRect(
+                                                             note.x, note.y, STICKY_NOTE_ICON_SIZE, tf)));
                                 }
-                                copied.replaceKey("/Contents",
-                                                  QPDFObjectHandle::newString(encodePdfUtf16BeBom(note.noteText)));
-                                copied.replaceKey("/C",
-                                                  QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
-                                                          QPDFObjectHandle::newReal(note.color.red / 255.0, 3),
-                                                          QPDFObjectHandle::newReal(note.color.green / 255.0, 3),
-                                                          QPDFObjectHandle::newReal(note.color.blue / 255.0, 3)}));
-                                if (!modDate.empty()) {
-                                    copied.replaceKey("/M", QPDFObjectHandle::newString(modDate));
+                                if (isXoppNote) {
+                                    applyUniversalNoteFields(copied, note, modDate);
+                                } else {
+                                    const std::string prevPlainLf =
+                                            copied.hasKey("/Contents")
+                                                    ? UniversalPdfNoteFormat::normalizePdfLf(
+                                                              decodePdfStringUtf8(copied.getKey("/Contents")))
+                                                    : "";
+                                    const std::string noteNormLf = UniversalPdfNoteFormat::normalizePdfLf(note.noteText);
+                                    const bool contentChanged = prevPlainLf != noteNormLf;
+                                    const Color prevCol = copied.hasKey("/C") ? parseAnnotColor(copied) : note.color;
+                                    const bool colorChanged =
+                                            !copied.hasKey("/C") || prevCol.red != note.color.red ||
+                                            prevCol.green != note.color.green || prevCol.blue != note.color.blue;
+                                    if (contentChanged) {
+                                        if (copied.hasKey("/RC")) {
+                                            copied.removeKey("/RC");
+                                        }
+                                        const std::string plainCrLf = UniversalPdfNoteFormat::toPdfCrLf(noteNormLf);
+                                        copied.replaceKey("/Contents",
+                                                          QPDFObjectHandle::newString(encodePdfUtf16BeBom(plainCrLf)));
+                                    }
+                                    if (colorChanged) {
+                                        if (copied.hasKey("/AP")) {
+                                            copied.removeKey("/AP");
+                                        }
+                                        copied.replaceKey("/C",
+                                                          QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
+                                                                  QPDFObjectHandle::newReal(note.color.red / 255.0, 3),
+                                                                  QPDFObjectHandle::newReal(note.color.green / 255.0, 3),
+                                                                  QPDFObjectHandle::newReal(note.color.blue / 255.0, 3)}));
+                                    }
+                                    if (!modDate.empty()) {
+                                        copied.replaceKey("/M", QPDFObjectHandle::newString(modDate));
+                                    }
                                 }
+                            }
+                            if (!note.id.empty()) {
+                                exportedIdsThisPage.push_back(note.id);
                             }
                             addedAny = true;
                             continue;
@@ -2849,8 +3251,21 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                         if (noteRef.hasKey("/Popup")) {
                             annotsList.push_back(noteRef.getKey("/Popup"));
                         }
+                        if (!note.id.empty()) {
+                            exportedIdsThisPage.push_back(note.id);
+                        }
                         addedAny = true;
                     }
+                }
+
+                if (!exportedIdsThisPage.empty()) {
+                    QPDFObjectHandle expArr = QPDFObjectHandle::newArray();
+                    for (const auto& eid: exportedIdsThisPage) {
+                        expArr.appendItem(QPDFObjectHandle::newString(encodePdfUtf16BeBom(eid)));
+                    }
+                    pageDict.replaceKey(KEY_EXPORTED_NOTE_IDS, expArr);
+                } else if (pageDict.hasKey(KEY_EXPORTED_NOTE_IDS)) {
+                    pageDict.removeKey(KEY_EXPORTED_NOTE_IDS);
                 }
 
                 if (addedAny || !annotsList.empty()) {
@@ -2919,16 +3334,19 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
                 PageRef pg = doc->getPage(pi);
                 for (auto& mk: pg->getTextMarkupsMutable()) {
                     if (!mk.id.empty()) {
+                        const std::string mkSubtype = (mk.kind == PdfMarkupKind::Highlight) ? "/Highlight"
+                                                      : (mk.kind == PdfMarkupKind::Underline) ? "/Underline"
+                                                                                              : "/StrikeOut";
                         mk.fromExternalPdf = true;
                         mk.dirty = false;
-                        mk.origPdfKey = "nm:" + mk.id;
+                        mk.origPdfKey = makePageSubtypeNmKey(pi, mkSubtype, mk.id);
                     }
                 }
                 for (auto& nt: pg->getStickyNotesMutable()) {
                     if (!nt.id.empty()) {
                         nt.fromExternalPdf = true;
                         nt.dirty = false;
-                        nt.origPdfKey = "nm:" + nt.id;
+                        nt.origPdfKey = makePageSubtypeNmKey(pi, "/Text", nt.id);
                     }
                 }
             }

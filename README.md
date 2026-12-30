@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/beacon-of-science/xournalpp/releases">
-    <img src="https://img.shields.io/github/v/release/beacon-of-science/xournalpp?label=Release&color=295FCF&style=flat-square" alt="Latest Release" />
+  <a href="https://github.com/beacon-of-science/xournalpp-studio/releases">
+    <img src="https://img.shields.io/github/v/release/beacon-of-science/xournalpp-studio?label=Release&color=295FCF&style=flat-square" alt="Latest Release" />
   </a>
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--2.0%2B-2E7D5B?style=flat-square" alt="License GPL-2.0+" />
@@ -37,7 +37,7 @@
 </p>
 
 > [!IMPORTANT]
-> 本项目是基于 [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp)（`1.3.8`）的独立个人定制分支。感谢 Xournal++ 核心团队及原 Xournal 贡献者的杰出工作。**请勿向上游仓库提交本分支的 Bug 或功能请求**，使用问题与建议请统一提交至本仓库 [Issues](https://github.com/beacon-of-science/xournalpp/issues)。
+> 本项目是基于 [`xournalpp/xournalpp`](https://github.com/xournalpp/xournalpp)（`1.3.8`）的独立个人定制发行版。感谢 Xournal++ 核心团队及原 Xournal 贡献者的杰出工作。**请勿向上游仓库提交本分支的 Bug 或功能请求**，使用问题与建议请统一提交至本仓库 [Issues](https://github.com/beacon-of-science/xournalpp-studio/issues)。
 
 <details>
 <summary><b>English Overview</b> — Key capabilities at a glance</summary>
@@ -95,7 +95,7 @@
 
 - 打开 PDF 直接书写，按 <kbd>Ctrl</kbd>+<kbd>S</kbd> 原位写回当前 PDF，无需反复另存 `.xopp`；新建空白笔记默认同样保存为标准 PDF。
 - **矢量笔迹通道**：手写笔迹导出为标准 PDF `/Subtype /Ink` 矢量注释（荧光笔附带 `/BM /Multiply` 正片叠底），在 Edge、Acrobat、Drawboard PDF 等阅读器中直接清晰可见；重新打开可无损还原并继续增删改，插入空白页上的笔迹持久保留。
-- **标准学术标记与批注中心**：阅读模式支持高亮、下划线、波浪线、删除线与便签（Sticky Notes）无损双向读写；侧栏「批注中心」提供按类型筛选、暗色高对比度角标与一键跳转定位。
+- **标准学术标记、通用 AI 便签与批注中心**：阅读模式支持高亮、下划线、波浪线、删除线与便签（Sticky Notes）的跨阅读器回读与保存；**AI 便签导出为标准 PDF 文本注释，自动简化 Markdown、数学公式及表格，并根据页面边界调整弹窗位置。保留 Studio 专用原文数据，支持在兼容阅读器间回读批注。实际显示效果取决于阅读器及其字体支持。**侧栏「批注中心」提供按类型筛选、暗色高对比度角标与一键跳转定位。
 
 ### 专业手写笔感与图层混合
 
@@ -155,7 +155,7 @@
 
 ## 下载与快速上手
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp/releases) 下载最新的 `Xournal++-Studio-v2.2.0-studio-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp-studio/releases) 下载最新的 `Xournal++-Studio-v2.2.2-studio-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装，已随附 GTK3 / Poppler / QPDF / SQLite / Fontconfig 全部运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选「始终使用」。
