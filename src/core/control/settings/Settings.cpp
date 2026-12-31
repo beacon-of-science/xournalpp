@@ -220,9 +220,9 @@ void Settings::loadDefault() {
     this->touchZoomStartThreshold = 0.0;
 
     this->pageRerenderThreshold = 5.0;
-    this->pdfPageCacheSize = 10;
-    this->preloadPagesBefore = 3U;
-    this->preloadPagesAfter = 5U;
+    this->pdfPageCacheSize = 6;
+    this->preloadPagesBefore = 2U;
+    this->preloadPagesAfter = 3U;
     this->eagerPageCleanup = true;
 
     this->selectionBorderColor = Color(0xFF295FCFU);
@@ -1051,10 +1051,15 @@ auto Settings::load() -> bool {
         this->studioAutoloadPdfMigrated = true;
     }
 
-    // Migrate legacy API-key providers to zero-key smart_free (Edge + local model/glossary); allow zero-key local_acp
-    if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free" &&
-        this->translateConfig.provider != "offline_local" && this->translateConfig.provider != "local_acp") {
-        this->translateConfig.provider = "smart_free";
+    // Retire legacy free web-scraping MT defaults ("smart_free"/"edge_free") in favor of unified AI translation
+    if (this->translateConfig.provider.empty() || this->translateConfig.provider == "smart_free" ||
+        this->translateConfig.provider == "edge_free") {
+        this->translateConfig.provider = "ai_assistant";
+    }
+    if (this->translateConfig.lastOnlineProvider.empty() || this->translateConfig.lastOnlineProvider == "smart_free" ||
+        this->translateConfig.lastOnlineProvider == "edge_free" ||
+        this->translateConfig.lastOnlineProvider == "offline_local") {
+        this->translateConfig.lastOnlineProvider = "ai_assistant";
     }
     if (this->translateConfig.domainGlossary.empty() || this->translateConfig.domainGlossary == "general") {
         this->translateConfig.domainGlossary = "all_science";
@@ -1150,15 +1155,42 @@ auto Settings::load() -> bool {
         save();
     }
 
-    // One-time v6 live translation migration: switch stale offline_local configs back to smart_free online mode
+    // One-time v6 live translation migration: retained as completed marker; v8 upgrades free web MT to ai_assistant
     bool v6TransMigrated = false;
     if (!ms.getBool("studioV6LiveTranslateMigrated", v6TransMigrated) || !v6TransMigrated) {
-        if (this->translateConfig.provider != "smart_free" && this->translateConfig.provider != "edge_free" &&
-            this->translateConfig.provider != "local_acp") {
-            this->translateConfig.provider = "smart_free";
+        if (this->translateConfig.provider != "offline_local" && this->translateConfig.provider != "local_acp") {
+            this->translateConfig.provider = "ai_assistant";
         }
         this->translateConfig.domainGlossary = "all_science";
         ms.setBool("studioV6LiveTranslateMigrated", true);
+        save();
+    }
+
+    // One-time v8 AI translation migration: switch stale free web MT (smart_free/edge_free) to shared AI provider
+    bool v8AiTransMigrated = false;
+    if (!ms.getBool("studioV8AiTranslateMigrated", v8AiTransMigrated) || !v8AiTransMigrated) {
+        if (this->translateConfig.provider.empty() || this->translateConfig.provider == "smart_free" ||
+            this->translateConfig.provider == "edge_free") {
+            this->translateConfig.provider = "ai_assistant";
+            this->translateConfig.lastOnlineProvider = "ai_assistant";
+        } else if (this->translateConfig.lastOnlineProvider.empty() ||
+                   this->translateConfig.lastOnlineProvider == "smart_free" ||
+                   this->translateConfig.lastOnlineProvider == "edge_free") {
+            this->translateConfig.lastOnlineProvider = "ai_assistant";
+        }
+        ms.setBool("studioV8AiTranslateMigrated", true);
+        save();
+    }
+
+    // One-time v8 lightweight cache migration: lower untouched stock cache defaults without overriding custom settings
+    bool v8LightCacheMigrated = false;
+    if (!ms.getBool("studioV8LightCacheMigrated", v8LightCacheMigrated) || !v8LightCacheMigrated) {
+        if (this->pdfPageCacheSize == 10 && this->preloadPagesBefore == 3U && this->preloadPagesAfter == 5U) {
+            this->pdfPageCacheSize = 6;
+            this->preloadPagesBefore = 2U;
+            this->preloadPagesAfter = 3U;
+        }
+        ms.setBool("studioV8LightCacheMigrated", true);
         save();
     }
 
@@ -2433,7 +2465,10 @@ void Settings::setTranslateConfig(const TranslateConfig& cfg) {
     } else if (this->translateConfig.lastOnlineProvider.empty() ||
                this->translateConfig.lastOnlineProvider == "offline_local") {
         this->translateConfig.lastOnlineProvider =
-                (!prevLastOnline.empty() && prevLastOnline != "offline_local") ? prevLastOnline : "smart_free";
+                (!prevLastOnline.empty() && prevLastOnline != "offline_local" && prevLastOnline != "smart_free" &&
+                 prevLastOnline != "edge_free")
+                        ? prevLastOnline
+                        : "ai_assistant";
     }
     save();
 }

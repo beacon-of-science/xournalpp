@@ -209,6 +209,16 @@ auto SidebarPreviewBaseEntry::commitRenderBuffer(uint64_t jobGeneration, xoj::ut
     return true;
 }
 
+auto SidebarPreviewBaseEntry::releaseBuffer() -> bool {
+    std::lock_guard<std::mutex> lock(this->drawingMutex);
+    if (!this->buffer) {
+        return false;
+    }
+    ++this->renderGeneration;
+    this->buffer.reset();
+    return true;
+}
+
 auto SidebarPreviewBaseEntry::getWidget() const -> GtkWidget* { return this->button.get(); }
 
 auto SidebarPreviewBaseEntry::getWidth() const -> int { return imageWidth; }

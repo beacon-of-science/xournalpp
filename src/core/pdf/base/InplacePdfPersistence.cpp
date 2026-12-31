@@ -2526,15 +2526,16 @@ bool openEditablePdf(Control* control, const fs::path& pdfPath, std::unique_ptr<
     }
 #endif
 
-    // Standard external PDF: load completely into memory so the disk file stays unlocked
+    // Standard external PDF: share one immutable copy between cleanBasePdfData & originalPdfData
     auto doc = std::make_unique<Document>(control);
+    auto sharedRaw = std::make_shared<const std::string>(std::move(rawBytes));
     if (!doc->readPdf(pdfPath, /*initPages=*/true, /*attachToDocument=*/false,
-                      std::make_unique<std::string>(rawBytes))) {
+                      std::make_unique<std::string>(*sharedRaw))) {
         outError = doc->getLastErrorMsg();
         return false;
     }
-    doc->setOriginalPdfData(rawBytes);
-    doc->setCleanBasePdfData(std::move(rawBytes));
+    doc->setOriginalPdfDataShared(sharedRaw);
+    doc->setCleanBasePdfDataShared(std::move(sharedRaw));
     doc->setFilepath(pdfPath);
     doc->setCreateBackupOnSave(false);
     outDoc = std::move(doc);
@@ -2685,6 +2686,7 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
     try {
         // Step 1: Borrow read-only base PDF bytes (no multi-hundred-MB copy) and render only non-Stroke/occluded overlays
         std::string diskBaseBytes;
+        std::shared_ptr<const std::string> cachedBaseShared;
         const std::string* baseBytesPtr = nullptr;
         std::string xmlStr;
         std::stringstream overlayStream;
@@ -2713,9 +2715,9 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
             }
 
             if (hasAnyPdfBgPage) {
-                const std::string& cachedBase = doc->getCleanBasePdfData();
-                if (!cachedBase.empty()) {
-                    baseBytesPtr = &cachedBase;
+                cachedBaseShared = doc->getCleanBasePdfDataShared();
+                if (cachedBaseShared && !cachedBaseShared->empty()) {
+                    baseBytesPtr = cachedBaseShared.get();
                 } else {
                     fs::path srcPdf = doc->getPdfFilepath();
                     if (srcPdf.empty() || !fs::exists(srcPdf)) {
@@ -2975,15 +2977,15 @@ bool saveEditablePdf(Control* control, const fs::path& targetPdfPath, std::strin
         bool hasOrigPdf = false;
         std::unordered_map<std::string, OrigAnnotEntry> origAnnotByObjKey;
         std::unordered_map<std::string, OrigAnnotEntry> origAnnotByPageNm;
-        std::string origBytes;
+        std::shared_ptr<const std::string> origBytesPtr;
         {
             std::shared_lock<Document> origLock(*doc);
-            origBytes = doc->getOriginalPdfData();
+            origBytesPtr = doc->getOriginalPdfDataShared();
         }
         {
-            if (!origBytes.empty()) {
+            if (origBytesPtr && !origBytesPtr->empty()) {
                 try {
-                    origPdf.processMemoryFile("orig-pdf", origBytes.data(), origBytes.size());
+                    origPdf.processMemoryFile("orig-pdf", origBytesPtr->data(), origBytesPtr->size());
                     origPdf.setImmediateCopyFrom(true);
                     hasOrigPdf = true;
                     auto origPages = origPdf.getAllPages();

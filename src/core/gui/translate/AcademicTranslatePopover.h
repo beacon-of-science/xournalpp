@@ -346,6 +346,7 @@ private:
     GtkWidget* btnPin = nullptr;
     int aiFontScaleTier = 0;  // 0=1.0 (16.5px), 1=1.12 (18.5px), 2=1.24 (20.5px)
     bool userPrefersFloatingAi = false;
+    bool configOpenedFromTranslate = false;
     int lockedPlacementSide = 0;  // 0=unlocked, +1=below, -1=above
     double openScrollX = 0.0;
     double openScrollY = 0.0;

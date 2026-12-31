@@ -1295,6 +1295,14 @@ void LocalAcademicStore::ensureExternalDictLoadedLocked() {
     }
     this->externalDictLoaded = true;
     loadExternalTsvLocked();
+}
+
+void LocalAcademicStore::ensureReverseZhIndexLocked() {
+    if (this->reverseZhIndexBuilt) {
+        return;
+    }
+    ensureExternalDictLoadedLocked();
+    this->reverseZhIndexBuilt = true;
     buildReverseZhIndexLocked();
 }
 
@@ -1323,26 +1331,28 @@ void LocalAcademicStore::loadExternalTsvLocked() {
             line.pop_back();
         }
         if (line.empty() || line[0] == '#') continue;
-        std::vector<std::string> cols;
+        std::string_view sv(line);
+        std::string_view colViews[4];
+        size_t colCount = 0;
         size_t start = 0;
-        while (true) {
-            const size_t tab = line.find('\t', start);
-            if (tab == std::string::npos) {
-                cols.push_back(line.substr(start));
+        while (colCount < 4) {
+            const size_t tab = sv.find('\t', start);
+            if (tab == std::string_view::npos) {
+                colViews[colCount++] = sv.substr(start);
                 break;
             }
-            cols.push_back(line.substr(start, tab - start));
+            colViews[colCount++] = sv.substr(start, tab - start);
             start = tab + 1;
         }
-        if (cols.size() >= 2) {
+        if (colCount >= 2) {
             DictionaryEntry e;
-            e.term = toLowerTrim(cols[0]);
-            if (cols.size() >= 4) {
-                e.phonetic = cols[1];
-                e.pos = cols[2];
-                e.meaning = cols[3];
+            e.term = toLowerTrim(std::string(colViews[0]));
+            if (colCount >= 4) {
+                e.phonetic.assign(colViews[1]);
+                e.pos.assign(colViews[2]);
+                e.meaning.assign(colViews[3]);
             } else {
-                e.meaning = cols[1];
+                e.meaning.assign(colViews[1]);
             }
             if (!e.term.empty() && !e.meaning.empty()) {
                 const size_t idx = this->externalDictEntries.size();
@@ -1392,7 +1402,7 @@ std::optional<DictionaryEntry> LocalAcademicStore::lookupChineseEntry(const std:
         return DictionaryEntry{key, "", "术语", hit, "", true};
     }
     std::lock_guard<std::mutex> lk(this->dictMu);
-    ensureExternalDictLoadedLocked();
+    ensureReverseZhIndexLocked();
     if (auto it = this->zhToEnIndex.find(key); it != this->zhToEnIndex.end()) {
         return DictionaryEntry{key, "", "", it->second, "", false};
     }
@@ -1477,6 +1487,18 @@ void LocalAcademicStore::putCache(const std::string& cacheKey, const std::string
     sqlite3_bind_text(stmt, 6, resultText.c_str(), static_cast<int>(resultText.size()), SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+
+    // Periodically cap trans_cache rows so the SQLite cache never grows unboundedly.
+    if ((++this->cachePutCounter % 64U) == 1U) {
+        char* pruneErr = nullptr;
+        sqlite3_exec(this->db,
+                     "DELETE FROM trans_cache WHERE cache_key NOT IN "
+                     "(SELECT cache_key FROM trans_cache ORDER BY updated_at DESC LIMIT 2500);",
+                     nullptr, nullptr, &pruneErr);
+        if (pruneErr) {
+            sqlite3_free(pruneErr);
+        }
+    }
 }
 
 void LocalAcademicStore::pinPersistentTerm(const std::string& domain, const std::string& term,
@@ -2023,33 +2045,83 @@ void LocalAcademicStore::clearAiThreads(const std::string& docKeyFilter) {
     }
 }
 
+std::optional<DictionaryEntry> LocalAcademicStore::lookupBuiltinEntryNoExternal(const std::string& wordOrPhrase,
+                                                                                 const std::string& domain) {
+    const std::string q = toLowerTrim(wordOrPhrase);
+    if (q.empty()) {
+        return std::nullopt;
+    }
+    const auto userTerms = getPersistentTerms(domain);
+    for (const auto& [k, v]: userTerms) {
+        if (k == q) {
+            return DictionaryEntry{k, "", "术语", v, "已固定的个人术语", true};
+        }
+    }
+    const auto cands = candidateLemmas(q);
+    for (const auto& cand: cands) {
+        if (domain == "eeg_bci") {
+            if (auto hit = findInTable(kEegBciTerms, cand, true)) return hit;
+        } else if (domain == "cs_ai") {
+            if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
+        } else if (domain == "math_phys") {
+            if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
+        } else if (domain == "med_bio") {
+            if (auto hit = findInTable(kMedBioTerms, cand, true)) return hit;
+        } else if (domain == "all_science" || domain == "general") {
+            if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
+            if (auto hit = findInTable(kMedBioTerms, cand, true)) return hit;
+            if (auto hit = findInTable(kEegBciTerms, cand, true)) return hit;
+            if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
+        }
+    }
+    for (const auto& cand: cands) {
+        if (auto hit = findInTable(kGeneralAcademicDict, cand, false)) {
+            return hit;
+        }
+    }
+    for (const auto& cand: cands) {
+        if (auto hit = findInTable(kEegBciTerms, cand, true)) return hit;
+        if (auto hit = findInTable(kMathPhysTerms, cand, true)) return hit;
+        if (auto hit = findInTable(kMedBioTerms, cand, true)) return hit;
+        if (auto hit = findInTable(kCsAiTerms, cand, true)) return hit;
+    }
+    return std::nullopt;
+}
+
 std::string LocalAcademicStore::extractCleanTermMeaning(const std::string& wordOrPhrase, const std::string& domain,
                                                         const std::string& fallbackRenderedText) {
+    // 1. Prefer contextual meaning parsed straight from the current rendered translation (avoids loading 70k TSV).
+    if (!fallbackRenderedText.empty()) {
+        std::istringstream iss(fallbackRenderedText);
+        std::string line;
+        while (std::getline(iss, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            size_t s = 0;
+            while (s < line.size() && (line[s] == ' ' || line[s] == '\t')) ++s;
+            line = line.substr(s);
+            if (line.empty()) continue;
+            if (line.front() == '/' && line.back() == '/') continue;
+            if (line.rfind("US /", 0) == 0 || line.rfind("UK /", 0) == 0) continue;
+            if (line.rfind("说明：", 0) == 0 || line.rfind("（", 0) == 0) continue;
+            if (line.rfind("【", 0) == 0) {
+                const size_t rb = line.find("】");
+                if (rb != std::string::npos) {
+                    std::string after = line.substr(rb + 3);  // "】" is 3 UTF-8 bytes
+                    while (!after.empty() && after.front() == ' ') after.erase(0, 1);
+                    if (!after.empty()) return after;
+                }
+                continue;
+            }
+            return line;
+        }
+    }
+    // 2. Fast in-memory persistent glossary + built-in constexpr domain tables.
+    if (auto hit = lookupBuiltinEntryNoExternal(wordOrPhrase, domain)) {
+        return hit->meaning;
+    }
+    // 3. Fallback to full external TSV dictionary only when neither AI text nor built-in table had a hit.
     if (auto entry = lookupDictionaryEntry(wordOrPhrase, domain)) {
         return entry->meaning;
-    }
-    std::istringstream iss(fallbackRenderedText);
-    std::string line;
-    while (std::getline(iss, line)) {
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
-        size_t s = 0;
-        while (s < line.size() && (line[s] == ' ' || line[s] == '\t')) ++s;
-        line = line.substr(s);
-        if (line.empty()) continue;
-        // Skip phonetic lines like /ˈɑːrtɪfækt/
-        if (line.front() == '/' && line.back() == '/') continue;
-        if (line.rfind("US /", 0) == 0 || line.rfind("UK /", 0) == 0) continue;
-        if (line.rfind("说明：", 0) == 0 || line.rfind("（", 0) == 0) continue;
-        if (line.rfind("【", 0) == 0) {
-            const size_t rb = line.find("】");
-            if (rb != std::string::npos) {
-                std::string after = line.substr(rb + 3);  // "】" is 3 UTF-8 bytes
-                while (!after.empty() && after.front() == ' ') after.erase(0, 1);
-                if (!after.empty()) return after;
-            }
-            continue;
-        }
-        return line;
     }
     return {};
 }
@@ -2219,7 +2291,7 @@ std::string LocalAcademicStore::buildOfflineFallbackText(
         }
 
         std::lock_guard<std::mutex> lk(this->dictMu);
-        ensureExternalDictLoadedLocked();
+        ensureReverseZhIndexLocked();
 
         // Split into UTF-8 codepoint slices
         std::vector<std::string> chars;

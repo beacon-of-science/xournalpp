@@ -75,6 +75,8 @@ public:
     };
     RenderSnapshot captureRenderSnapshot();
     bool commitRenderBuffer(uint64_t jobGeneration, xoj::util::CairoSurfaceSPtr&& newBuffer);
+    /// Releases the cached thumbnail surface and bumps generation so in-flight PreviewJobs cannot restore stale bits.
+    bool releaseBuffer();
 
 private:
     static gboolean drawCallback(GtkWidget* widget, cairo_t* cr, SidebarPreviewBaseEntry* preview);

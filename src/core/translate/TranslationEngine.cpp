@@ -33,6 +33,7 @@ namespace AcademicTranslate {
 namespace {
 
 const std::vector<ProviderPreset> kPresets = {
+        {"ai_assistant", "AI 学术精翻", "", "", "", false, true, false},
         {"smart_free", "在线翻译 + 本地词库", "", "", "", true, false, false},
         {"edge_free", "Edge 在线翻译", "", "", "", true, false, false},
         {"offline_local", "仅本地（词块直译/词库）", "", "", "", true, false, false},
@@ -42,6 +43,8 @@ const std::vector<ProviderPreset> kPresets = {
          "qwen-vl-max", false, true, true},
         {"siliconflow", "硅基流动", "https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen2.5-7B-Instruct",
          "Qwen/Qwen3-VL-32B-Instruct", false, true, true},
+        {"gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+         "gemini-2.5-flash", "gemini-2.5-flash", false, true, true},
         {"baidu", "百度翻译 API", "https://fanyi-api.baidu.com/api/trans/vip/translate", "", "", true, false, true},
         {"youdao", "有道智云 API", "https://openapi.youdao.com/api", "", "", true, false, true},
         {"ollama", "本地 Ollama", "http://127.0.0.1:11434/v1/chat/completions", "qwen2.5:7b", "qwen2.5vl:7b", false,
@@ -492,8 +495,10 @@ std::string buildAcademicSystemPrompt(const TranslationRequest& req, const std::
                "Rules:\n"
                "1. Use <paper_context> and <surrounding_paragraph> only to resolve terminology and references; "
                "translate ONLY <target_text>.\n"
-               "2. Preserve all mathematical symbols, units, abbreviations, and citation numbers (e.g. [12]).\n"
-               "3. Output only the English translation text directly without greetings, notes, quotes, or source text.";
+               "2. Output plain readable text without raw LaTeX macro soup (e.g. avoid \\text{...}, \\quad); keep "
+               "mathematical symbols and subscripts in readable Unicode (e.g. ℝ, 𝔼, x², α, ≤, →), units, and citation "
+               "numbers (e.g. [12]).\n"
+               "3. Output only the English translation directly without greetings, notes, quotes, or source text.";
     }
     const std::string target = req.config.targetLang.empty() ? "简体中文" : req.config.targetLang;
     if (req.granularity == SelectionGranularity::VisionFormula) {
@@ -516,13 +521,16 @@ std::string buildAcademicSystemPrompt(const TranslationRequest& req, const std::
                "【常见学术义】1～2 个常见相关译名\n"
                "【句中作用】一句话点明它在原句里的准确含义。";
     }
-    return "你是一位顶尖科研论文翻译专家。请将 <target_text> 中的学术英文精准、自然地译为" + target +
+    return "你是一位顶尖科研论文翻译专家。请将 <target_text> 中的学术英文精准、地道、自然地译为" + target +
            "。\n"
            "规则：\n"
-           "1. 结合 <paper_context>（论文背景）和 <surrounding_paragraph>（上下文）消解多义词与代词指代，但**只翻译 <target_text> 自身**，绝不翻译上下文。\n"
-           "2. 若提供 <glossary>，请以符合中文句法的方式柔性采纳其中推荐译名。\n"
-           "3. 完整保留全部数学符号（如 ℝ、𝔼、x²、$...$）、数字单位、缩写及引用编号（如 [12]），拆解英语长嵌套从句为顺畅自然的学术中文短分句，拒绝生硬翻译腔。\n"
-           "4. 只直接输出译文正文，不要加任何开场白、说明、引号或重复原文。";
+           "1. 结合 <paper_context>（论文背景）和 <surrounding_paragraph>（上下文）消解多义词、学科术语与代词指代，但**只翻译 <target_text> 自身**，绝不翻译上下文。\n"
+           "2. 若提供 <glossary> 或 <domain_terms>，请以符合中文句法的方式自然采纳其中推荐译名。\n"
+           "3. 界面为纯文本显示框：禁止堆砌 \\text{...}、\\quad、\\dfrac 等原始 LaTeX 宏代码；请直接保留易读的 Unicode 数学与希腊符号（如 ℝ、𝔼、x²、α、≤、→）、数字单位、缩写及引用编号（如 [12]）。\n"
+           "4. 拆解英语长嵌套从句为顺畅自然的专业学术" +
+           target +
+           "短分句，彻底杜绝生硬机翻腔。\n"
+           "5. 只直接输出译文正文，不要加任何开场白、说明、引号或重复原文。";
 }
 
 std::string buildAcademicUserContent(const TranslationRequest& req) {
@@ -1838,23 +1846,46 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
         };
 
+        const bool useSyncedAi =
+                (provider == "ai_assistant" || provider == "smart_free" || provider == "edge_free");
+        const auto& aiPreset = findAiProviderPreset(req.config.aiProvider);
+        const std::string cacheProviderKey =
+                useSyncedAi ? (std::string("ai:") + aiPreset.id) : provider;
+
         const bool isVisionReq = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
         const std::string domainId =
                 req.config.domainGlossary.empty() ? "all_science" : req.config.domainGlossary;
         const std::string sessSig = buildSessionGlossarySig(req.context.glossary);
         const std::string effectiveTarget = detectAutoTargetLang(req.text);
-        const std::string modelSig = isVisionReq
-                                             ? (!req.config.visionModel.empty() ? req.config.visionModel
-                                                                                : preset.defaultVisionModel)
-                                             : (!req.config.textModel.empty() ? req.config.textModel
-                                                                              : preset.defaultTextModel);
+        std::string modelSig;
+        if (useSyncedAi) {
+            if (std::string(aiPreset.id) == "local_acp") {
+                modelSig = isVisionReq ? req.config.aiCliVisionModel : req.config.aiCliTextModel;
+                if (modelSig.empty()) {
+                    modelSig = isVisionReq ? "acp_vision_fast" : "acp_fast";
+                }
+            } else {
+                modelSig = isVisionReq ? (!req.config.aiVisionModel.empty() ? req.config.aiVisionModel
+                                                                            : aiPreset.defaultVisionModel)
+                                       : (!req.config.aiTextModel.empty() ? req.config.aiTextModel
+                                                                          : aiPreset.defaultTextModel);
+                if (std::string(aiPreset.id) == "siliconflow" && modelSig == "Qwen/Qwen2.5-VL-72B-Instruct") {
+                    modelSig = "Qwen/Qwen3-VL-32B-Instruct";
+                }
+            }
+        } else {
+            modelSig = isVisionReq ? (!req.config.visionModel.empty() ? req.config.visionModel
+                                                                      : preset.defaultVisionModel)
+                                   : (!req.config.textModel.empty() ? req.config.textModel
+                                                                    : preset.defaultTextModel);
+        }
         std::string extraCtxRaw = "m=" + modelSig;
         if (req.config.includePaperContext) {
             extraCtxRaw += "|po=" + req.context.paperOverview + "|sp=" + req.context.surroundingParagraph;
         }
         const std::string extraContextSig = TranslateCrypto::sha256Hex(extraCtxRaw).substr(0, 12);
         const std::string cacheKey = LocalAcademicStore::makeCacheKey(
-                req.text, effectiveTarget, provider, domainId, req.config.includePaperContext, sessSig,
+                req.text, effectiveTarget, cacheProviderKey, domainId, req.config.includePaperContext, sessSig,
                 extraContextSig);
 
         // 0. SQLite local cache lookup (instantaneous, cross-platform, zero network / zero compute)
@@ -1868,8 +1899,8 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
         }
 
-        // 0.5 Zero-Key Smart Routing & Local Offline Academic Dictionary/Glossary (offline_local works on all OSes)
-        if (provider == "smart_free" || provider == "edge_free" || provider == "offline_local") {
+        // 0.5 Local offline academic dictionary/glossary (legacy free web MT routes retired into ai_assistant)
+        if (provider == "offline_local") {
             if (isVisionReq && req.text.empty()) {
                 emitError(st, gen, "免 Key 文本通道不支持纯图片公式识别，请切至通义千问 / 硅基流动 / 本地 Ollama。", false);
                 return;
@@ -1995,12 +2026,20 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         }
 
         // 0.8 Cross-platform local ACP CLI agent (e.g. Doubao CLI) — zero API key required
-        if (provider == "local_acp") {
+        if (provider == "local_acp" || (useSyncedAi && std::string(aiPreset.id) == "local_acp")) {
             const bool useVision = isVisionReq;
             AcpPromptRequest acpReq;
-            acpReq.customCliCommand = normalizeAcpCliCommand(req.config.translateCliCommand);
-            acpReq.explicitModel = useVision ? req.config.visionModel : req.config.textModel;
+            const std::string rawCliCmd = useSyncedAi
+                                                  ? req.config.aiCliCommand
+                                                  : (!req.config.translateCliCommand.empty()
+                                                             ? req.config.translateCliCommand
+                                                             : req.config.aiCliCommand);
+            acpReq.customCliCommand = normalizeAcpCliCommand(rawCliCmd);
+            acpReq.explicitModel =
+                    useSyncedAi ? (useVision ? req.config.aiCliVisionModel : req.config.aiCliTextModel)
+                                : (useVision ? req.config.visionModel : req.config.textModel);
             acpReq.tier = useVision ? AcpRouteTier::VisionFast : AcpRouteTier::FastText;
+            acpReq.desiredEffort = "low";
             acpReq.systemPrompt = buildAcademicSystemPrompt(req, effectiveTarget);
             acpReq.userPrompt =
                     useVision ? "请识别并解析这张学术 PDF 截图中的公式/内容。" : buildAcademicUserContent(req);
@@ -2016,7 +2055,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             cbs.onModelResolved = [&](const std::string& badge) {
                 if (!badge.empty()) {
                     resolvedLabel = badge;
-                    emitSourceInfo(st, gen, "本地 CLI · " + badge);
+                    emitSourceInfo(st, gen, "AI · " + badge);
                 }
             };
             cbs.onTextDelta = [&](const std::string& delta) {
@@ -2044,7 +2083,7 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             }
             const std::string finalModel = !outResolvedModel.empty() ? outResolvedModel : resolvedLabel;
             const std::string badge =
-                    !finalModel.empty() ? ("本地 CLI · " + finalModel) : std::string(preset.displayName);
+                    !finalModel.empty() ? ("AI · " + finalModel) : std::string("AI · 本地 CLI");
             if (!isVisionReq && req.config.enableLocalCache) {
                 LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, badge, domainId, outFull);
             }
@@ -2215,40 +2254,79 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             return;
         }
 
-        // 3. OpenAI-Compatible SSE Streaming LLM (DeepSeek / Qwen / SiliconFlow / Ollama / Custom)
+        // 3. OpenAI-Compatible SSE Streaming LLM (DeepSeek / Qwen / SiliconFlow / Gemini / Ollama / Custom)
         std::string apiKey;
         SecretStringGuard keyGuard{apiKey};
-        const bool decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
-        if (preset.requiresKey && (!decOk || apiKey.empty())) {
-            emitError(st, gen,
-                      decOk ? (std::string("请先填写 ") + preset.displayName + " 的 API Key（或切到本地 Ollama / 百度 / 有道）。")
-                            : "当前设备无法解密 API Key，请重新填写。",
-                      true);
-            return;
+        bool decOk = true;
+        if (useSyncedAi) {
+            if (!req.config.aiApiKeyEnc.empty()) {
+                decOk = TranslateCrypto::decryptSecret(req.config.aiApiKeyEnc, apiKey);
+            } else if (!req.config.llmApiKeyEnc.empty()) {
+                decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
+            }
+            if (aiPreset.requiresKey && (!decOk || apiKey.empty())) {
+                emitError(st, gen,
+                          decOk ? (std::string("尚未配置 ") + aiPreset.shortLabel +
+                                   " 的 API Key。请点击卡片右上角「配置 API」填写密钥，或切换至免 Key 的「本地豆包 CLI / Ollama」。")
+                                : "当前设备无法解密 API Key，请重新填写保存。",
+                          true);
+                return;
+            }
+        } else {
+            decOk = TranslateCrypto::decryptSecret(req.config.llmApiKeyEnc, apiKey);
+            if (preset.requiresKey && (!decOk || apiKey.empty())) {
+                emitError(st, gen,
+                          decOk ? (std::string("请先填写 ") + preset.displayName +
+                                   " 的 API Key（或切到本地 Ollama / 百度 / 有道）。")
+                                : "当前设备无法解密 API Key，请重新填写。",
+                          true);
+                return;
+            }
         }
 
         const bool useVision = (req.granularity == SelectionGranularity::VisionFormula && !req.visionPngBase64.empty());
-        if (useVision && !preset.supportsVision && req.config.visionModel.empty()) {
-            emitError(st, gen, std::string(preset.displayName) + " 为纯文本模型，公式截图识别请切至通义千问 / 硅基流动 / 本地 Ollama。",
+        const bool effectiveSupportsVision =
+                useSyncedAi ? (aiPreset.supportsVision || !req.config.aiVisionModel.empty())
+                            : (preset.supportsVision || !req.config.visionModel.empty());
+        if (useVision && !effectiveSupportsVision) {
+            emitError(st, gen,
+                      std::string(useSyncedAi ? aiPreset.shortLabel : preset.displayName) +
+                              " 为纯文本模型，公式截图识别请切至通义千问 / 硅基流动 / 本地 Ollama。",
                       false);
             return;
         }
 
-        const std::string url = (provider == "custom_openai" || !req.config.customApiBase.empty()) &&
-                                                provider == "custom_openai"
-                                        ? req.config.customApiBase
-                                        : (provider == "ollama" && !req.config.customApiBase.empty() &&
-                                                           (req.config.customApiBase.find("127.0.0.1") != std::string::npos ||
-                                                            req.config.customApiBase.find("localhost") != std::string::npos)
-                                                   ? req.config.customApiBase
-                                                   : preset.defaultBaseUrl);
+        const std::string url =
+                useSyncedAi ? (!req.config.aiApiBase.empty() ? req.config.aiApiBase : aiPreset.defaultBaseUrl)
+                            : ((provider == "custom_openai" && !req.config.customApiBase.empty())
+                                       ? req.config.customApiBase
+                                       : (provider == "ollama" && !req.config.customApiBase.empty() &&
+                                                          (req.config.customApiBase.find("127.0.0.1") !=
+                                                                   std::string::npos ||
+                                                           req.config.customApiBase.find("localhost") !=
+                                                                   std::string::npos)
+                                                  ? req.config.customApiBase
+                                                  : preset.defaultBaseUrl));
 
-        std::string model = useVision ? (!req.config.visionModel.empty() ? req.config.visionModel
-                                                                         : preset.defaultVisionModel)
-                                      : (!req.config.textModel.empty() ? req.config.textModel
-                                                                       : preset.defaultTextModel);
-        if (model.empty()) {
-            model = preset.defaultTextModel;
+        std::string model;
+        if (useSyncedAi) {
+            std::string tModel =
+                    !req.config.aiTextModel.empty() ? req.config.aiTextModel : aiPreset.defaultTextModel;
+            std::string vModel =
+                    !req.config.aiVisionModel.empty() ? req.config.aiVisionModel : aiPreset.defaultVisionModel;
+            if (std::string(aiPreset.id) == "siliconflow" && vModel == "Qwen/Qwen2.5-VL-72B-Instruct") {
+                vModel = "Qwen/Qwen3-VL-32B-Instruct";
+            }
+            model = useVision ? vModel : tModel;
+            if (model.empty()) {
+                model = useVision ? aiPreset.defaultVisionModel : aiPreset.defaultTextModel;
+            }
+        } else {
+            model = useVision ? (!req.config.visionModel.empty() ? req.config.visionModel : preset.defaultVisionModel)
+                              : (!req.config.textModel.empty() ? req.config.textModel : preset.defaultTextModel);
+            if (model.empty()) {
+                model = preset.defaultTextModel;
+            }
         }
 
         const std::string sysPrompt = buildAcademicSystemPrompt(req, effectiveTarget);
@@ -2275,12 +2353,16 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
         const bool usedCtx = req.config.includePaperContext &&
                              (!req.context.paperOverview.empty() || !req.context.surroundingParagraph.empty() ||
                               !req.context.glossary.empty());
+        const std::string doneBadge =
+                useSyncedAi ? (std::string("AI · ") + aiPreset.shortLabel + (usedCtx ? "（结合语境）" : ""))
+                            : std::string(preset.displayName);
         std::string sseLineBuffer;
         std::string utf8TailBuffer;
         std::string fullResponse;
         std::string rawErrorBody;
         DWORD statusCode = 0;
         std::string errMsg;
+        bool notifiedThinking = false;
 
         auto processLine = [&](const std::string& lineRaw) -> bool {
             if (isCancelled()) return false;
@@ -2300,6 +2382,10 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
                 if (extractSseDeltaContent(payload, delta) && !delta.empty()) {
                     fullResponse.append(delta);
                     emitDelta(st, gen, delta);
+                } else if (!notifiedThinking && fullResponse.empty() &&
+                           payload.find("\"reasoning_content\"") != std::string::npos) {
+                    notifiedThinking = true;
+                    emitSourceInfo(st, gen, "💭 AI 思考精翻中…");
                 }
             }
             return true;
@@ -2361,10 +2447,10 @@ void TranslationEngine::start(TranslationRequest req, TranslationCallbackBundle 
             return;
         }
         if (!isVisionReq && req.config.enableLocalCache) {
-            LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, preset.displayName, domainId,
+            LocalAcademicStore::instance().putCache(cacheKey, req.text, effectiveTarget, doneBadge, domainId,
                                                     fullResponse);
         }
-        emitDone(st, gen, fullResponse, usedCtx, preset.displayName);
+        emitDone(st, gen, fullResponse, usedCtx, doneBadge);
 #endif
     });
 }

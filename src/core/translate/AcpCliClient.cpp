@@ -2833,6 +2833,7 @@ public:
     }
 
     AcpCliStatus probeStatus(const std::string& customCliCommand, bool queryModels) {
+        ActiveOpGuard opGuard(*this);
         AcpCliStatus st;
         if (isShuttingDown_.load() || permanentlyDestroyed_.load()) {
             st.statusMessage = "正在退出";
@@ -2957,6 +2958,7 @@ public:
                    std::string& outError,
                    bool& outNeedsConfig) {
         static constexpr size_t kMaxOutputTextBytes = 4U * 1024U * 1024U;
+        ActiveOpGuard opGuard(*this);
 
         outFullText.clear();
         outResolvedModelLabel.clear();
@@ -3572,8 +3574,92 @@ private:
     std::timed_mutex runMutex_;
     std::shared_ptr<AcpDaemonProcess> daemon_;
     std::atomic<uint64_t> imageSeq_{0};
+    static constexpr int64_t kDaemonIdleTimeoutMs = 180000;  // 3 minutes idle auto-sleep
+
     std::atomic<bool> isShuttingDown_{false};
     std::atomic<bool> permanentlyDestroyed_{false};
+    std::atomic<int> activeOps_{0};
+    std::atomic<int64_t> lastActiveSteadyMs_{0};
+    std::mutex idleMu_;
+    std::condition_variable idleCv_;
+    std::thread idleThread_;
+    bool idleThreadStarted_ = false;
+    bool idleStopRequested_ = false;
+
+    static int64_t steadyNowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+    }
+
+    struct ActiveOpGuard {
+        AcpCliRuntime& rt;
+        explicit ActiveOpGuard(AcpCliRuntime& r): rt(r) {
+            rt.activeOps_.fetch_add(1, std::memory_order_relaxed);
+            rt.lastActiveSteadyMs_.store(steadyNowMs(), std::memory_order_relaxed);
+        }
+        ~ActiveOpGuard() {
+            rt.lastActiveSteadyMs_.store(steadyNowMs(), std::memory_order_relaxed);
+            rt.activeOps_.fetch_sub(1, std::memory_order_relaxed);
+        }
+    };
+
+    void ensureIdleReaperStarted() {
+        std::lock_guard<std::mutex> lk(idleMu_);
+        if (idleThreadStarted_ || permanentlyDestroyed_.load()) {
+            return;
+        }
+        idleStopRequested_ = false;
+        idleThreadStarted_ = true;
+        idleThread_ = std::thread([this]() {
+            while (true) {
+                {
+                    std::unique_lock<std::mutex> waitLk(idleMu_);
+                    if (idleCv_.wait_for(waitLk, std::chrono::seconds(30),
+                                         [this]() { return idleStopRequested_ || permanentlyDestroyed_.load(); })) {
+                        break;
+                    }
+                }
+                if (isShuttingDown_.load() || permanentlyDestroyed_.load()) {
+                    continue;
+                }
+                if (activeOps_.load(std::memory_order_relaxed) != 0) {
+                    continue;
+                }
+                const int64_t elapsed = steadyNowMs() - lastActiveSteadyMs_.load(std::memory_order_relaxed);
+                if (elapsed < kDaemonIdleTimeoutMs) {
+                    continue;
+                }
+                std::unique_lock<std::timed_mutex> runLock(runMutex_, std::try_to_lock);
+                if (!runLock.owns_lock()) {
+                    continue;
+                }
+                const int64_t elapsedLocked = steadyNowMs() - lastActiveSteadyMs_.load(std::memory_order_relaxed);
+                if (!isShuttingDown_.load() && !permanentlyDestroyed_.load() &&
+                    activeOps_.load(std::memory_order_relaxed) == 0 && elapsedLocked >= kDaemonIdleTimeoutMs &&
+                    daemon_ != nullptr) {
+                    stopDaemonLocked();
+                }
+            }
+        });
+    }
+
+    void stopIdleReaper() {
+        std::thread toJoin;
+        {
+            std::lock_guard<std::mutex> lk(idleMu_);
+            if (!idleThreadStarted_) {
+                return;
+            }
+            idleStopRequested_ = true;
+            idleThreadStarted_ = false;
+            toJoin = std::move(idleThread_);
+        }
+        idleCv_.notify_all();
+        if (toJoin.joinable()) {
+            toJoin.join();
+        }
+    }
 
     void shutdownInternal() {
         isShuttingDown_.store(true);
@@ -3587,6 +3673,7 @@ private:
                 turn->requestCancel();
             }
         }
+        stopIdleReaper();
         {
             std::lock_guard<std::timed_mutex> runLock(runMutex_);
             stopDaemonLocked();
@@ -3730,6 +3817,8 @@ private:
         }
         daemon_ = proc;
         outDaemon = proc;
+        lastActiveSteadyMs_.store(steadyNowMs(), std::memory_order_relaxed);
+        ensureIdleReaperStarted();
         return true;
     }
 

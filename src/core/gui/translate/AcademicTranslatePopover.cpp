@@ -1539,12 +1539,13 @@ gboolean AcademicTranslatePopover::onCardDraw(GtkWidget* widget, cairo_t* cr, gp
         return FALSE;
     }
     const bool dark = self->mainWindow && self->mainWindow->isDarkTheme();
-    const double pad = 6.0;
+    const double uiS = StudioDpi::getUiDpiScale(widget);
+    const double pad = std::round(6.0 * uiS);
     const double rx = pad;
-    const double ry = pad - 1.0;
+    const double ry = pad - uiS;
     const double rw = w - pad * 2.0;
     const double rh = h - pad * 2.0;
-    const double radius = 14.0;
+    const double radius = 14.0 * uiS;
 
     // Multi-step soft drop shadow rendered strictly inside allocation (zero Win32 GtkOverlay box artifacts)
     cairo_save(cr);
@@ -1752,6 +1753,7 @@ void AcademicTranslatePopover::buildUi() {
                              self->syncingUi = false;
                              return;
                          }
+                         self->configOpenedFromTranslate = false;
                          self->panelMode = PanelMode::Translate;
                          self->applyPanelModeUi();
                      }),
@@ -1771,6 +1773,7 @@ void AcademicTranslatePopover::buildUi() {
             return;
         }
         self->ensureDocumentSessionSynced();
+        self->configOpenedFromTranslate = false;
         self->panelMode = PanelMode::AiAssistant;
         self->syncAiConfigUiFromSettings();
         self->updateAiProviderChip();
@@ -1905,7 +1908,18 @@ void AcademicTranslatePopover::buildUi() {
     g_signal_connect(this->btnAiProviderChip, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer sp) {
                          auto* self = static_cast<AcademicTranslatePopover*>(sp);
-                         self->setAiConfigDrawerVisible(!self->aiConfigOpen);
+                         if (self->panelMode == PanelMode::Translate) {
+                             self->configOpenedFromTranslate = true;
+                             self->panelMode = PanelMode::AiAssistant;
+                             self->setAiConfigDrawerVisible(true);
+                         } else if (self->aiConfigOpen && self->configOpenedFromTranslate) {
+                             self->configOpenedFromTranslate = false;
+                             self->aiConfigOpen = false;
+                             self->panelMode = PanelMode::Translate;
+                             self->applyPanelModeUi();
+                         } else {
+                             self->setAiConfigDrawerVisible(!self->aiConfigOpen);
+                         }
                      }),
                      this);
 
@@ -2031,11 +2045,44 @@ void AcademicTranslatePopover::buildUi() {
                      }),
                      this);
 
-    GtkWidget* btnClose = gtk_button_new_with_label("×");
+    GtkWidget* btnClose = gtk_button_new();
     gtk_button_set_relief(GTK_BUTTON(btnClose), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(btnClose, FALSE);
     gtk_widget_set_tooltip_text(btnClose, "关闭 (Esc)");
     gtk_style_context_add_class(gtk_widget_get_style_context(btnClose), "translate-close-btn");
+    GtkWidget* closeIco = gtk_drawing_area_new();
+    const int closeIcoSz = StudioDpi::dp(16, refWin);
+    gtk_widget_set_size_request(closeIco, closeIcoSz, closeIcoSz);
+    gtk_widget_set_halign(closeIco, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(closeIco, GTK_ALIGN_CENTER);
+    g_signal_connect(
+            closeIco, "draw",
+            G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer sp) -> gboolean {
+                auto* self = static_cast<AcademicTranslatePopover*>(sp);
+                const double ww = gtk_widget_get_allocated_width(w);
+                const double hh = gtk_widget_get_allocated_height(w);
+                const double cx = ww * 0.5;
+                const double cy = hh * 0.5;
+                const double d = std::min(ww, hh) * 0.26;
+                const bool dark = self && self->mainWindow && self->mainWindow->isDarkTheme();
+                cairo_save(cr);
+                if (dark) {
+                    cairo_set_source_rgb(cr, 0xCB / 255.0, 0xD5 / 255.0, 0xE1 / 255.0);
+                } else {
+                    cairo_set_source_rgb(cr, 0x52 / 255.0, 0x62 / 255.0, 0x7A / 255.0);
+                }
+                cairo_set_line_width(cr, 1.75);
+                cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+                cairo_move_to(cr, cx - d, cy - d);
+                cairo_line_to(cr, cx + d, cy + d);
+                cairo_move_to(cr, cx + d, cy - d);
+                cairo_line_to(cr, cx - d, cy + d);
+                cairo_stroke(cr);
+                cairo_restore(cr);
+                return FALSE;
+            }),
+            this);
+    gtk_container_add(GTK_CONTAINER(btnClose), closeIco);
     g_signal_connect(btnClose, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          static_cast<AcademicTranslatePopover*>(selfPtr)->hide();
@@ -2052,6 +2099,13 @@ void AcademicTranslatePopover::buildUi() {
         static_cast<AcademicTranslatePopover*>(sp)->hide();
     };
     g_signal_connect(this->btnBackToDoc, "clicked", G_CALLBACK(onBackDocClick), this);
+
+    for (GtkWidget* hw: {this->modeSegBox, this->btnModeChip, this->btnAiProviderChip, this->btnAiHistory,
+                         this->btnFontScale, this->btnPin, btnClose, this->btnBackToDoc}) {
+        if (hw) {
+            gtk_widget_set_valign(hw, GTK_ALIGN_CENTER);
+        }
+    }
 
     GtkWidget* spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_box_pack_start(GTK_BOX(header), this->btnBackToDoc, FALSE, FALSE, 0);
@@ -2374,17 +2428,18 @@ void AcademicTranslatePopover::buildUi() {
     };
     g_signal_connect(this->btnPinTerm, "clicked", G_CALLBACK(onPinTermClicked), this);
 
-    this->btnMoreOnlineDict = gtk_button_new_with_label("网络释义");
+    this->btnMoreOnlineDict = gtk_button_new_with_label("↻ 重译");
     gtk_button_set_relief(GTK_BUTTON(this->btnMoreOnlineDict), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->btnMoreOnlineDict, FALSE);
     gtk_widget_set_no_show_all(this->btnMoreOnlineDict, TRUE);
     gtk_widget_hide(this->btnMoreOnlineDict);
+    gtk_widget_set_tooltip_text(this->btnMoreOnlineDict, "使用当前 AI 模型重新翻译（忽略本地缓存）");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnMoreOnlineDict), "translate-footer-btn");
     g_signal_connect(this->btnMoreOnlineDict, "clicked",
                      G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
                          auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
                          gtk_widget_hide(self->btnMoreOnlineDict);
-                         self->executeCurrentTranslation(true, true);
+                         self->executeCurrentTranslation(true, false);
                      }),
                      this);
 
@@ -2541,6 +2596,10 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
         auto* self = static_cast<AcademicTranslatePopover*>(sp);
         self->aiConfigOpen = false;
         self->aiEditingConfig = false;
+        if (self->configOpenedFromTranslate) {
+            self->configOpenedFromTranslate = false;
+            self->panelMode = PanelMode::Translate;
+        }
         self->applyPanelModeUi();
     };
     g_signal_connect(cfgBackBtn, "clicked", G_CALLBACK(onCfgBackClick), this);
@@ -2794,11 +2853,19 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          self->saveAiConfigFromUi();
                          std::string miss;
                          if (self->hasUsableAiConfig(&miss)) {
+                             const bool backToTrans = self->configOpenedFromTranslate;
+                             self->configOpenedFromTranslate = false;
+                             if (backToTrans) {
+                                 self->panelMode = PanelMode::Translate;
+                             }
                              self->setAiConfigDrawerVisible(false);
                              self->aiStatusText = "配置已加密保存";
                              if (self->aiStatusLabel) {
                                  gtk_label_set_text(GTK_LABEL(self->aiStatusLabel), self->aiStatusText.c_str());
                                  gtk_widget_show(self->aiStatusLabel);
+                             }
+                             if (backToTrans && !self->currentCleanedText.empty()) {
+                                 self->executeCurrentTranslation(/*bypassCache=*/true, /*fetchOnlineDictExtra=*/false);
                              }
                          } else if (self->aiTestStatusLabel) {
                              gtk_label_set_text(GTK_LABEL(self->aiTestStatusLabel), miss.c_str());
@@ -3792,8 +3859,11 @@ void AcademicTranslatePopover::applyPanelModeUi(bool allowTransition) {
     if (this->dockedTabAi) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(this->dockedTabAi), isAi);
     this->syncingUi = false;
 
-    if (this->btnModeChip) gtk_widget_set_visible(this->btnModeChip, !isAi);
-    if (this->btnAiProviderChip) gtk_widget_set_visible(this->btnAiProviderChip, isAi);
+    const bool isOffline = this->control && this->control->getSettings() &&
+                           this->control->getSettings()->getTranslateConfig().provider == "offline_local";
+    if (this->btnModeChip) gtk_widget_set_visible(this->btnModeChip, !isAi && isOffline);
+    if (this->btnAiProviderChip) gtk_widget_set_visible(this->btnAiProviderChip, isAi || !isOffline);
+    if (this->btnFontScale) gtk_widget_set_visible(this->btnFontScale, isAi);
     if (this->btnAiHistory) {
         gtk_widget_set_visible(this->btnAiHistory, isAi);
         GtkStyleContext* hsc = gtk_widget_get_style_context(this->btnAiHistory);
@@ -5229,8 +5299,15 @@ void AcademicTranslatePopover::ensureDocumentSessionSynced() {
     const std::string oldKey = this->activeDocSessionKey;
     if (!oldKey.empty() && oldKey.rfind("untitled#", 0) != 0 &&
         (!this->aiHistory.empty() || !this->aiAnalyzedPages1Based.empty())) {
+        std::vector<AcademicTranslate::AiChatTurn> compactHistory = this->aiHistory;
+        for (auto& turn: compactHistory) {
+            if (!turn.imagePngBase64.empty()) {
+                turn.hadImageAttachment = true;
+                std::string{}.swap(turn.imagePngBase64);
+            }
+        }
         this->savedDocSessions[oldKey] = PerDocAiSession{
-                this->aiHistory, this->aiLastResponseText, this->aiSourceBadge, this->aiContextOverview,
+                std::move(compactHistory), this->aiLastResponseText, this->aiSourceBadge, this->aiContextOverview,
                 this->aiAnalyzedPages1Based};
         this->savedDocOrder.erase(std::remove(this->savedDocOrder.begin(), this->savedDocOrder.end(), oldKey),
                                   this->savedDocOrder.end());
@@ -5458,11 +5535,13 @@ bool AcademicTranslatePopover::sendAiUserPrompt(const std::string& promptText,
                 this->aiHistory[userTurnIdx].displayText = "✍ " + utf8SafeTruncatePrefix(recognizedQ, 180);
                 this->aiHistory[userTurnIdx].text =
                         inkTypedSupplement.empty() ? recognizedQ : (recognizedQ + "\n" + inkTypedSupplement);
-                // Preserve indicator flag before releasing image bytes so follow-up turns stay text-only.
-                if (!this->aiHistory[userTurnIdx].imagePngBase64.empty()) {
-                    this->aiHistory[userTurnIdx].hadImageAttachment = true;
-                }
-                this->aiHistory[userTurnIdx].imagePngBase64.clear();
+            }
+        }
+        // Release base64 screenshot buffers for completed turns immediately (failures keep bytes for retry).
+        for (size_t i = 0; i <= userTurnIdx && i < this->aiHistory.size(); ++i) {
+            if (!this->aiHistory[i].imagePngBase64.empty()) {
+                this->aiHistory[i].hadImageAttachment = true;
+                std::string{}.swap(this->aiHistory[i].imagePngBase64);
             }
         }
         this->aiHistory.push_back({"assistant", full, {}, {}});
@@ -7139,12 +7218,13 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
         gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(self->resultScroll), dynMaxScrollH);
     }
 
-    GtkRequisition nat{};
-    gtk_widget_get_preferred_size(widget, nullptr, &nat);
+    GtkRequisition minReq{}, nat{};
+    gtk_widget_get_preferred_size(widget, &minReq, &nat);
 
-    const int targetW = StudioDpi::dp(isAi ? 416.0 : (isWord ? 316.0 : 380.0), wref);
+    const int baseTargetW = StudioDpi::dp(isAi ? 416.0 : (isWord ? 348.0 : 392.0), wref);
+    const int targetW = std::max(baseTargetW, minReq.width);
     const int minAllowedW = std::min(StudioDpi::dp(260.0, wref), std::max(200, vp.width - 2 * pad));
-    const int maxAllowedW = std::max(minAllowedW, std::min(vp.width - 2 * pad, static_cast<int>(vp.width * 0.68)));
+    const int maxAllowedW = std::max(minAllowedW, vp.width - 2 * pad);
     const int w = std::clamp(targetW, minAllowedW, maxAllowedW);
     const int h = std::min(nat.height, std::max(StudioDpi::dp(240.0, wref), vp.height - pad * 2));
 
@@ -7313,8 +7393,12 @@ void AcademicTranslatePopover::appendResultDelta(const std::string& delta) {
 void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool fetchOnlineDictExtra) {
     if (!this->control || !this->control->getSettings()) return;
     auto cfg = this->control->getSettings()->getTranslateConfig();
-    if (cfg.provider.empty()) cfg.provider = "smart_free";
+    if (cfg.provider.empty() || cfg.provider == "smart_free" || cfg.provider == "edge_free") {
+        cfg.provider = "ai_assistant";
+    }
     if (cfg.domainGlossary.empty()) cfg.domainGlossary = "all_science";
+    const auto& aiPreset = AcademicTranslate::findAiProviderPreset(cfg.aiProvider);
+    const bool isOffline = (cfg.provider == "offline_local");
 
     AcademicTranslate::TranslationRequest req;
     req.config = cfg;
@@ -7340,9 +7424,9 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
     gtk_widget_show(this->resultScroll);
     gtk_widget_show(this->footerBox);
     setResultText("");
-    setHeaderBadge(isWordTerm ? this->currentCleanedText
-                              : (cfg.provider == "offline_local" ? "离线词块释义" : ""));
-    setSourceMeta(cfg.provider == "offline_local" ? "来源：离线词块释义" : "正在翻译…");
+    setHeaderBadge(isWordTerm ? this->currentCleanedText : (isOffline ? "离线词块释义" : ""));
+    setSourceMeta(isOffline ? "来源：离线词块释义"
+                            : ("正在由 " + std::string(aiPreset.shortLabel) + " 语境精翻…"));
     gtk_widget_set_visible(this->btnPinTerm, isWordTerm && hasAsciiLetter);
     gtk_widget_set_visible(this->btnCopy, true);
     gtk_widget_set_visible(this->btnAskAiFromTranslate, true);
@@ -7353,39 +7437,45 @@ void AcademicTranslatePopover::executeCurrentTranslation(bool bypassCache, bool 
     auto sourceTagHolder = std::make_shared<std::string>("");
     std::weak_ptr<bool> weakAlive = this->aliveToken;
     AcademicTranslate::TranslationCallbackBundle cbs;
-    cbs.onSourceInfo = [sourceTagHolder](const std::string& badge) {
-        if (!badge.empty()) *sourceTagHolder = badge;
+    cbs.onSourceInfo = [this, weakAlive, sourceTagHolder](const std::string& badge) {
+        if (badge.empty()) return;
+        *sourceTagHolder = badge;
+        auto alive = weakAlive.lock();
+        if (!alive || !*alive) return;
+        setSourceMeta("来源：" + badge);
     };
     cbs.onDelta = [this, weakAlive](const std::string& delta) {
         auto alive = weakAlive.lock();
         if (!alive || !*alive) return;
         appendResultDelta(delta);
     };
-    cbs.onDone = [this, weakAlive, sourceTagHolder, isWordTerm, fetchOnlineDictExtra, prov = cfg.provider](
+    cbs.onDone = [this, weakAlive, sourceTagHolder, isWordTerm, isOffline, aiLabel = std::string(aiPreset.shortLabel)](
                          const std::string& full, bool) {
         auto alive = weakAlive.lock();
         if (!alive || !*alive) return;
         if (this->currentResultText != full) setResultText(full);
-        const std::string srcLabel = sourceTagHolder->empty()
-                                             ? (prov == "offline_local" ? "离线词块释义" : "在线翻译")
-                                             : *sourceTagHolder;
-        setHeaderBadge(isWordTerm ? this->currentCleanedText : (prov == "offline_local" ? "离线词块释义" : ""),
-                       false, false);
+        const std::string srcLabel =
+                sourceTagHolder->empty() ? (isOffline ? "离线词块释义" : ("AI · " + aiLabel)) : *sourceTagHolder;
+        setHeaderBadge(isWordTerm ? this->currentCleanedText : (isOffline ? "离线词块释义" : ""), false, false);
         setSourceMeta("来源：" + srcLabel);
-        if (this->btnMoreOnlineDict && isWordTerm && !fetchOnlineDictExtra && prov != "offline_local") {
-            const bool pureLocal = (sourceTagHolder->find("本地") != std::string::npos) &&
-                                   (sourceTagHolder->find("网络") == std::string::npos);
-            gtk_widget_set_visible(this->btnMoreOnlineDict, pureLocal);
+        if (this->btnMoreOnlineDict) {
+            gtk_widget_set_visible(this->btnMoreOnlineDict, !isOffline && !this->currentCleanedText.empty());
         }
         updateOverlayPlacement();
         schedulePostLayoutRelocate();
     };
-    cbs.onError = [this, weakAlive](const std::string& err, bool) {
+    cbs.onError = [this, weakAlive, isOffline](const std::string& err, bool needsCfg) {
         auto alive = weakAlive.lock();
         if (!alive || !*alive) return;
+        if (needsCfg) {
+            updateAiProviderChip();
+        }
         setHeaderBadge("未能完成翻译", true, false);
         setSourceMeta("来源：请求未完成");
         setResultText(err);
+        if (this->btnMoreOnlineDict) {
+            gtk_widget_set_visible(this->btnMoreOnlineDict, !isOffline && !this->currentCleanedText.empty());
+        }
         updateOverlayPlacement();
         schedulePostLayoutRelocate();
     };

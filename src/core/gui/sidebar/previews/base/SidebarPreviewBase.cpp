@@ -7,8 +7,9 @@
 #include <glib-object.h>  // for g_object_ref, G_CALLBACK, g_sig...
 #include <glib.h>         // for g_idle_add
 
-#include "control/Control.h"   // for Control
-#include "control/PdfCache.h"  // for PdfCache
+#include "control/Control.h"                // for Control
+#include "control/PdfCache.h"               // for PdfCache
+#include "control/jobs/XournalScheduler.h"  // for XournalScheduler
 #include "gui/Builder.h"       // for Builder
 #include "gui/DpiScale.h"
 #include "gui/MainWindow.h"    // for MainWindow
@@ -38,6 +39,8 @@ SidebarPreviewBase::SidebarPreviewBase(Control* control, const char* menuId, con
     doc->lock_shared();
     if (doc->getPdfPageCount() != 0) {
         this->cache = std::make_unique<PdfCache>(doc->getPdfDocument(), control->getSettings());
+        // Thumbnails are small and rendered sequentially; 2 slots suffice for multi-layer previews on the active page.
+        this->cache->setMaxSize(2);
     }
     doc->unlock_shared();
 
@@ -51,6 +54,36 @@ SidebarPreviewBase::SidebarPreviewBase(Control* control, const char* menuId, con
                 static_cast<SidebarPreviewBase*>(d)->newWidth(gtk_adjustment_get_page_size(GTK_ADJUSTMENT(adj)));
             }),
             this);
+
+    auto* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scrollableBox.get()));
+    auto onVScrollTrim = +[](GtkAdjustment*, gpointer d) {
+        auto* self = static_cast<SidebarPreviewBase*>(d);
+        if (!self->enabled || self->previews.size() <= 40) {
+            return;
+        }
+        if (self->scrollTrimTimeoutId != 0) {
+            g_source_remove(self->scrollTrimTimeoutId);
+            self->scrollTrimTimeoutId = 0;
+        }
+        struct TrimCtx {
+            SidebarPreviewBase* self;
+            std::weak_ptr<bool> weakAlive;
+        };
+        auto* ctx = new TrimCtx{self, self->aliveToken};
+        self->scrollTrimTimeoutId = g_timeout_add_full(
+                G_PRIORITY_DEFAULT_IDLE, 180,
+                +[](gpointer ptr) -> gboolean {
+                    auto* c = static_cast<TrimCtx*>(ptr);
+                    auto alive = c->weakAlive.lock();
+                    if (alive && *alive) {
+                        c->self->scrollTrimTimeoutId = 0;
+                        c->self->trimDistantPreviewBuffers(false);
+                    }
+                    return G_SOURCE_REMOVE;
+                },
+                ctx, +[](gpointer ptr) { delete static_cast<TrimCtx*>(ptr); });
+    };
+    g_signal_connect(vadj, "value-changed", G_CALLBACK(onVScrollTrim), this);
 
     Builder builder(control->getGladeSearchPath(), XML_FILE);
     GMenuModel* menu = G_MENU_MODEL(builder.getObject(menuId));
@@ -66,11 +99,21 @@ SidebarPreviewBase::~SidebarPreviewBase() {
     if (this->aliveToken) {
         *this->aliveToken = false;
     }
+    if (this->scrollTrimTimeoutId != 0) {
+        g_source_remove(this->scrollTrimTimeoutId);
+        this->scrollTrimTimeoutId = 0;
+    }
     if (this->scrollableBox && GTK_IS_SCROLLED_WINDOW(this->scrollableBox.get())) {
         GtkWidget* hsb = gtk_scrolled_window_get_hscrollbar(GTK_SCROLLED_WINDOW(this->scrollableBox.get()));
         if (hsb && GTK_IS_RANGE(hsb)) {
             if (GtkAdjustment* adj = gtk_range_get_adjustment(GTK_RANGE(hsb))) {
                 g_signal_handlers_disconnect_by_data(adj, this);
+            }
+        }
+        GtkWidget* vsb = gtk_scrolled_window_get_vscrollbar(GTK_SCROLLED_WINDOW(this->scrollableBox.get()));
+        if (vsb && GTK_IS_RANGE(vsb)) {
+            if (GtkAdjustment* vadj = gtk_range_get_adjustment(GTK_RANGE(vsb))) {
+                g_signal_handlers_disconnect_by_data(vadj, this);
             }
         }
         g_signal_handlers_disconnect_by_data(this->scrollableBox.get(), this);
@@ -86,7 +129,78 @@ void SidebarPreviewBase::enableSidebar() {
     }
 }
 
-void SidebarPreviewBase::disableSidebar() { enabled = false; }
+void SidebarPreviewBase::disableSidebar() {
+    enabled = false;
+    if (this->scrollTrimTimeoutId != 0) {
+        g_source_remove(this->scrollTrimTimeoutId);
+        this->scrollTrimTimeoutId = 0;
+    }
+    trimDistantPreviewBuffers(true);
+}
+
+void SidebarPreviewBase::trimDistantPreviewBuffers(bool aggressiveForHiddenSidebar) {
+    if (aggressiveForHiddenSidebar) {
+        if (this->cache) {
+            this->cache->tryEvictAllExcept({});
+        }
+        if (this->previews.size() <= 16) {
+            return;
+        }
+        auto* scheduler = this->control ? this->control->getScheduler() : nullptr;
+        const size_t n = this->previews.size();
+        for (size_t i = 0; i < n; ++i) {
+            const bool keep = (this->selectedEntry != npos)
+                                      ? (i <= this->selectedEntry + 6 && this->selectedEntry <= i + 6)
+                                      : (i < 8);
+            if (!keep) {
+                if (scheduler) {
+                    scheduler->removeSidebar(this->previews[i].get());
+                }
+                this->previews[i]->releaseBuffer();
+            }
+        }
+        return;
+    }
+
+    if (!this->enabled || this->previews.size() <= 40 || !this->scrollableBox) {
+        return;
+    }
+    GtkAdjustment* vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(this->scrollableBox.get()));
+    if (!vadj) {
+        return;
+    }
+    const double val = gtk_adjustment_get_value(vadj);
+    const double pageSize = gtk_adjustment_get_page_size(vadj);
+    if (pageSize <= 10.0) {
+        return;
+    }
+    const double keepTop = val - pageSize * 3.5;
+    const double keepBottom = val + pageSize * 4.5;
+    auto* scheduler = this->control ? this->control->getScheduler() : nullptr;
+    const size_t n = this->previews.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (this->selectedEntry != npos && i <= this->selectedEntry + 8 && this->selectedEntry <= i + 8) {
+            continue;
+        }
+        GtkWidget* w = this->previews[i]->getWidget();
+        if (!w) {
+            continue;
+        }
+        GtkAllocation alloc{};
+        gtk_widget_get_allocation(w, &alloc);
+        if (alloc.height <= 0) {
+            continue;
+        }
+        const double top = static_cast<double>(alloc.y);
+        const double bottom = top + static_cast<double>(alloc.height);
+        if (bottom < keepTop || top > keepBottom) {
+            if (scheduler) {
+                scheduler->removeSidebar(this->previews[i].get());
+            }
+            this->previews[i]->releaseBuffer();
+        }
+    }
+}
 
 void SidebarPreviewBase::updateZoomForSidebarWidth(double width) {
     if (width < 120.0) {
@@ -165,6 +279,7 @@ void SidebarPreviewBase::documentChanged(DocumentChangeType type) {
         doc->lock_shared();
         if (doc->getPdfPageCount() != 0) {
             this->cache = std::make_unique<PdfCache>(doc->getPdfDocument(), control->getSettings());
+            this->cache->setMaxSize(2);
         }
         doc->unlock_shared();
         updatePreviews();

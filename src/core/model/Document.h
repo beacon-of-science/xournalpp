@@ -81,11 +81,15 @@ public:
 
     /// In-memory clean base PDF bytes (without Xournal++ overlay) for lock-free in-place saving.
     void setCleanBasePdfData(std::string data);
+    void setCleanBasePdfDataShared(std::shared_ptr<const std::string> data);
     const std::string& getCleanBasePdfData() const;
+    std::shared_ptr<const std::string> getCleanBasePdfDataShared() const;
 
     /// In-memory untouched original PDF bytes so unmodified external annotations keep exact dicts & /AP streams.
     void setOriginalPdfData(std::string data);
+    void setOriginalPdfDataShared(std::shared_ptr<const std::string> data);
     const std::string& getOriginalPdfData() const;
+    std::shared_ptr<const std::string> getOriginalPdfDataShared() const;
 
     /// Mapping from original in-memory base PDF 0-based page index -> current on-disk PDF 0-based page index (npos if deleted on disk).
     /// Empty means disk PDF page order is identical to the in-memory baseline.
@@ -138,8 +142,8 @@ private:
 
     fs::path filepath;
     fs::path pdfFilepath;
-    std::string cleanBasePdfData;
-    std::string originalPdfData;
+    std::shared_ptr<const std::string> cleanBasePdfData;
+    std::shared_ptr<const std::string> originalPdfData;
     std::vector<size_t> origToDiskPdfPageMap;
     bool attachPdf = false;
 

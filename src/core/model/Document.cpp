@@ -178,8 +178,8 @@ void Document::clearDocument(bool destroy) {
 
     this->filepath = fs::path{};
     this->pdfFilepath = fs::path{};
-    this->cleanBasePdfData.clear();
-    this->originalPdfData.clear();
+    this->cleanBasePdfData.reset();
+    this->originalPdfData.reset();
     this->origToDiskPdfPageMap.clear();
 }
 
@@ -196,13 +196,55 @@ auto Document::getFilepath() const -> fs::path { return filepath; }
 
 auto Document::getPdfFilepath() const -> fs::path { return pdfFilepath; }
 
-void Document::setCleanBasePdfData(std::string data) { this->cleanBasePdfData = std::move(data); }
+void Document::setCleanBasePdfData(std::string data) {
+    if (data.empty()) {
+        this->cleanBasePdfData.reset();
+    } else {
+        this->cleanBasePdfData = std::make_shared<const std::string>(std::move(data));
+    }
+}
 
-auto Document::getCleanBasePdfData() const -> const std::string& { return this->cleanBasePdfData; }
+void Document::setCleanBasePdfDataShared(std::shared_ptr<const std::string> data) {
+    if (data && data->empty()) {
+        this->cleanBasePdfData.reset();
+    } else {
+        this->cleanBasePdfData = std::move(data);
+    }
+}
 
-void Document::setOriginalPdfData(std::string data) { this->originalPdfData = std::move(data); }
+auto Document::getCleanBasePdfData() const -> const std::string& {
+    static const std::string kEmpty;
+    return this->cleanBasePdfData ? *this->cleanBasePdfData : kEmpty;
+}
 
-auto Document::getOriginalPdfData() const -> const std::string& { return this->originalPdfData; }
+auto Document::getCleanBasePdfDataShared() const -> std::shared_ptr<const std::string> {
+    return this->cleanBasePdfData;
+}
+
+void Document::setOriginalPdfData(std::string data) {
+    if (data.empty()) {
+        this->originalPdfData.reset();
+    } else {
+        this->originalPdfData = std::make_shared<const std::string>(std::move(data));
+    }
+}
+
+void Document::setOriginalPdfDataShared(std::shared_ptr<const std::string> data) {
+    if (data && data->empty()) {
+        this->originalPdfData.reset();
+    } else {
+        this->originalPdfData = std::move(data);
+    }
+}
+
+auto Document::getOriginalPdfData() const -> const std::string& {
+    static const std::string kEmpty;
+    return this->originalPdfData ? *this->originalPdfData : kEmpty;
+}
+
+auto Document::getOriginalPdfDataShared() const -> std::shared_ptr<const std::string> {
+    return this->originalPdfData;
+}
 
 void Document::setOrigToDiskPdfPageMap(std::vector<size_t> map) { this->origToDiskPdfPageMap = std::move(map); }
 

@@ -21,7 +21,7 @@ endif()
 ## Project related Variables
 ## Also update changelog in debian folder!
 project(xournalpp
-        VERSION 2.2.2
+        VERSION 2.2.3
         DESCRIPTION "Xournal++ - Open source hand note-taking program"
         HOMEPAGE_URL "https://github.com/beacon-of-science/xournalpp-studio"
         LANGUAGES CXX C)

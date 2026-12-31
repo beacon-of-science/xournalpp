@@ -91,6 +91,9 @@ protected:
     /// Adjust thumbnail zoom cleanly to fit sidebar width
     virtual void updateZoomForSidebarWidth(double width);
 
+    /// Release distant off-screen thumbnail buffers (with hysteresis) or flush cache when hidden.
+    void trimDistantPreviewBuffers(bool aggressiveForHiddenSidebar);
+
     void setZoomDirect(double z) { this->zoom = z; }
 
     std::shared_ptr<bool> getAliveToken() const { return this->aliveToken; }
@@ -116,6 +119,7 @@ private:
      */
     std::unique_ptr<PdfCache> cache;
     std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
+    guint scrollTrimTimeoutId = 0;
 
 protected:
     /// The scrollable area with the miniatures

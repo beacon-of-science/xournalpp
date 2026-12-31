@@ -155,7 +155,7 @@
 
 ## 下载与快速上手
 
-1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp-studio/releases) 下载最新的 `Xournal++-Studio-v2.2.2-studio-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/beacon-of-science/xournalpp-studio/releases) 下载最新的 `Xournal++-Studio-v2.2.3-studio-win64-portable.zip`。
 2. 解压至任意目录（例如 `D:\Xournal++-Studio\`，支持含中文路径）。
 3. 双击运行 `bin\xournalpp.exe` 即可开箱使用（免安装，已随附 GTK3 / Poppler / QPDF / SQLite / Fontconfig 全部运行时）。
 4. 如需双击 PDF 直接打开，右键任意 `.pdf` 文件 →「打开方式」→「选择其他应用」→ 指向 `bin\xournalpp.exe` 并勾选「始终使用」。
