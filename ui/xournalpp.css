@@ -4590,20 +4590,26 @@ window.darkMode button.flat.hud-fit-btn:checked {
 
 button.pdf-sel-translate-btn.pdf-sel-translate-secondary {
     background-image: none;
-    background-color: #EEF3FA;
-    color: #24344A;
-    border: 1px solid #D5DEEB;
+    background-color: #ECF3FF;
+    color: #1D4ED8;
+    border: 1px solid rgba(41, 95, 207, 0.22);
 }
 
 button.pdf-sel-translate-btn.pdf-sel-translate-secondary:hover {
-    background-color: #E2ECFB;
-    color: #295FCF;
+    background-color: #DCE9FF;
+    color: #1E40AF;
+    border-color: rgba(41, 95, 207, 0.40);
 }
 
 window.darkMode button.pdf-sel-translate-btn.pdf-sel-translate-secondary {
-    background-color: rgba(255, 255, 255, 0.08);
-    color: #E2E8F0;
-    border-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(75, 128, 238, 0.20);
+    color: #B8D0FF;
+    border-color: rgba(130, 173, 255, 0.28);
+}
+
+window.darkMode button.pdf-sel-translate-btn.pdf-sel-translate-secondary:hover {
+    background-color: rgba(75, 128, 238, 0.32);
+    color: #DBEAFE;
 }
 
 #sidebar button.sidebar-annot-menu-btn,
@@ -5930,6 +5936,18 @@ window.darkMode .ink-prompt-pad-card button.ai-chip-btn.active {
     background-color: rgba(59, 118, 246, 0.26);
     color: #A8C7FF;
     border-color: rgba(130, 173, 255, 0.48);
+}
+
+.ink-prompt-pad-card button.ai-chip-btn.ink-eraser-active {
+    background-color: rgba(220, 38, 38, 0.13);
+    color: #C81E1E;
+    border-color: rgba(220, 38, 38, 0.42);
+}
+
+window.darkMode .ink-prompt-pad-card button.ai-chip-btn.ink-eraser-active {
+    background-color: rgba(248, 113, 113, 0.22);
+    color: #FCA5A5;
+    border-color: rgba(248, 113, 113, 0.45);
 }
 
 .ink-prompt-pad-card button.ink-pad-close-btn {

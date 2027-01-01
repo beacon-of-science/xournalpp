@@ -68,19 +68,14 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     gtk_style_context_add_class(gtk_widget_get_style_context(this->pillBox), "modern-pdf-sel-pill");
     g_signal_connect(this->pillBox, "draw", G_CALLBACK(PdfFloatingToolbox::onPillDraw), this);
 
-    this->btnTranslate = gtk_button_new_with_label("翻译");
+    this->btnTranslate = gtk_button_new_with_label("✦ AI 翻译");
     gtk_button_set_relief(GTK_BUTTON(this->btnTranslate), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->btnTranslate, FALSE);
-    gtk_widget_set_tooltip_text(this->btnTranslate, "学术语境翻译 (T / Ctrl+T)");
+    gtk_widget_set_tooltip_text(this->btnTranslate, "展开下滑面板并调用 AI 语境精翻 (T / Ctrl+T，按 Q 直接问 AI)");
     gtk_style_context_add_class(gtk_widget_get_style_context(this->btnTranslate), "pdf-sel-translate-btn");
     g_signal_connect(this->btnTranslate, "clicked", G_CALLBACK(this->translateCb), this);
 
-    this->btnAskAi = gtk_button_new_with_label("✦ 问 AI");
-    gtk_button_set_relief(GTK_BUTTON(this->btnAskAi), GTK_RELIEF_NONE);
-    gtk_widget_set_can_focus(this->btnAskAi, FALSE);
-    gtk_widget_set_tooltip_text(this->btnAskAi, "AI 学术助手解读与追问 (Q)");
-    gtk_style_context_add_class(gtk_widget_get_style_context(this->btnAskAi), "pdf-sel-ai-btn");
-    g_signal_connect(this->btnAskAi, "clicked", G_CALLBACK(this->askAiCb), this);
+    this->btnAskAi = nullptr;
 
     this->pillSep = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
     gtk_widget_set_margin_top(this->pillSep, 4);
@@ -113,7 +108,19 @@ PdfFloatingToolbox::PdfFloatingToolbox(MainWindow* theMainWindow, GtkOverlay* ov
     reparentBtn(this->btnHl);
     reparentBtn(this->btnUl);
     reparentBtn(this->btnSt);
-    reparentBtn(this->btnChg);
+    if (this->btnChg) {
+        gtk_widget_set_no_show_all(this->btnChg, TRUE);
+        gtk_widget_hide(this->btnChg);
+    }
+    if (this->btnUl) {
+        gtk_widget_set_tooltip_text(this->btnUl, "文本下划线");
+    }
+    if (this->btnSt) {
+        gtk_widget_set_tooltip_text(this->btnSt, "文本删除线");
+    }
+    if (this->btnCopy) {
+        gtk_widget_set_tooltip_text(this->btnCopy, "复制选中文本 (Ctrl+C)");
+    }
 
     // Embed live highlight color swatch dot beside the Highlight icon
     if (this->btnHl) {
@@ -238,7 +245,7 @@ void PdfFloatingToolbox::refreshDpiMetrics() {
 }
 
 bool PdfFloatingToolbox::getOverlayAllocation(GdkRectangle& outRect) const {
-    if (!this->floatingToolbox || !gtk_widget_get_visible(this->floatingToolbox) ||
+    if (!this->animShowing || !this->floatingToolbox || !gtk_widget_get_visible(this->floatingToolbox) ||
         !gtk_widget_get_mapped(this->floatingToolbox)) {
         return false;
     }
@@ -275,7 +282,6 @@ void PdfFloatingToolbox::applyPillOrder() {
     take(this->btnUl);
     take(this->btnSt);
     take(this->btnCopy);
-    take(this->btnChg);
 
     const bool hlFirst = this->theMainWindow && this->theMainWindow->getControl() &&
                          this->theMainWindow->getControl()->getSettings() &&
@@ -300,7 +306,6 @@ void PdfFloatingToolbox::applyPillOrder() {
         pack(this->btnUl);
         pack(this->btnSt);
         pack(this->btnCopy);
-        pack(this->btnChg);
         pack(this->pillSep);
         pack(this->btnTranslate);
         pack(this->btnAskAi);
@@ -312,7 +317,6 @@ void PdfFloatingToolbox::applyPillOrder() {
         pack(this->btnHl);
         pack(this->btnUl);
         pack(this->btnSt);
-        pack(this->btnChg);
     }
     gtk_widget_show_all(this->pillBox);
     invalidateBasePlacement();
@@ -502,7 +506,7 @@ bool PdfFloatingToolbox::triggerTranslate(bool hideToolbox) {
     }
     const std::string text = this->pdfElemSelection->getSelectedText();
     if (text.empty()) {
-        return false;
+        return triggerAskAi(hideToolbox);
     }
     auto* pop = this->theMainWindow->getTranslatePopover();
     if (!pop) {
@@ -987,7 +991,15 @@ void PdfFloatingToolbox::createTextMarkup(PdfMarkupKind kind) {
         ToolType activeType = th->getLastWritingToolType();
         markupColor = (activeType == TOOL_PEN) ? th->getTool(TOOL_PEN).getColor()
                                                : th->getTool(TOOL_HIGHLIGHTER).getColor();
-        opacity = 0.94;
+        if (kind == PdfMarkupKind::StrikeOut) {
+            // Default near-black pen ink turns strikeout into a muddy black bar over dark text; use vermilion red.
+            if (markupColor.red < 75 && markupColor.green < 85 && markupColor.blue < 105) {
+                markupColor = Color(0xFFD9383AU);
+            }
+            opacity = 0.86;
+        } else {
+            opacity = 0.94;
+        }
     }
     markupColor.alpha = 0xFFU;
 

@@ -25,7 +25,7 @@ namespace AcademicTranslate {
 
 namespace {
 
-constexpr std::array<double, 3> kPadHeightTiersDp = {128.0, 184.0, 240.0};
+constexpr std::array<double, 3> kPadHeightTiersDp = {152.0, 212.0, 272.0};
 constexpr double kMinStrokeWidthDp = 1.3;
 constexpr double kMaxStrokeWidthDp = 3.6;
 constexpr double kDefaultPressure = 0.55;
@@ -443,7 +443,7 @@ struct InkPromptPad::Impl {
     GtkWidget* root = nullptr;
     GtkWidget* titleLabel = nullptr;
     GtkWidget* heightBtn = nullptr;
-    GtkWidget* undoBtn = nullptr;
+    GtkWidget* toolModeBtn = nullptr;
     GtkWidget* clearBtn = nullptr;
     GtkWidget* submitBtn = nullptr;
     GtkWidget* closeBtn = nullptr;
@@ -453,7 +453,17 @@ struct InkPromptPad::Impl {
     bool destroying = false;
     bool visible = false;
     bool darkMode = false;
+    bool eraserToolActive = false;
     size_t heightTierIdx = 0;
+    double customHeightDp = 0.0;
+    int currentHeightPx = 0;
+    int animStartHeightPx = 0;
+    int animTargetHeightPx = 0;
+    gint64 heightAnimStartUs = 0;
+    guint heightAnimTickId = 0;
+    bool resizingBottom = false;
+    double resizeStartRootY = 0.0;
+    int resizeStartHeightPx = 0;
     gint64 lastStylusEventUs = 0;
 
     std::vector<InkStroke> strokes;
@@ -468,6 +478,7 @@ struct InkPromptPad::Impl {
     std::function<void(bool)> onInkChanged;
     std::function<void()> onSubmitRequested;
     std::function<void()> onCloseRequested;
+    std::function<void(bool)> onToolModeChanged;
 
     /// Rejects touchscreen palm contacts shortly after stylus activity without blocking pure-touch users.
     bool shouldIgnoreTouchPalm(const GdkEvent* ev) {
@@ -502,13 +513,113 @@ struct InkPromptPad::Impl {
         return StudioDpi::getUiDpiScale(dpiContextWidget());
     }
 
-    void applyCanvasHeightTier() {
+    void stopHeightAnim() {
+        if (this->heightAnimTickId != 0 && this->canvas && !this->rootDestroyed) {
+            gtk_widget_remove_tick_callback(this->canvas, this->heightAnimTickId);
+        }
+        this->heightAnimTickId = 0;
+    }
+
+    int targetHeightPx() const noexcept {
+        const double hDp = (this->customHeightDp > 10.0)
+                                   ? std::clamp(this->customHeightDp, 120.0, 320.0)
+                                   : kPadHeightTiersDp[this->heightTierIdx % kPadHeightTiersDp.size()];
+        return StudioDpi::dp(hDp, dpiContextWidget());
+    }
+
+    bool isReduceMotionEnabled() const noexcept {
+        gboolean anim = TRUE;
+        if (GtkSettings* gs = gtk_settings_get_default()) {
+            g_object_get(gs, "gtk-enable-animations", &anim, nullptr);
+        }
+        return anim == FALSE;
+    }
+
+    void applyCanvasHeightTier(bool animate = false) {
         if (!this->canvas || this->rootDestroyed) {
             return;
         }
-        const double hDp = kPadHeightTiersDp[this->heightTierIdx % kPadHeightTiersDp.size()];
-        gtk_widget_set_size_request(this->canvas, -1, StudioDpi::dp(hDp, dpiContextWidget()));
-        gtk_widget_queue_resize(this->canvas);
+        const int targetPx = targetHeightPx();
+        if (!animate || isReduceMotionEnabled() || !gtk_widget_get_realized(this->canvas) ||
+            !gtk_widget_get_mapped(this->canvas) || this->currentHeightPx <= 0 ||
+            this->currentHeightPx == targetPx) {
+            stopHeightAnim();
+            this->currentHeightPx = targetPx;
+            gtk_widget_set_size_request(this->canvas, -1, targetPx);
+            gtk_widget_queue_resize(this->canvas);
+            return;
+        }
+        stopHeightAnim();
+        this->animStartHeightPx = this->currentHeightPx;
+        this->animTargetHeightPx = targetPx;
+        this->heightAnimStartUs = g_get_monotonic_time();
+        this->heightAnimTickId = gtk_widget_add_tick_callback(
+                this->canvas,
+                +[](GtkWidget* w, GdkFrameClock*, gpointer p) -> gboolean {
+                    auto* self = static_cast<Impl*>(p);
+                    if (!self || self->rootDestroyed) {
+                        return G_SOURCE_REMOVE;
+                    }
+                    const double ms = static_cast<double>(g_get_monotonic_time() - self->heightAnimStartUs) / 1000.0;
+                    const double t = std::clamp(ms / 140.0, 0.0, 1.0);
+                    const double inv = 1.0 - t;
+                    const double ease = 1.0 - inv * inv * inv;
+                    const int curPx = static_cast<int>(std::lround(
+                            self->animStartHeightPx + (self->animTargetHeightPx - self->animStartHeightPx) * ease));
+                    if (curPx != self->currentHeightPx) {
+                        self->currentHeightPx = curPx;
+                        gtk_widget_set_size_request(w, -1, curPx);
+                        gtk_widget_queue_resize(w);
+                    }
+                    if (t >= 1.0) {
+                        self->heightAnimTickId = 0;
+                        return G_SOURCE_REMOVE;
+                    }
+                    return G_SOURCE_CONTINUE;
+                },
+                this, nullptr);
+    }
+
+    void syncToolModeButton() {
+        if (!this->toolModeBtn || this->rootDestroyed) {
+            return;
+        }
+        GtkStyleContext* sc = gtk_widget_get_style_context(this->toolModeBtn);
+        if (this->eraserToolActive) {
+            gtk_button_set_label(GTK_BUTTON(this->toolModeBtn), "⌫ 橡皮");
+            gtk_widget_set_tooltip_text(this->toolModeBtn, "当前为橡皮擦，点击或按 E 切回手写笔");
+            gtk_style_context_add_class(sc, "ink-eraser-active");
+        } else {
+            gtk_button_set_label(GTK_BUTTON(this->toolModeBtn), "✍ 笔");
+            gtk_widget_set_tooltip_text(this->toolModeBtn, "当前为手写笔，点击或按 E 切换橡皮擦");
+            gtk_style_context_remove_class(sc, "ink-eraser-active");
+        }
+    }
+
+    void setCursorName(const char* name) {
+        if (!this->canvas || this->rootDestroyed) {
+            return;
+        }
+        GdkWindow* gwin = gtk_widget_get_window(this->canvas);
+        if (!gwin) {
+            return;
+        }
+        if (!name || !*name) {
+            gdk_window_set_cursor(gwin, nullptr);
+            return;
+        }
+        if (GdkCursor* cur = gdk_cursor_new_from_name(gtk_widget_get_display(this->canvas), name)) {
+            gdk_window_set_cursor(gwin, cur);
+            g_object_unref(cur);
+        }
+    }
+
+    bool isInBottomResizeHandle(double y) const noexcept {
+        if (!this->canvas || this->rootDestroyed) {
+            return false;
+        }
+        const int allocH = gtk_widget_get_allocated_height(this->canvas);
+        return allocH > 24 && y >= static_cast<double>(allocH) - StudioDpi::dpf(9.0, dpiContextWidget());
     }
 
     void syncActionButtons() {
@@ -516,15 +627,13 @@ struct InkPromptPad::Impl {
             return;
         }
         const gboolean hasAny = this->strokes.empty() ? FALSE : TRUE;
-        if (this->undoBtn) {
-            gtk_widget_set_sensitive(this->undoBtn, hasAny);
-        }
         if (this->clearBtn) {
             gtk_widget_set_sensitive(this->clearBtn, hasAny);
         }
         if (this->submitBtn) {
             gtk_widget_set_sensitive(this->submitBtn, hasAny);
         }
+        syncToolModeButton();
     }
 
     void queueCanvasRedraw() {
@@ -560,34 +669,13 @@ struct InkPromptPad::Impl {
         return false;
     }
 
-    void maybeAutoExpandOnStrokeEnd(const InkStroke& finishedStroke) {
-        if (this->heightTierIdx + 1 >= kPadHeightTiersDp.size() || finishedStroke.points.empty()) {
-            return;
-        }
-        double canvasH = 0.0;
-        if (this->canvas && !this->rootDestroyed) {
-            const int allocH = gtk_widget_get_allocated_height(this->canvas);
-            if (allocH >= 48) {
-                canvasH = static_cast<double>(allocH);
-            }
-        }
-        if (canvasH <= 0.0) {
-            canvasH = static_cast<double>(
-                    StudioDpi::dp(kPadHeightTiersDp[this->heightTierIdx], dpiContextWidget()));
-        }
-        // Bottom 24% trigger zone -> Y >= 76% of current pad height
-        if (canvasH > 0.0 && finishedStroke.maxCenterY >= canvasH * 0.76) {
-            ++this->heightTierIdx;
-            applyCanvasHeightTier();
-        }
-    }
-
     /// Cleanly resets active drawing/erasing state on focus loss, grab-broken, unmap, hide, or button-up drift.
-    void resetActivePointerInteraction(bool commitMultiPointStroke, bool allowAutoExpand) {
-        const bool hadVisualState =
-                this->isDrawing || this->isErasing || this->showEraserCursor || !this->activeStroke.points.empty();
+    void resetActivePointerInteraction(bool commitMultiPointStroke) {
+        const bool hadVisualState = this->isDrawing || this->isErasing || this->resizingBottom ||
+                                    this->showEraserCursor || !this->activeStroke.points.empty();
         this->isDrawing = false;
         this->isErasing = false;
+        this->resizingBottom = false;
         this->showEraserCursor = false;
 
         if (!this->activeStroke.points.empty()) {
@@ -595,9 +683,6 @@ struct InkPromptPad::Impl {
                 this->activeStroke.recomputeBounds();
                 this->strokes.push_back(std::move(this->activeStroke));
                 this->activeStroke = InkStroke{};
-                if (allowAutoExpand) {
-                    maybeAutoExpandOnStrokeEnd(this->strokes.back());
-                }
                 queueCanvasRedraw();
                 notifyInkChanged();
                 return;
@@ -701,14 +786,16 @@ struct InkPromptPad::Impl {
         if (!self) {
             return;
         }
+        self->stopHeightAnim();
         self->rootDestroyed = true;
         self->isDrawing = false;
         self->isErasing = false;
+        self->resizingBottom = false;
         self->showEraserCursor = false;
         self->activeStroke = InkStroke{};
         self->titleLabel = nullptr;
         self->heightBtn = nullptr;
-        self->undoBtn = nullptr;
+        self->toolModeBtn = nullptr;
         self->clearBtn = nullptr;
         self->submitBtn = nullptr;
         self->closeBtn = nullptr;
@@ -726,7 +813,7 @@ struct InkPromptPad::Impl {
         if (!self || self->rootDestroyed) {
             return;
         }
-        self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true, /*allowAutoExpand=*/false);
+        self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true);
     }
 
     static gboolean onCanvasGrabBroken(GtkWidget* /*widget*/, GdkEventGrabBroken* /*ev*/, gpointer data) {
@@ -734,7 +821,7 @@ struct InkPromptPad::Impl {
         if (!self || self->rootDestroyed) {
             return FALSE;
         }
-        self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true, /*allowAutoExpand=*/false);
+        self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true);
         return FALSE;
     }
 
@@ -839,11 +926,50 @@ struct InkPromptPad::Impl {
             cairo_stroke(cr);
         }
 
+        // Subtle centered bottom drag handle bar for smooth manual height resizing
+        const double handleW = 28.0 * dpiScale;
+        const double handleH = 3.0 * dpiScale;
+        const double handleX = (dw - handleW) * 0.5;
+        const double handleY = dh - 5.5 * dpiScale;
+        drawRoundedRect(cr, handleX, handleY, handleW, handleH, handleH * 0.5);
+        if (self->darkMode) {
+            cairo_set_source_rgba(cr, 180.0 / 255.0, 196.0 / 255.0, 222.0 / 255.0,
+                                  self->resizingBottom ? 0.56 : 0.24);
+        } else {
+            cairo_set_source_rgba(cr, 71.0 / 255.0, 85.0 / 255.0, 105.0 / 255.0,
+                                  self->resizingBottom ? 0.50 : 0.22);
+        }
+        cairo_fill(cr);
+
         cairo_restore(cr);
         return TRUE;
     }
 
-    static gboolean onCanvasButtonPress(GtkWidget* /*widget*/, GdkEventButton* bev, gpointer data) {
+    static gboolean onCanvasProximityIn(GtkWidget* widget, GdkEventProximity* /*ev*/, gpointer data) {
+        auto* self = static_cast<Impl*>(data);
+        if (!self || self->rootDestroyed) {
+            return FALSE;
+        }
+        if (widget && gtk_widget_get_can_focus(widget) && !gtk_widget_has_focus(widget)) {
+            gtk_widget_grab_focus(widget);
+        }
+        return FALSE;
+    }
+
+    static gboolean onCanvasKeyPress(GtkWidget* /*widget*/, GdkEventKey* key, gpointer data) {
+        auto* pad = static_cast<InkPromptPad*>(data);
+        if (!pad || !key || !pad->impl || pad->impl->rootDestroyed) {
+            return FALSE;
+        }
+        const auto mods = key->state & gtk_accelerator_get_default_mod_mask();
+        if (mods == GDK_CONTROL_MASK && (key->keyval == GDK_KEY_z || key->keyval == GDK_KEY_Z)) {
+            pad->undoLastStroke();
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    static gboolean onCanvasButtonPress(GtkWidget* widget, GdkEventButton* bev, gpointer data) {
         auto* self = static_cast<Impl*>(data);
         if (!self || !bev || self->rootDestroyed || bev->type != GDK_BUTTON_PRESS) {
             return FALSE;
@@ -853,7 +979,20 @@ struct InkPromptPad::Impl {
         if (self->shouldIgnoreTouchPalm(ev)) {
             return TRUE;
         }
-        if (isEraserInputEvent(ev, bev->button, bev->state)) {
+        if (widget && gtk_widget_get_can_focus(widget) && !gtk_widget_has_focus(widget)) {
+            gtk_widget_grab_focus(widget);
+        }
+        if (bev->button == GDK_BUTTON_PRIMARY && !self->eraserToolActive && !isEraserDeviceEvent(ev) &&
+            self->isInBottomResizeHandle(bev->y)) {
+            self->stopHeightAnim();
+            self->resizingBottom = true;
+            self->resizeStartRootY = bev->y_root;
+            self->resizeStartHeightPx = std::max(StudioDpi::dp(120.0, widget), gtk_widget_get_allocated_height(widget));
+            self->setCursorName("ns-resize");
+            return TRUE;
+        }
+        if (isEraserInputEvent(ev, bev->button, bev->state) ||
+            (self->eraserToolActive && bev->button == GDK_BUTTON_PRIMARY)) {
             self->isDrawing = false;
             self->activeStroke = InkStroke{};
             self->isErasing = true;
@@ -880,7 +1019,7 @@ struct InkPromptPad::Impl {
         return TRUE;
     }
 
-    static gboolean onCanvasMotion(GtkWidget* /*widget*/, GdkEventMotion* mev, gpointer data) {
+    static gboolean onCanvasMotion(GtkWidget* widget, GdkEventMotion* mev, gpointer data) {
         auto* self = static_cast<Impl*>(data);
         if (!self || !mev || self->rootDestroyed) {
             return FALSE;
@@ -890,17 +1029,42 @@ struct InkPromptPad::Impl {
         if (self->shouldIgnoreTouchPalm(ev)) {
             return TRUE;
         }
+        if (self->resizingBottom) {
+            if ((mev->state & GDK_BUTTON1_MASK) == 0) {
+                self->resizingBottom = false;
+                self->setCursorName(nullptr);
+                self->queueCanvasRedraw();
+                return TRUE;
+            }
+            const double dpiScale = std::max(0.5, self->currentDpiScale());
+            const int minPx = StudioDpi::dp(120.0, widget);
+            const int maxPx = StudioDpi::dp(320.0, widget);
+            const int nextPx =
+                    std::clamp(self->resizeStartHeightPx + static_cast<int>(std::lround(mev->y_root - self->resizeStartRootY)),
+                               minPx, maxPx);
+            if (nextPx != self->currentHeightPx) {
+                self->currentHeightPx = nextPx;
+                self->customHeightDp = static_cast<double>(nextPx) / dpiScale;
+                gtk_widget_set_size_request(widget, -1, nextPx);
+                gtk_widget_queue_resize(widget);
+            }
+            return TRUE;
+        }
         const bool btn1Held = (mev->state & GDK_BUTTON1_MASK) != 0;
         const bool btn3Held = (mev->state & GDK_BUTTON3_MASK) != 0;
         const bool eraserDevice = isEraserDeviceEvent(ev);
+        const bool toolEraser = self->eraserToolActive && !eraserDevice;
 
-        // Eraser motion: either right-button drag or physical eraser tip
-        if (btn3Held || eraserDevice || self->isErasing) {
-            const bool activelyErasing = btn3Held || (eraserDevice && btn1Held);
+        if (!self->isDrawing && !self->isErasing && !btn1Held && !btn3Held && !eraserDevice && !toolEraser) {
+            self->setCursorName(self->isInBottomResizeHandle(mev->y) ? "ns-resize" : nullptr);
+        }
+
+        // Eraser motion: right-button drag, physical eraser tip, or active eraser tool mode
+        if (btn3Held || eraserDevice || toolEraser || self->isErasing) {
+            const bool activelyErasing = btn3Held || ((eraserDevice || toolEraser) && btn1Held);
             if (!activelyErasing) {
                 self->isErasing = false;
-                if (eraserDevice) {
-                    // Physical eraser hovering above tablet without tip contact: show cursor only, do not erase
+                if (eraserDevice || toolEraser) {
                     self->eraserX = mev->x;
                     self->eraserY = mev->y;
                     self->showEraserCursor = true;
@@ -933,7 +1097,7 @@ struct InkPromptPad::Impl {
         // If button-release happened outside the widget, finalize the active stroke immediately
         if (!btn1Held) {
             if (self->isDrawing) {
-                self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true, /*allowAutoExpand=*/true);
+                self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true);
             }
             return FALSE;
         }
@@ -972,6 +1136,13 @@ struct InkPromptPad::Impl {
             return TRUE;
         }
 
+        if (self->resizingBottom) {
+            self->resizingBottom = false;
+            self->setCursorName(self->isInBottomResizeHandle(bev->y) ? "ns-resize" : nullptr);
+            self->queueCanvasRedraw();
+            return TRUE;
+        }
+
         if (self->isErasing || bev->button == GDK_BUTTON_SECONDARY) {
             if (self->isErasing) {
                 const double prevX = self->showEraserCursor ? self->eraserX : bev->x;
@@ -979,7 +1150,7 @@ struct InkPromptPad::Impl {
                 self->eraseAlongSegment(prevX, prevY, bev->x, bev->y);
             }
             self->isErasing = false;
-            self->showEraserCursor = false;
+            self->showEraserCursor = self->eraserToolActive;
             self->queueCanvasRedraw();
             return TRUE;
         }
@@ -1015,7 +1186,6 @@ struct InkPromptPad::Impl {
         }
         self->strokes.push_back(std::move(self->activeStroke));
         self->activeStroke = InkStroke{};
-        self->maybeAutoExpandOnStrokeEnd(self->strokes.back());
         self->queueCanvasRedraw();
         self->notifyInkChanged();
     }
@@ -1026,8 +1196,11 @@ struct InkPromptPad::Impl {
             return FALSE;
         }
         if (ev && ev->type == GDK_PROXIMITY_OUT) {
-            self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true, /*allowAutoExpand=*/false);
+            self->resetActivePointerInteraction(/*commitMultiPointStroke=*/true);
             return FALSE;
+        }
+        if (!self->resizingBottom) {
+            self->setCursorName(nullptr);
         }
         if (self->showEraserCursor && !self->isErasing) {
             self->showEraserCursor = false;
@@ -1041,14 +1214,19 @@ struct InkPromptPad::Impl {
         if (!self || self->rootDestroyed) {
             return;
         }
+        self->customHeightDp = 0.0;
         self->heightTierIdx = (self->heightTierIdx + 1) % kPadHeightTiersDp.size();
-        self->applyCanvasHeightTier();
+        self->applyCanvasHeightTier(/*animate=*/true);
     }
 
-    static void onUndoClicked(GtkButton* /*btn*/, gpointer data) {
+    static void onToolModeClicked(GtkButton* /*btn*/, gpointer data) {
         auto* pad = static_cast<InkPromptPad*>(data);
-        if (pad) {
-            pad->undoLastStroke();
+        if (!pad || !pad->impl || pad->impl->rootDestroyed) {
+            return;
+        }
+        pad->toggleEraserMode();
+        if (pad->impl->onToolModeChanged && !pad->impl->destroying) {
+            pad->impl->onToolModeChanged(pad->impl->eraserToolActive);
         }
     }
 
@@ -1132,21 +1310,21 @@ InkPromptPad::InkPromptPad(GtkWidget* refWindow) : impl(std::make_unique<Impl>()
         return btn;
     };
 
-    this->impl->heightBtn = makeToolBtn("↓ 加高", "切换手写区高度（128 / 184 / 240 dp）", false);
-    this->impl->undoBtn = makeToolBtn("↶ 撤销", "撤销上一笔", false);
+    this->impl->heightBtn = makeToolBtn("↕ 高度", "平滑切换手写区高度（也可拖拽手写框底边自由调高）", false);
+    this->impl->toolModeBtn = makeToolBtn("✍ 笔", "当前为手写笔，点击或按 E 切换橡皮擦", false);
     this->impl->clearBtn = makeToolBtn("清空", "清空全部手写笔迹", false);
     this->impl->submitBtn = makeToolBtn("✦ 发送", "发送手写问题", true);
     this->impl->closeBtn = makeToolBtn("×", "收起手写提问板", false);
     gtk_style_context_add_class(gtk_widget_get_style_context(this->impl->closeBtn), "ink-pad-close-btn");
 
     g_signal_connect(this->impl->heightBtn, "clicked", G_CALLBACK(&Impl::onHeightClicked), this->impl.get());
-    g_signal_connect(this->impl->undoBtn, "clicked", G_CALLBACK(&Impl::onUndoClicked), this);
+    g_signal_connect(this->impl->toolModeBtn, "clicked", G_CALLBACK(&Impl::onToolModeClicked), this);
     g_signal_connect(this->impl->clearBtn, "clicked", G_CALLBACK(&Impl::onClearClicked), this);
     g_signal_connect(this->impl->submitBtn, "clicked", G_CALLBACK(&Impl::onSubmitClicked), this->impl.get());
     g_signal_connect(this->impl->closeBtn, "clicked", G_CALLBACK(&Impl::onCloseClicked), this);
 
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->heightBtn, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(headerBox), this->impl->undoBtn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(headerBox), this->impl->toolModeBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->clearBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->submitBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerBox), this->impl->closeBtn, FALSE, FALSE, 0);
@@ -1157,15 +1335,18 @@ InkPromptPad::InkPromptPad(GtkWidget* refWindow) : impl(std::make_unique<Impl>()
     gtk_style_context_add_class(gtk_widget_get_style_context(canvasArea), "ink-pad-canvas");
     gtk_widget_set_hexpand(canvasArea, TRUE);
     gtk_widget_set_vexpand(canvasArea, FALSE);
+    gtk_widget_set_can_focus(canvasArea, TRUE);
     gtk_widget_add_events(canvasArea,
                           GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                   GDK_BUTTON_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_PROXIMITY_IN_MASK |
-                                  GDK_PROXIMITY_OUT_MASK | GDK_TOUCH_MASK);
+                                  GDK_PROXIMITY_OUT_MASK | GDK_TOUCH_MASK | GDK_KEY_PRESS_MASK);
 
     g_signal_connect(canvasArea, "realize", G_CALLBACK(&Impl::onCanvasRealize), this->impl.get());
     g_signal_connect(canvasArea, "unmap", G_CALLBACK(&Impl::onCanvasUnmap), this->impl.get());
     g_signal_connect(canvasArea, "grab-broken-event", G_CALLBACK(&Impl::onCanvasGrabBroken), this->impl.get());
     g_signal_connect(canvasArea, "draw", G_CALLBACK(&Impl::onCanvasDraw), this->impl.get());
+    g_signal_connect(canvasArea, "proximity-in-event", G_CALLBACK(&Impl::onCanvasProximityIn), this->impl.get());
+    g_signal_connect(canvasArea, "key-press-event", G_CALLBACK(&Impl::onCanvasKeyPress), this);
     g_signal_connect(canvasArea, "button-press-event", G_CALLBACK(&Impl::onCanvasButtonPress), this->impl.get());
     g_signal_connect(canvasArea, "motion-notify-event", G_CALLBACK(&Impl::onCanvasMotion), this->impl.get());
     g_signal_connect(canvasArea, "button-release-event", G_CALLBACK(&Impl::onCanvasButtonRelease), this->impl.get());
@@ -1190,6 +1371,7 @@ InkPromptPad::~InkPromptPad() {
     if (!this->impl) {
         return;
     }
+    this->impl->stopHeightAnim();
     this->impl->destroying = true;
     if (this->impl->refWindow) {
         g_object_remove_weak_pointer(G_OBJECT(this->impl->refWindow),
@@ -1219,14 +1401,14 @@ void InkPromptPad::setVisible(bool visible) {
         return;
     }
     if (!visible) {
-        this->impl->resetActivePointerInteraction(/*commitMultiPointStroke=*/true, /*allowAutoExpand=*/false);
-        this->impl->heightTierIdx = 0;
-        this->impl->applyCanvasHeightTier();
+        this->impl->stopHeightAnim();
+        this->impl->resetActivePointerInteraction(/*commitMultiPointStroke=*/true);
     }
     this->impl->visible = visible;
     if (this->impl->root && !this->impl->rootDestroyed) {
         if (visible) {
             gtk_widget_show(this->impl->root);
+            grabCanvasFocus();
         } else {
             gtk_widget_hide(this->impl->root);
         }
@@ -1300,7 +1482,6 @@ void InkPromptPad::addSimulatedStroke(const std::vector<std::pair<double, double
     }
     stroke.recomputeBounds();
     this->impl->strokes.push_back(std::move(stroke));
-    this->impl->maybeAutoExpandOnStrokeEnd(this->impl->strokes.back());
     this->impl->queueCanvasRedraw();
     this->impl->notifyInkChanged();
 }
@@ -1323,12 +1504,49 @@ void InkPromptPad::setOnCloseRequested(std::function<void()> cb) {
     }
 }
 
+void InkPromptPad::setOnToolModeChanged(std::function<void(bool isEraser)> cb) {
+    if (this->impl) {
+        this->impl->onToolModeChanged = std::move(cb);
+    }
+}
+
+void InkPromptPad::setEraserMode(bool eraser) {
+    if (!this->impl || this->impl->eraserToolActive == eraser) {
+        return;
+    }
+    this->impl->eraserToolActive = eraser;
+    if (!eraser) {
+        this->impl->isErasing = false;
+        this->impl->showEraserCursor = false;
+    }
+    this->impl->syncToolModeButton();
+    this->impl->queueCanvasRedraw();
+}
+
+bool InkPromptPad::isEraserMode() const noexcept {
+    return this->impl && this->impl->eraserToolActive;
+}
+
+void InkPromptPad::toggleEraserMode() {
+    if (!this->impl) {
+        return;
+    }
+    setEraserMode(!this->impl->eraserToolActive);
+}
+
+void InkPromptPad::grabCanvasFocus() {
+    if (this->impl && this->impl->canvas && !this->impl->rootDestroyed && gtk_widget_get_can_focus(this->impl->canvas)) {
+        gtk_widget_grab_focus(this->impl->canvas);
+    }
+}
+
 void InkPromptPad::resetHeightTier() {
     if (!this->impl) {
         return;
     }
+    this->impl->customHeightDp = 0.0;
     this->impl->heightTierIdx = 0;
-    this->impl->applyCanvasHeightTier();
+    this->impl->applyCanvasHeightTier(false);
 }
 
 std::string InkPromptPad::renderTightHandwritingBase64(int* outWidthPx, int* outHeightPx) const {

@@ -16,6 +16,7 @@
 
 #include "control/Control.h"
 #include "control/ScrollHandler.h"
+#include "control/actions/ActionDatabase.h"
 #include "control/settings/Settings.h"
 #include "control/tools/EditSelection.h"
 #include "gui/DpiScale.h"
@@ -2216,6 +2217,22 @@ void AcademicTranslatePopover::buildUi() {
                      }),
                      this);
 
+    this->btnSelStrikeout = gtk_button_new_with_label("删除线");
+    gtk_button_set_relief(GTK_BUTTON(this->btnSelStrikeout), GTK_RELIEF_NONE);
+    gtk_widget_set_can_focus(this->btnSelStrikeout, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(this->btnSelStrikeout), "translate-sel-btn");
+    g_signal_connect(this->btnSelStrikeout, "clicked",
+                     G_CALLBACK(+[](GtkButton*, gpointer selfPtr) {
+                         auto* self = static_cast<AcademicTranslatePopover*>(selfPtr);
+                         if (self->mainWindow && self->mainWindow->getPdfToolbox() &&
+                             self->mainWindow->getPdfToolbox()->applySelectionMarkup(PdfMarkupKind::StrikeOut)) {
+                             self->setSourceMeta("已添加删除线");
+                             gtk_widget_hide(self->selectionActionBox);
+                             self->updateOverlayPlacement();
+                         }
+                     }),
+                     this);
+
     this->btnSelCopy = gtk_button_new_with_label("复制原文");
     gtk_button_set_relief(GTK_BUTTON(this->btnSelCopy), GTK_RELIEF_NONE);
     gtk_widget_set_can_focus(this->btnSelCopy, FALSE);
@@ -2235,6 +2252,7 @@ void AcademicTranslatePopover::buildUi() {
 
     gtk_box_pack_start(GTK_BOX(this->selectionActionBox), this->btnSelHighlight, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->selectionActionBox), this->btnSelUnderline, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(this->selectionActionBox), this->btnSelStrikeout, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->selectionActionBox), this->btnSelCopy, FALSE, FALSE, 0);
     gtk_widget_show_all(this->selectionActionBox);
     gtk_widget_set_no_show_all(this->selectionActionBox, TRUE);
@@ -2326,6 +2344,8 @@ void AcademicTranslatePopover::buildUi() {
     gtk_box_pack_start(GTK_BOX(this->lookupBox), this->lookupEntry, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(this->lookupBox), this->chkAutoTranslate, FALSE, FALSE, 0);
     gtk_widget_show_all(this->lookupBox);
+    gtk_widget_set_no_show_all(this->chkAutoTranslate, TRUE);
+    gtk_widget_hide(this->chkAutoTranslate);
     gtk_widget_set_no_show_all(this->lookupBox, TRUE);
     gtk_widget_hide(this->lookupBox);
     gtk_box_pack_start(GTK_BOX(this->translateBodyBox), this->lookupBox, FALSE, FALSE, 0);
@@ -3574,6 +3594,23 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
         }
         this->updateOverlayPlacement();
     });
+    this->inkPromptPad->setOnToolModeChanged([this](bool isEraser) {
+        if (!this->aliveToken || !*this->aliveToken || !this->mainWindow) return;
+        if (this->mainWindow->isReaderMode()) {
+            const ToolType next = isEraser ? TOOL_ERASER : this->mainWindow->getLastSmartInkDrawTool();
+            this->mainWindow->setSmartInkToolType(next);
+        } else if (this->control && this->control->getToolHandler() && this->control->getActionDatabase()) {
+            ToolHandler* th = this->control->getToolHandler();
+            ToolType next = TOOL_ERASER;
+            if (!isEraser) {
+                next = th->getLastWritingToolType();
+                if (next != TOOL_PEN && next != TOOL_HIGHLIGHTER) {
+                    next = TOOL_PEN;
+                }
+            }
+            this->control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
+        }
+    });
     gtk_box_pack_start(GTK_BOX(this->aiMainChatBox), this->inkPromptPad->getWidget(), FALSE, FALSE, 0);
 
     // 6. Follow-up input bar + Ink toggle + Send / Stop button
@@ -3598,7 +3635,16 @@ void AcademicTranslatePopover::buildAiUi(GtkWidget* refWin) {
                          if (!self->aliveToken || !*self->aliveToken) return;
                          if (self->currentProviderSupportsVision()) {
                              if (self->inkPromptPad) {
-                                 self->inkPromptPad->setVisible(!self->inkPromptPad->isVisible());
+                                 const bool nextVis = !self->inkPromptPad->isVisible();
+                                 if (nextVis && self->mainWindow) {
+                                     const bool isEr = self->mainWindow->isReaderMode()
+                                                               ? (self->mainWindow->getSmartInkToolType() == TOOL_ERASER)
+                                                               : (self->control && self->control->getToolHandler() &&
+                                                                  self->control->getToolHandler()->getToolType() ==
+                                                                          TOOL_ERASER);
+                                     self->inkPromptPad->setEraserMode(isEr);
+                                 }
+                                 self->inkPromptPad->setVisible(nextVis);
                                  self->syncAiInkToggleButtonUi();
                                  if (self->mainWindow) {
                                      self->mainWindow->ensureRightAiDrawerHealthyWidth();
@@ -6875,7 +6921,13 @@ void AcademicTranslatePopover::showVisionSelection(size_t pageIdx, size_t pdfPag
         }
         if (fromPen && currentProviderSupportsVision() && this->inkPromptPad) {
             this->inkPromptPad->clear();
-            this->inkPromptPad->resetHeightTier();
+            if (this->mainWindow) {
+                const bool isEr = this->mainWindow->isReaderMode()
+                                          ? (this->mainWindow->getSmartInkToolType() == TOOL_ERASER)
+                                          : (this->control && this->control->getToolHandler() &&
+                                             this->control->getToolHandler()->getToolType() == TOOL_ERASER);
+                this->inkPromptPad->setEraserMode(isEr);
+            }
             this->inkPromptPad->setVisible(true);
             syncAiInkToggleButtonUi();
             if (this->mainWindow) {
@@ -7268,7 +7320,8 @@ gboolean AcademicTranslatePopover::onOverlayPosition(GtkOverlay*, GtkWidget* wid
             } else {
                 self->lockedPlacementSide = (spaceBelow >= spaceAbove) ? 1 : -1;
             }
-        } else if (self->lockedPlacementSide == 1 && spaceBelow < h && spaceAbove > spaceBelow) {
+        } else if (self->lockedPlacementSide == 1 && spaceBelow < h && spaceAbove > spaceBelow &&
+                   !(isAi && self->inkPromptPad && self->inkPromptPad->isVisible())) {
             self->lockedPlacementSide = -1;
         }
         // Compute side & horizontal collision avoidance from the FINAL settled rect so bounce never flips X
@@ -7624,6 +7677,16 @@ void AcademicTranslatePopover::hideIfUnpinned() {
 }
 
 bool AcademicTranslatePopover::isVisible() const { return this->visible; }
+
+void AcademicTranslatePopover::syncInkPadEraserMode(bool isEraser) {
+    if (this->inkPromptPad) {
+        this->inkPromptPad->setEraserMode(isEraser);
+    }
+}
+
+bool AcademicTranslatePopover::isInkPadVisible() const {
+    return this->inkPromptPad && this->inkPromptPad->isVisible();
+}
 
 std::string AcademicTranslatePopover::getAiPromptText() const {
     if (!this->aiPromptBuffer) {

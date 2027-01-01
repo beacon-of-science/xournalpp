@@ -181,12 +181,12 @@ auto XournalView::onKeyPressEvent(const KeyEvent& event) -> bool {
     const auto activeMods = state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK);
     if (activeMods == 0 && (keyval == GDK_KEY_e || keyval == GDK_KEY_E)) {
         GtkWidget* focused = control->getGtkWindow() ? gtk_window_get_focus(control->getGtkWindow()) : nullptr;
-        if (!focused || (!GTK_IS_EDITABLE(focused) && !GTK_IS_TEXT_VIEW(focused))) {
-            if (auto* win = control->getWindow(); win && win->isReaderMode()) {
-                const ToolType curr = win->getSmartInkToolType();
-                const ToolType next = (curr == TOOL_ERASER) ? win->getLastSmartInkDrawTool() : TOOL_ERASER;
-                win->setSmartInkToolType(next);
-                win->revealMiniInkBarBriefly();
+        const bool editable = focused && (GTK_IS_EDITABLE(focused) ||
+                                          (GTK_IS_TEXT_VIEW(focused) &&
+                                           gtk_text_view_get_editable(GTK_TEXT_VIEW(focused))));
+        if (!editable) {
+            if (auto* win = control->getWindow()) {
+                win->togglePenEraserShortcut();
                 return true;
             }
             const ToolType curr = control->getToolHandler()->getToolType();

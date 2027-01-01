@@ -148,8 +148,9 @@ void LayerView::draw(const Context& ctx) const {
                         StrokeView(s).draw(blindCtx);
                     }
                     cairo_pattern_t* grp = cairo_pop_group(ctx.cr);
-                    const cairo_operator_t hlOp =
-                            ctx.screenRecolor.has_value() ? CAIRO_OPERATOR_OVER : ctx.highlighterOperator;
+                    const bool useOverForRecolor =
+                            ctx.screenRecolor.has_value() && !ctx.screenRecolor->convertColor(Colors::white).isLight();
+                    const cairo_operator_t hlOp = useOverForRecolor ? CAIRO_OPERATOR_OVER : ctx.highlighterOperator;
                     Color hlCol = first->getColor();
                     if (ctx.screenRecolor.has_value()) {
                         hlCol = ctx.screenRecolor->convertColor(hlCol);

@@ -5,6 +5,7 @@
 #include "MouseInputHandler.h"
 
 #include "control/Control.h"
+#include "control/zoom/ZoomControl.h"
 #include "control/ToolHandler.h"               // for ToolHandler
 #include "control/WorkspaceModeTypes.h"
 #include "control/settings/ButtonConfig.h"     // for ButtonConfig
@@ -71,6 +72,22 @@ auto MouseInputHandler::handleImpl(InputEvent const& event) -> bool {
     }
 
     if (event.type == BUTTON_2_PRESS_EVENT || event.type == BUTTON_3_PRESS_EVENT) {
+        if (event.type == BUTTON_2_PRESS_EVENT && event.button == 1 && xournal && xournal->view &&
+            xournal->view->getControl()) {
+            const auto mods = event.state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK);
+            MainWindow* win = xournal->view->getControl()->getWindow();
+            if (mods == 0 && win && win->isReaderMode() && getPageAtCurrentPosition(event) == nullptr) {
+                if (ZoomControl* zc = xournal->view->getControl()->getZoomControl()) {
+                    if (zc->isZoomFitMode()) {
+                        zc->setZoomFitMode(false);
+                        zc->zoom100();
+                    } else {
+                        zc->setZoomFitMode(true);
+                    }
+                    return true;
+                }
+            }
+        }
         this->actionPerform(event);
         return true;
     }

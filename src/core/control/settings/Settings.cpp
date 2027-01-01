@@ -1194,6 +1194,15 @@ auto Settings::load() -> bool {
         save();
     }
 
+    // One-time v9 selection pill first migration: always show the compact markup pill before expanding AI translation
+    bool v9SelectionPillFirstMigrated = false;
+    if (!ms.getBool("studioV9SelectionPillFirstMigrated", v9SelectionPillFirstMigrated) ||
+        !v9SelectionPillFirstMigrated) {
+        this->translateConfig.autoTranslateOnSelect = false;
+        ms.setBool("studioV9SelectionPillFirstMigrated", true);
+        save();
+    }
+
     // One-time v7 artistic polish migration: refined blue-grey canvas & 266px scholarly sidebar
     bool v7ArtisticMigrated = false;
     if (!ms.getBool("studioV7ArtisticMigrated", v7ArtisticMigrated) || !v7ArtisticMigrated) {

@@ -827,6 +827,9 @@ void XojPageView::onTapEvent(const PositionInputData& pos) {
 }
 
 auto XojPageView::showPdfToolbox(const PositionInputData& pos) -> void {
+    if (auto* pop = this->getXournal()->getControl()->getWindow()->getTranslatePopover()) {
+        pop->hideIfUnpinned();
+    }
     // Convert to the widget-coordinate system
     auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
     auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
@@ -1062,16 +1065,7 @@ auto XojPageView::onButtonReleaseEvent(const PositionInputData& pos) -> bool {
         if (!selection->isFinalized() && selection->finalizeSelectionAndRepaint(pdfToolbox->selectionStyle)) {
             madeTextSelection = !selection->getSelectedText().empty();
             if (madeTextSelection) {
-                const auto& tcfg = control->getSettings()->getTranslateConfig();
-                if (tcfg.autoTranslateOnSelect && control->getWindow()->isReaderMode()) {
-                    pdfToolbox->hide();
-                    auto p = xoj::util::Point{pos.x, pos.y} - this->xournal->getScrollHandling()->getPosition();
-                    auto q = xoj::util::Point{round_cast<int>(p.x), round_cast<int>(p.y)} + this->getPixelPosition();
-                    pdfToolbox->setPosition(q.x, q.y);
-                    pdfToolbox->triggerTranslate(/*hideToolbox=*/true);
-                } else {
-                    showPdfToolbox(pos);
-                }
+                showPdfToolbox(pos);
             }
         }
     }
@@ -1916,14 +1910,25 @@ bool XojPageView::tryOpenTextMarkupAt(double pageX, double pageY) {
             Color color;
             GtkWidget* popover;
         };
-        for (const auto& sw: ToolHandler::HIGHLIGHTER_SWATCHES) {
+        static constexpr std::array<uint32_t, 6> kLineInkColors = {
+                0xFFD9383AU,  // 朱砂红
+                0xFF2563EBU,  // 群青蓝
+                0xFF16A34AU,  // 翡翠绿
+                0xFFD97706U,  // 琥珀橙
+                0xFF7C3AEDU,  // 紫罗兰
+                0xFF1E293BU,  // 墨石黑
+        };
+        const bool isLineMarkup = (m.kind == PdfMarkupKind::Underline || m.kind == PdfMarkupKind::StrikeOut);
+        for (size_t si = 0; si < 6; ++si) {
+            const uint32_t swColor = isLineMarkup ? kLineInkColors[si]
+                                                  : static_cast<uint32_t>(ToolHandler::HIGHLIGHTER_SWATCHES[si].color);
             GtkWidget* cBtn = gtk_button_new();
             gtk_button_set_relief(GTK_BUTTON(cBtn), GTK_RELIEF_NONE);
             gtk_widget_set_can_focus(cBtn, FALSE);
             gtk_widget_set_size_request(cBtn, 32, 32);
             GtkWidget* dot = gtk_drawing_area_new();
             gtk_widget_set_size_request(dot, 22, 22);
-            g_object_set_data(G_OBJECT(dot), "swatch-col", GUINT_TO_POINTER(static_cast<guint>(sw.color)));
+            g_object_set_data(G_OBJECT(dot), "swatch-col", GUINT_TO_POINTER(static_cast<guint>(swColor)));
             g_signal_connect(dot, "draw",
                              G_CALLBACK(+[](GtkWidget* w, cairo_t* cr, gpointer) -> gboolean {
                                  Color c(static_cast<uint32_t>(GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(w), "swatch-col"))));
@@ -1940,7 +1945,7 @@ bool XojPageView::tryOpenTextMarkupAt(double pageX, double pageY) {
                              }),
                              nullptr);
             gtk_container_add(GTK_CONTAINER(cBtn), dot);
-            auto* cctx = new MarkupColorCtx{this, m.id, sw.color, popover};
+            auto* cctx = new MarkupColorCtx{this, m.id, Color(swColor), popover};
             auto onColorClick = +[](GtkButton*, gpointer p) {
                 auto* c = static_cast<MarkupColorCtx*>(p);
                 Document* doc = c->view->xournal->getControl()->getDocument();

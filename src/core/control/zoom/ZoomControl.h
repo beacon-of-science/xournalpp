@@ -154,6 +154,8 @@ public:
     void zoomSequenceChange(double zoom, bool relative, xoj::util::Point<double> scrollVector);
 
     void animateZoomTo(double targetZoom, xoj::util::Point<double> zoomCenter);
+    void handleTouchpadPinchDelta(double deltaY, xoj::util::Point<double> zoomCenter);
+    void zoomScrollSteps(double signedSteps, xoj::util::Point<double> zoomCenter);
     void stopZoomAnimation();
     void invalidatePassiveResizeAnchor();
 
@@ -276,4 +278,8 @@ private:
     gint64 animLastFrameUs = 0;
     guint animTickId = 0;
     GtkWidget* animWidget = nullptr;
+
+    // Continuous precision touchpad pinch state
+    bool touchpadPinchActive = false;
+    guint touchpadPinchEndTimerId = 0;
 };

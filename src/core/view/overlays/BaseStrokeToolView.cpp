@@ -32,7 +32,7 @@ void BaseStrokeToolView::applyScreenRecolor(const Recolor& recolor) {
     const uint8_t origAlpha = this->strokeColor.alpha;
     this->strokeColor = recolor.convertColor(this->strokeColor);
     this->strokeColor.alpha = origAlpha;
-    if (this->isHighlighter) {
+    if (this->isHighlighter && !recolor.convertColor(Colors::white).isLight()) {
         this->cairoOp = CAIRO_OPERATOR_OVER;
     }
 }

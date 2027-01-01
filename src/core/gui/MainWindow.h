@@ -117,6 +117,8 @@ public:
     ToolType getSmartInkToolType() const { return smartInkToolType; }
     ToolType getLastSmartInkDrawTool() const { return lastSmartInkDrawTool; }
     void setSmartInkToolType(ToolType type);
+    void togglePenEraserShortcut();
+    static bool isRecentWin32TouchpadWheel() noexcept;
     void setHighlighterFlatCapMode(bool flatCap);
     void revealMiniInkBarBriefly();
     void notifySmartInkStrokeStart();

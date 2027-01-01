@@ -180,6 +180,194 @@ auto getPopplerSelectionStyle(XojPdfPageSelectionStyle style) -> PopplerSelectio
     return POPPLER_SELECTION_GLYPH;
 }
 
+namespace {
+bool isCjkIdeographCodepoint(gunichar uc) {
+    return (uc >= 0x3400 && uc <= 0x9FFF) || (uc >= 0xF900 && uc <= 0xFAFF) || (uc >= 0x20000 && uc <= 0x2FA1F);
+}
+
+// Poppler returns bloated font /Ascent bounds on CJK/mixed PDF fonts, pushing top edges up into the
+// line above and skewing strikeout midlines upward. Tighten each visual row using the row's CJK 1em
+// median glyph width, then trim any remaining inter-row vertical overlap.
+void calibrateLayoutRowVerticalBounds(PopplerRectangle* rectArray, guint numRects, const char* textBytes) {
+    if (!rectArray || numRects == 0) {
+        return;
+    }
+
+    struct GlyphEntry {
+        guint idx;
+        double cy;
+        double h;
+        double w;
+        bool isCjk;
+    };
+    std::vector<GlyphEntry> entries;
+    entries.reserve(numRects);
+
+    const char* cur = textBytes;
+    for (guint i = 0; i < numRects; ++i) {
+        bool isWs = false;
+        bool isCjk = false;
+        if (cur && *cur != '\0') {
+            const gunichar uc = g_utf8_get_char(cur);
+            isWs = (uc == ' ' || uc == '\t' || uc == '\n' || uc == '\r');
+            isCjk = isCjkIdeographCodepoint(uc);
+            cur = g_utf8_next_char(cur);
+        }
+        const auto& r = rectArray[i];
+        const bool valid = !isWs && std::isfinite(r.x1) && std::isfinite(r.y1) && std::isfinite(r.x2) &&
+                           std::isfinite(r.y2) && (r.x2 > r.x1 + 0.01) && (r.y2 > r.y1 + 0.01);
+        if (valid) {
+            entries.push_back(GlyphEntry{i, 0.5 * (r.y1 + r.y2), r.y2 - r.y1, r.x2 - r.x1, isCjk});
+        }
+    }
+    if (entries.empty()) {
+        return;
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const GlyphEntry& a, const GlyphEntry& b) {
+        return (std::abs(a.cy - b.cy) > 1e-3) ? (a.cy < b.cy) : (a.idx < b.idx);
+    });
+
+    struct RowGroup {
+        double avgCy = 0.0;
+        double avgRefScale = 0.0;
+        double minX = 0.0;
+        double maxX = 0.0;
+        double minY1 = 0.0;
+        double maxY2 = 0.0;
+        std::vector<guint> indices;
+        std::vector<double> cjkWidths;
+    };
+    std::vector<RowGroup> rows;
+    for (const auto& e: entries) {
+        const auto& r = rectArray[e.idx];
+        const double eScale = e.isCjk ? std::min(e.h, e.w * 1.15) : std::min(e.h, 16.0);
+        if (!rows.empty() &&
+            std::abs(e.cy - rows.back().avgCy) <= std::max(2.0, std::max(rows.back().avgRefScale, eScale) * 0.42)) {
+            auto& row = rows.back();
+            const double n = static_cast<double>(row.indices.size());
+            row.avgCy = (row.avgCy * n + e.cy) / (n + 1.0);
+            row.avgRefScale = (row.avgRefScale * n + eScale) / (n + 1.0);
+            row.minX = std::min(row.minX, r.x1);
+            row.maxX = std::max(row.maxX, r.x2);
+            row.minY1 = std::min(row.minY1, r.y1);
+            row.maxY2 = std::max(row.maxY2, r.y2);
+            row.indices.push_back(e.idx);
+            if (e.isCjk) {
+                row.cjkWidths.push_back(e.w);
+            }
+        } else {
+            RowGroup rg;
+            rg.avgCy = e.cy;
+            rg.avgRefScale = eScale;
+            rg.minX = r.x1;
+            rg.maxX = r.x2;
+            rg.minY1 = r.y1;
+            rg.maxY2 = r.y2;
+            rg.indices.push_back(e.idx);
+            if (e.isCjk) {
+                rg.cjkWidths.push_back(e.w);
+            }
+            rows.push_back(std::move(rg));
+        }
+    }
+
+    // Pass 1: tighten bloated CJK / mixed-script rows symmetrically (measured 0.645 top / 0.355 bottom excess)
+    // and inherit em size onto adjacent pure-Latin/digit rows sharing the same bloated raw height.
+    std::vector<double> rowCjkEm(rows.size(), 0.0);
+    std::vector<double> rowRawH(rows.size(), 0.0);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        rowRawH[i] = rows[i].maxY2 - rows[i].minY1;
+        if (!rows[i].cjkWidths.empty()) {
+            std::sort(rows[i].cjkWidths.begin(), rows[i].cjkWidths.end());
+            rowCjkEm[i] = rows[i].cjkWidths[rows[i].cjkWidths.size() / 2];
+        }
+    }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (rowCjkEm[i] > 2.0) {
+            continue;
+        }
+        const double rawH = rowRawH[i];
+        double inheritedEm = 0.0;
+        for (int delta: {-1, 1}) {
+            const long nj = static_cast<long>(i) + delta;
+            if (nj < 0 || nj >= static_cast<long>(rows.size())) {
+                continue;
+            }
+            const size_t j = static_cast<size_t>(nj);
+            if (rowCjkEm[j] > 2.0 && std::abs(rawH - rowRawH[j]) < 0.8 && rawH > rowCjkEm[j] * 1.50) {
+                inheritedEm = rowCjkEm[j];
+                break;
+            }
+        }
+        if (inheritedEm > 2.0) {
+            rowCjkEm[i] = inheritedEm;
+        }
+    }
+
+    for (size_t i = 0; i < rows.size(); ++i) {
+        auto& row = rows[i];
+        const double cjkEm = rowCjkEm[i];
+        const double rawH = row.maxY2 - row.minY1;
+        const double targetH = cjkEm * 1.10;
+        if (cjkEm > 2.0 && rawH > targetH + 0.35) {
+            const double excess = rawH - targetH;
+            const double newY1 = row.minY1 + excess * 0.645;
+            const double newY2 = row.maxY2 - excess * 0.355;
+            if (newY2 > newY1 + 0.5) {
+                row.minY1 = newY1;
+                row.maxY2 = newY2;
+                for (guint idx: row.indices) {
+                    auto& r = rectArray[idx];
+                    r.y1 = std::max(r.y1, newY1);
+                    r.y2 = std::min(r.y2, newY2);
+                    if (r.y2 <= r.y1 + 0.5) {
+                        r.y1 = newY1;
+                        r.y2 = newY2;
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: trim minor vertical overlap between horizontally overlapping adjacent visual rows
+    for (size_t i = 1; i < rows.size(); ++i) {
+        auto& prev = rows[i - 1];
+        auto& curr = rows[i];
+        const double xOv = std::min(prev.maxX, curr.maxX) - std::max(prev.minX, curr.minX);
+        if (xOv <= 4.0) {
+            continue;
+        }
+        const double targetTop = curr.minY1 - 0.6;
+        if (prev.maxY2 > targetTop) {
+            const double ov = prev.maxY2 - targetTop;
+            const double prevH = prev.maxY2 - prev.minY1;
+            const double currH = curr.maxY2 - curr.minY1;
+            if (ov > 0.0 && ov < 0.45 * std::min(prevH, currH)) {
+                const double prevNewY2 = prev.maxY2 - ov * 0.355;
+                const double currNewY1 = curr.minY1 + ov * 0.645;
+                if (prevNewY2 > prev.minY1 + 0.5 && curr.maxY2 > currNewY1 + 0.5) {
+                    prev.maxY2 = prevNewY2;
+                    curr.minY1 = currNewY1;
+                    for (guint idx: prev.indices) {
+                        auto& r = rectArray[idx];
+                        if (r.y2 > prevNewY2) {
+                            r.y2 = std::max(r.y1 + 0.5, prevNewY2);
+                        }
+                    }
+                    for (guint idx: curr.indices) {
+                        auto& r = rectArray[idx];
+                        if (r.y1 < currNewY1) {
+                            r.y1 = std::min(r.y2 - 0.5, currNewY1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+}  // namespace
+
 auto PopplerGlibPage::computeColumnAwareLinearSelection(const XojPdfRectangle& selectRect) -> ColumnSelectionResult {
     ColumnSelectionResult out;
     if (!this->page) {
@@ -205,6 +393,8 @@ auto PopplerGlibPage::computeColumnAwareLinearSelection(const XojPdfRectangle& s
         g_free(rectArray);
         return out;
     }
+
+    calibrateLayoutRowVerticalBounds(rectArray, numRects, textBytes);
 
     struct GlyphItem {
         double x1, y1, x2, y2, cy, h;
@@ -691,20 +881,14 @@ auto PopplerGlibPage::selectText(const XojPdfRectangle& rect, XojPdfPageSelectio
 }
 
 auto PopplerGlibPage::selectTextRegion(const XojPdfRectangle& rect, XojPdfPageSelectionStyle style) -> cairo_region_t* {
-    std::lock_guard guard(*mutex);
-    if (style == XojPdfPageSelectionStyle::Linear) {
-        auto colSel = computeColumnAwareLinearSelection(rect);
-        if (colSel.active && colSel.region) {
-            return cairo_region_copy(colSel.region.get());
-        }
+    auto sel = selectTextLines(rect, style);
+    if (sel.region && !cairo_region_is_empty(sel.region.get())) {
+        return cairo_region_copy(sel.region.get());
     }
+    std::lock_guard guard(*mutex);
     PopplerRectangle pRect = {rect.x1, rect.y1, rect.x2, rect.y2};
     const auto pStyle = getPopplerSelectionStyle(style);
-    // The computed region is technically wrong for
-    // XojPdfPageSelectionStyle::Area, but there is no selection preview with
-    // area select.
-    cairo_region_t* region = poppler_page_get_selected_region(page, 1.0, pStyle, &pRect);
-    return region;
+    return poppler_page_get_selected_region(page, 1.0, pStyle, &pRect);
 }
 
 namespace {
@@ -735,30 +919,38 @@ auto PopplerGlibPage::selectTextLines(const XojPdfRectangle& selectRect, XojPdfP
     if (style == XojPdfPageSelectionStyle::Area) {
         // We always want to select in the "proper" rectangle.
         PopplerRectangle area{rect.x1, rect.y1, rect.x2, rect.y2};
-        if (!poppler_page_get_text_layout_for_area(this->page, &area, &rectArray, &numRects)) {
+        if (!poppler_page_get_text_layout_for_area(this->page, &area, &rectArray, &numRects) || !rectArray ||
+            numRects == 0) {
+            g_free(rectArray);
             return {xoj::util::CairoRegionSPtr(cairo_region_create(), xoj::util::adopt), textRects};
         }
     } else {
-        if (!poppler_page_get_text_layout(this->page, &rectArray, &numRects)) {
+        if (!poppler_page_get_text_layout(this->page, &rectArray, &numRects) || !rectArray || numRects == 0) {
+            g_free(rectArray);
             return {xoj::util::CairoRegionSPtr(cairo_region_create(), xoj::util::adopt), textRects};
         }
     }
 
     // construct the region later for area selection, but use poppler's region
-    // for other selection styles
+    // for other selection styles (rawRegion is used for exact glyph hit-testing)
     cairo_region_t* region = nullptr;
     if (style != XojPdfPageSelectionStyle::Area) {
-        // do not use the "proper" rectangle here as it may be different from the actual selection.
-        region = selectTextRegion(selectRect, style);
+        PopplerRectangle pRect = {selectRect.x1, selectRect.y1, selectRect.x2, selectRect.y2};
+        region = poppler_page_get_selected_region(this->page, 1.0, getPopplerSelectionStyle(style), &pRect);
     }
 
     const auto isSameLine = [&](const auto& r1, const auto& r2) {
-        const auto eps = 1e-5;
+        const auto eps = 1e-3;
         return std::abs(r1.y1 - r2.y1) < eps && std::abs(r1.y2 - r2.y2) < eps;
     };
 
-    PopplerRectangle prevRect = rectArray[0];
     if (style == XojPdfPageSelectionStyle::Area) {
+        PopplerRectangle area{rect.x1, rect.y1, rect.x2, rect.y2};
+        char* textBytes = poppler_page_get_text_for_area(this->page, &area);
+        calibrateLayoutRowVerticalBounds(rectArray, numRects, textBytes);
+        g_free(textBytes);
+
+        PopplerRectangle prevRect = rectArray[0];
         // helper to add only those rectangles that have nonempty intersection with the selected area
         const auto addTextRectsInArea = [&](const PopplerRectangle& r) {
             auto x1 = std::max(rect.x1, r.x1);
@@ -776,13 +968,10 @@ auto PopplerGlibPage::selectTextLines(const XojPdfRectangle& selectRect, XojPdfP
         for (guint i = 1; i < numRects; i++) {
             PopplerRectangle nextRect = rectArray[i];
             if (isSameLine(prevRect, nextRect)) {
-                // Merge if both prev & next rectangles are in bounds. Note that
-                // only x is checked since rectArray was constructed for the
-                // selected area.
                 bool shouldMerge = (rect.x1 <= prevRect.x1 && prevRect.x2 <= rect.x2 && rect.x1 <= nextRect.x1 &&
                                     nextRect.x2 <= rect.x2);
                 if (shouldMerge) {
-                    prevRect.x1 = std::min(prevRect.x1, nextRect.x2);
+                    prevRect.x1 = std::min(prevRect.x1, nextRect.x1);
                     prevRect.x2 = std::max(prevRect.x2, nextRect.x2);
                     continue;
                 }
@@ -803,34 +992,57 @@ auto PopplerGlibPage::selectTextLines(const XojPdfRectangle& selectRect, XojPdfP
             cairo_region_union_rectangle(region, &crect);
         }
     } else {
-        // this is for all other styles (e.g., linear)
+        // Keep a raw copy for Poppler region hit-testing, while emitting calibrated vertical bounds.
+        std::vector<PopplerRectangle> rawRects(rectArray, rectArray + numRects);
+        char* textBytes = poppler_page_get_text(this->page);
+        calibrateLayoutRowVerticalBounds(rectArray, numRects, textBytes);
+        g_free(textBytes);
 
-        // helper to add only those rectangles that are contained in the selection region
-        const auto addTextRectsInRegion = [&](const PopplerRectangle& r) {
-            auto crect = cairoRectFromDouble(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
+        const auto addCalibratedRectInRegion = [&](const PopplerRectangle& rawR, const PopplerRectangle& calR) {
+            auto crect = cairoRectFromDouble(rawR.x1, rawR.y1, rawR.x2 - rawR.x1, rawR.y2 - rawR.y1);
             if (cairo_region_contains_rectangle(region, &crect) == CAIRO_REGION_OVERLAP_IN) {
-                textRects.emplace_back(r.x1, r.y1, r.x2, r.y2);
+                textRects.emplace_back(calR.x1, calR.y1, calR.x2, calR.y2);
             }
         };
 
-        // construct the text rectangles
+        PopplerRectangle prevRaw = rawRects[0];
+        PopplerRectangle prevCal = rectArray[0];
         for (guint i = 1; i < numRects; i++) {
-            PopplerRectangle nextRect = rectArray[i];
-            if (isSameLine(prevRect, nextRect)) {
-                // merge the rectangles if they, when combined, are contained in the selection region
-                auto x1 = std::min(prevRect.x1, nextRect.x2);
-                auto x2 = std::max(prevRect.x2, nextRect.x2);
-                auto crect = cairoRectFromDouble(x1, prevRect.y1, x2 - x1, prevRect.y2 - prevRect.y1);
+            const PopplerRectangle& nextRaw = rawRects[i];
+            const PopplerRectangle& nextCal = rectArray[i];
+            if (isSameLine(prevRaw, nextRaw)) {
+                auto x1 = std::min(prevRaw.x1, nextRaw.x1);
+                auto x2 = std::max(prevRaw.x2, nextRaw.x2);
+                auto crect = cairoRectFromDouble(x1, prevRaw.y1, x2 - x1, prevRaw.y2 - prevRaw.y1);
                 if (cairo_region_contains_rectangle(region, &crect) == CAIRO_REGION_OVERLAP_IN) {
-                    prevRect.x1 = x1;
-                    prevRect.x2 = x2;
+                    prevRaw.x1 = x1;
+                    prevRaw.x2 = x2;
+                    prevCal.x1 = std::min(prevCal.x1, nextCal.x1);
+                    prevCal.x2 = std::max(prevCal.x2, nextCal.x2);
+                    prevCal.y1 = std::min(prevCal.y1, nextCal.y1);
+                    prevCal.y2 = std::max(prevCal.y2, nextCal.y2);
                     continue;
                 }
             }
-            addTextRectsInRegion(prevRect);
-            prevRect = nextRect;
+            addCalibratedRectInRegion(prevRaw, prevCal);
+            prevRaw = nextRaw;
+            prevCal = nextCal;
         }
-        addTextRectsInRegion(prevRect);
+        addCalibratedRectInRegion(prevRaw, prevCal);
+
+        if (!textRects.empty()) {
+            cairo_region_t* calRegion = cairo_region_create();
+            for (const XojPdfRectangle& r: textRects) {
+                const int ix1 = static_cast<int>(std::floor(std::min(r.x1, r.x2)));
+                const int iy1 = static_cast<int>(std::floor(std::min(r.y1, r.y2)));
+                const int ix2 = static_cast<int>(std::ceil(std::max(r.x1, r.x2)));
+                const int iy2 = static_cast<int>(std::ceil(std::max(r.y1, r.y2)));
+                cairo_rectangle_int_t crect{ix1, iy1, std::max(1, ix2 - ix1), std::max(1, iy2 - iy1)};
+                cairo_region_union_rectangle(calRegion, &crect);
+            }
+            cairo_region_destroy(region);
+            region = calRegion;
+        }
     }
 
     g_free(rectArray);

@@ -36,6 +36,11 @@ public:
     void setOnInkChanged(std::function<void(bool hasInkNow)> cb);
     void setOnSubmitRequested(std::function<void()> cb);
     void setOnCloseRequested(std::function<void()> cb);
+    void setOnToolModeChanged(std::function<void(bool isEraser)> cb);
+    void setEraserMode(bool eraser);
+    bool isEraserMode() const noexcept;
+    void toggleEraserMode();
+    void grabCanvasFocus();
     void resetHeightTier();
 
     std::string renderTightHandwritingBase64(int* outWidthPx = nullptr, int* outHeightPx = nullptr) const;

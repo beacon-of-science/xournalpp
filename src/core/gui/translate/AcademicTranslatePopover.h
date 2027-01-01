@@ -93,6 +93,8 @@ public:
     void injectStreamingDeltaForTest(const std::string& delta);
     void setAiHistoryTurnForTest(const std::string& role, const std::string& text);
     bool isAiMode() const { return this->panelMode == PanelMode::AiAssistant; }
+    void syncInkPadEraserMode(bool isEraser);
+    bool isInkPadVisible() const;
 
     void hide();
     void hideIfUnpinned();
@@ -358,6 +360,7 @@ private:
     GtkWidget* btnSelHighlight = nullptr;
     GtkWidget* selHlDot = nullptr;
     GtkWidget* btnSelUnderline = nullptr;
+    GtkWidget* btnSelStrikeout = nullptr;
     GtkWidget* btnSelCopy = nullptr;
     GtkWidget* lookupBox = nullptr;
     GtkWidget* lookupEntry = nullptr;

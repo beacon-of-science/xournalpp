@@ -24,6 +24,35 @@
 #include "util/glib_casts.h"            // for wrap_for_g_callback
 
 
+namespace {
+bool isPrecisionTouchpadScrollEvent(GdkEventScroll* event, gint64 nowUs, gint64& lastTouchpadStreamUs,
+                                    gint64& lastSmoothEventUs) {
+    if (!event || event->direction != GDK_SCROLL_SMOOTH) {
+        return false;
+    }
+    const bool recentWin32Pad = MainWindow::isRecentWin32TouchpadWheel();
+    GdkDevice* src = gdk_event_get_source_device(reinterpret_cast<GdkEvent*>(event));
+    const GdkInputSource srcType = src ? gdk_device_get_source(src) : GDK_SOURCE_MOUSE;
+    const double adx = std::abs(event->delta_x);
+    const double ady = std::abs(event->delta_y);
+    const double mag = std::max(adx, ady);
+    const bool dualAxis = (adx > 1e-4 && ady > 1e-4);
+    const bool fineStep = (mag > 1e-5 && mag < 0.48);
+    const bool nonHalfStep = (std::abs(std::fmod(mag * 2.0, 1.0)) > 0.03 &&
+                              std::abs(std::fmod(mag * 2.0, 1.0) - 1.0) > 0.03);
+    const bool activeStream = (lastTouchpadStreamUs > 0) && ((nowUs - lastTouchpadStreamUs) < 160000);
+    const bool highFreqSmooth = (lastSmoothEventUs > 0) && ((nowUs - lastSmoothEventUs) < 22000);
+    lastSmoothEventUs = nowUs;
+
+    const bool isPad = recentWin32Pad || srcType == GDK_SOURCE_TOUCHPAD || srcType == GDK_SOURCE_TOUCHSCREEN ||
+                       dualAxis || fineStep || (activeStream && nonHalfStep) || highFreqSmooth;
+    if (isPad) {
+        lastTouchpadStreamUs = nowUs;
+    }
+    return isPad;
+}
+}  // namespace
+
 auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, ZoomControl* zoom) -> bool {
     auto state =
             gdk_event_get_modifier_state(reinterpret_cast<GdkEvent*>(event)) & gtk_accelerator_get_default_mod_mask();
@@ -33,13 +62,30 @@ auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, Z
         return true;
     }
 
+    static gint64 lastTouchpadStreamUs = 0;
+    static gint64 lastSmoothEventUs = 0;
+    const gint64 nowUs = g_get_monotonic_time();
+
     if (state & GDK_CONTROL_MASK) {
-        auto direction =
-                (event->direction == GDK_SCROLL_UP || (event->direction == GDK_SCROLL_SMOOTH && event->delta_y < 0)) ?
-                        ZOOM_IN :
-                        ZOOM_OUT;
         xoj::util::Point<double> center;
         gdk_event_get_coords((GdkEvent*)event, &center.x, &center.y);
+        if (event->direction == GDK_SCROLL_SMOOTH) {
+            const bool isPad = isPrecisionTouchpadScrollEvent(event, nowUs, lastTouchpadStreamUs, lastSmoothEventUs);
+            // Ignore terminal zero-delta frames emitted when fingers lift off a Precision Touchpad.
+            if (std::abs(event->delta_y) < 1e-5) {
+                if (isPad) {
+                    zoom->handleTouchpadPinchDelta(0.0, center);
+                }
+                return true;
+            }
+            if (isPad) {
+                zoom->handleTouchpadPinchDelta(event->delta_y, center);
+            } else {
+                zoom->zoomScrollSteps(-event->delta_y, center);
+            }
+            return true;
+        }
+        auto direction = (event->direction == GDK_SCROLL_UP) ? ZOOM_IN : ZOOM_OUT;
         zoom->zoomScroll(direction, center);
         return true;
     }
@@ -54,11 +100,6 @@ auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, Z
     } else {
         return zoom->isZoomPresentationMode();
     }
-
-    // Distinct physics: discrete notched mouse wheel glides smoothly (~92dp, tau=30ms, instant reversal);
-    // precision touchpad streams pass fractional deltas straight through 1:1 with zero extra lag/inertia.
-    static gint64 lastTouchpadStreamUs = 0;
-    const gint64 nowUs = g_get_monotonic_time();
 
     double dx = 0.0;
     double dy = 0.0;
@@ -75,29 +116,9 @@ auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, Z
     } else if (event->direction == GDK_SCROLL_SMOOTH) {
         dx = event->delta_x;
         dy = event->delta_y;
-        GdkDevice* src = gdk_event_get_source_device(reinterpret_cast<GdkEvent*>(event));
-        const GdkInputSource srcType = src ? gdk_device_get_source(src) : GDK_SOURCE_MOUSE;
-        if (srcType == GDK_SOURCE_TOUCHPAD || srcType == GDK_SOURCE_TOUCHSCREEN) {
-            isTouchpad = true;
-        } else {
-            const double adx = std::abs(dx);
-            const double ady = std::abs(dy);
-            const double mag = std::max(adx, ady);
-            const bool dualAxis = (adx > 1e-4 && ady > 1e-4);
-            const bool fineStep = (mag > 1e-5 && mag < 0.48);
-            const bool nonHalfStep = (std::abs(std::fmod(mag * 2.0, 1.0)) > 0.03 &&
-                                      std::abs(std::fmod(mag * 2.0, 1.0) - 1.0) > 0.03);
-            const bool activeStream = (nowUs - lastTouchpadStreamUs) < 140000;
-            if (dualAxis || fineStep || (activeStream && nonHalfStep)) {
-                isTouchpad = true;
-            }
-        }
+        isTouchpad = isPrecisionTouchpadScrollEvent(event, nowUs, lastTouchpadStreamUs, lastSmoothEventUs);
     } else {
         return false;
-    }
-
-    if (isTouchpad) {
-        lastTouchpadStreamUs = nowUs;
     }
 
     if ((state & GDK_SHIFT_MASK) && std::abs(dx) < 1e-6 && std::abs(dy) > 1e-6) {
@@ -114,13 +135,9 @@ auto onScrolledwindowMainScrollEvent(GtkWidget* widget, GdkEventScroll* event, Z
                               zoom->control->getSettings()->isReduceMotionEnabled();
 
     if (isTouchpad) {
-        ScrollHandling* sh = zoom->view->getScrollHandling();
-        const double pageW = std::max(200.0, gtk_adjustment_get_page_size(sh->getHorizontal()));
-        const double pageH = std::max(200.0, gtk_adjustment_get_page_size(sh->getVertical()));
-        const double unitX = std::min(std::pow(pageW, 2.0 / 3.0), pageW * 0.5);
-        const double unitY = std::min(std::pow(pageH, 2.0 / 3.0), pageH * 0.5);
-        ScrollProfiler::instance().record(ScrollProfileEvent::InputTouchpad, dy, dy * unitY, 1);
-        layout->applyDirectTouchpadDelta(dx * unitX, dy * unitY);
+        const double padUnitPx = StudioDpi::dpf(108.0, widget);
+        ScrollProfiler::instance().record(ScrollProfileEvent::InputTouchpad, dy, dy * padUnitPx, 1);
+        layout->applyDirectTouchpadDelta(dx * padUnitPx, dy * padUnitPx);
     } else {
         const double notchPx = StudioDpi::dp(92.0, widget);
         ScrollProfiler::instance().record(ScrollProfileEvent::InputWheel, dy, dy * notchPx, reduceMotion ? 2 : 0);
@@ -176,6 +193,11 @@ auto ZoomControl::withZoomStep(ZoomDirection direction, double zoomStep) const -
 
 ZoomControl::~ZoomControl() {
     stopZoomAnimation();
+    if (this->touchpadPinchEndTimerId != 0) {
+        g_source_remove(this->touchpadPinchEndTimerId);
+        this->touchpadPinchEndTimerId = 0;
+    }
+    this->touchpadPinchActive = false;
     if (this->passiveZoomUnblockTimerId != 0) {
         g_source_remove(this->passiveZoomUnblockTimerId);
         this->passiveZoomUnblockTimerId = 0;
@@ -214,12 +236,77 @@ void ZoomControl::invalidatePassiveResizeAnchor() {
 
 void ZoomControl::stopZoomAnimation() {
     detachAnimWidget();
+    if (this->touchpadPinchEndTimerId != 0) {
+        g_source_remove(this->touchpadPinchEndTimerId);
+        this->touchpadPinchEndTimerId = 0;
+    }
+    if (this->touchpadPinchActive) {
+        this->touchpadPinchActive = false;
+        if (isZoomSequenceActive()) {
+            endZoomSequence();
+        }
+    }
     if (this->zoomAnimating) {
         this->zoomAnimating = false;
         if (isZoomSequenceActive()) {
             endZoomSequence();
         }
     }
+}
+
+void ZoomControl::handleTouchpadPinchDelta(double deltaY, xoj::util::Point<double> zoomCenter) {
+    if (this->zoomPresentationMode) {
+        return;
+    }
+    if (this->zoomAnimating) {
+        detachAnimWidget();
+        this->zoomAnimating = false;
+    }
+    if (this->isZoomFitMode()) {
+        this->setZoomFitMode(false);
+    }
+    if (!this->touchpadPinchActive || !this->isZoomSequenceActive()) {
+        startZoomSequence(zoomCenter);
+        this->touchpadPinchActive = true;
+    }
+    if (std::abs(deltaY) >= 1e-5) {
+        xoj::util::Point<double> panVec = zoomCenter - this->zoomWidgetPos;
+        if (std::hypot(panVec.x, panVec.y) > 96.0) {
+            startZoomSequence(zoomCenter);
+            panVec = {0.0, 0.0};
+        }
+        const double factor = std::clamp(std::exp(-deltaY * 0.22), 0.78, 1.28);
+        const double nextZoom = std::clamp(this->zoom * factor, this->zoomMin, this->zoomMax);
+        zoomSequenceChange(nextZoom, false, panVec);
+    }
+    if (this->touchpadPinchEndTimerId != 0) {
+        g_source_remove(this->touchpadPinchEndTimerId);
+        this->touchpadPinchEndTimerId = 0;
+    }
+    auto onPinchEndTimeout = +[](gpointer selfPtr) -> gboolean {
+        auto* self = static_cast<ZoomControl*>(selfPtr);
+        self->touchpadPinchEndTimerId = 0;
+        self->touchpadPinchActive = false;
+        if (self->isZoomSequenceActive()) {
+            self->endZoomSequence();
+        }
+        self->flushPassiveZoomRerender();
+        return G_SOURCE_REMOVE;
+    };
+    this->touchpadPinchEndTimerId = g_timeout_add(160, onPinchEndTimeout, this);
+}
+
+void ZoomControl::zoomScrollSteps(double signedSteps, xoj::util::Point<double> zoomCenter) {
+    if (this->zoomPresentationMode || std::abs(signedSteps) < 1e-5) {
+        return;
+    }
+    if (this->isZoomFitMode()) {
+        this->setZoomFitMode(false);
+    }
+    const double baseZoom = this->zoomAnimating ? this->animTargetZoom : this->zoom;
+    const double stepFactor = std::max(this->control->getSettings()->getZoomStepScroll() / 100.0, 0.08);
+    const double newZoom = baseZoom * std::pow(1.0 + stepFactor, std::clamp(signedSteps, -6.0, 6.0));
+    animateZoomTo(newZoom, zoomCenter);
 }
 
 void ZoomControl::animateZoomTo(double targetZoom, xoj::util::Point<double> zoomCenter) {

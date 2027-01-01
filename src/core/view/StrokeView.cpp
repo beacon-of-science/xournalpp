@@ -54,8 +54,10 @@ void StrokeView::draw(const Context& ctx) const {
         displayColor = ctx.screenRecolor->convertColor(displayColor);
         displayColor.alpha = origAlpha;
     }
+    const bool useOverForRecolor =
+            ctx.screenRecolor.has_value() && !ctx.screenRecolor->convertColor(Colors::white).isLight();
     const cairo_operator_t effectiveHighlighterOp =
-            ctx.screenRecolor.has_value() ? CAIRO_OPERATOR_OVER : ctx.highlighterOperator;
+            useOverForRecolor ? CAIRO_OPERATOR_OVER : ctx.highlighterOperator;
     const auto surfaceType = cairo_surface_get_type(cairo_get_target(ctx.cr));
     const bool isSvgTarget = (surfaceType == CAIRO_SURFACE_TYPE_SVG);
     const bool isVectorTarget = (surfaceType == CAIRO_SURFACE_TYPE_SVG || surfaceType == CAIRO_SURFACE_TYPE_PDF);

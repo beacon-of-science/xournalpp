@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -1286,6 +1287,9 @@ void startWin32MinimizeAnim(void*& slot, MainWindow* win, HWND hwnd, bool dark, 
     SetTimer(st->hwnd, IDT_WINDOW_ANIM, 8, nullptr);
 }
 
+static std::atomic<gint64> g_lastWin32TouchpadWheelUs{0};
+static std::atomic<gint64> g_lastWin32AnyWheelUs{0};
+
 LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto it = g_win32Subclasses.find(hwnd);
     if (it == g_win32Subclasses.end()) {
@@ -1293,6 +1297,22 @@ LRESULT CALLBACK mainWindowBorderlessSubclassProc(HWND hwnd, UINT msg, WPARAM wP
     }
     WNDPROC orig = it->second.origProc;
     MainWindow* win = it->second.win;
+
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+        const gint64 nowUs = g_get_monotonic_time();
+        const int rawDelta = std::abs(GET_WHEEL_DELTA_WPARAM(wParam));
+        const gint64 prevPadUs = g_lastWin32TouchpadWheelUs.load(std::memory_order_relaxed);
+        const gint64 prevAnyUs = g_lastWin32AnyWheelUs.exchange(nowUs, std::memory_order_relaxed);
+        // Physical notched mouse wheels emit exact multiples of WHEEL_DELTA (120).
+        // Windows Precision Touchpads emit sub-detent deltas, horizontal wheel streams, or <14ms bursts.
+        const bool subDetent = (rawDelta == 0) || ((rawDelta % WHEEL_DELTA) != 0);
+        const bool horizontal = (msg == WM_MOUSEHWHEEL);
+        const bool activePadStream = (prevPadUs > 0 && (nowUs - prevPadUs) < 160000);
+        const bool ultraFastBurst = (prevAnyUs > 0 && (nowUs - prevAnyUs) < 14000 && rawDelta <= WHEEL_DELTA);
+        if (subDetent || horizontal || activePadStream || ultraFastBurst) {
+            g_lastWin32TouchpadWheelUs.store(nowUs, std::memory_order_relaxed);
+        }
+    }
 
     if (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE && win) {
         win->hideSnapLayoutFlyout();
@@ -1968,7 +1988,9 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                                     gtk_revealer_get_reveal_child(GTK_REVEALER(win->searchBarRevealer));
             const bool textEditorOpen = win->xournal && win->xournal->getTextEditor() != nullptr;
             const bool widgetEditableFocused =
-                    focused && (GTK_IS_EDITABLE(focused) || (GTK_IS_TEXT_VIEW(focused) && !textEditorOpen));
+                    focused && (GTK_IS_EDITABLE(focused) ||
+                                (GTK_IS_TEXT_VIEW(focused) &&
+                                 gtk_text_view_get_editable(GTK_TEXT_VIEW(focused)) && !textEditorOpen));
             const bool editableActive = widgetEditableFocused || textEditorOpen;
             GtkWidget* canvasW = win->xournal ? win->xournal->getWidget() : nullptr;
             const bool canvasFocused =
@@ -2075,6 +2097,12 @@ MainWindow::MainWindow(GladeSearchpath* gladeSearchPath, Control* control, GtkAp
                     win->toggleDarkTheme();
                     win->showQuickToolToast(win->isDarkTheme() ? "已切换至深色主题" : "已切换至浅色主题",
                                             Color{0xFF295FCFU}, false);
+                    return TRUE;
+                }
+            }
+            if (mods == 0 && (key->keyval == GDK_KEY_e || key->keyval == GDK_KEY_E)) {
+                if (!editableActive) {
+                    win->togglePenEraserShortcut();
                     return TRUE;
                 }
             }
@@ -5857,6 +5885,8 @@ void MainWindow::initQuickSettingsPopover(GtkWidget* relativeBtn) {
                      }),
                      this);
     gtk_box_pack_start(GTK_BOX(root), this->qsChkAutoTrans, FALSE, FALSE, 0);
+    gtk_widget_set_no_show_all(this->qsChkAutoTrans, TRUE);
+    gtk_widget_hide(this->qsChkAutoTrans);
 
     this->qsChkMenubar = gtk_check_button_new_with_label("显示传统顶部菜单栏（文件 / 编辑 / 视图…）");
     gtk_widget_set_can_focus(this->qsChkMenubar, FALSE);
@@ -6753,7 +6783,7 @@ void MainWindow::initModernHeaderControls(GtkOverlay* overlay) {
         gtk_button_set_relief(GTK_BUTTON(this->btnHeaderTranslate), GTK_RELIEF_NONE);
         gtk_widget_set_can_focus(this->btnHeaderTranslate, FALSE);
         gtk_widget_set_valign(this->btnHeaderTranslate, GTK_ALIGN_CENTER);
-        gtk_widget_set_tooltip_text(this->btnHeaderTranslate, "学术速查（Edge 免 Key 翻译 + 7 万词全学科离线词库）");
+        gtk_widget_set_tooltip_text(this->btnHeaderTranslate, "学术速查（AI 语境精翻 + 7 万词全学科离线词库）");
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderTranslate), "header-translate-btn");
         gtk_style_context_add_class(gtk_widget_get_style_context(this->btnHeaderTranslate), "modern-header-btn");
         GtkWidget* trIcon = gtk_drawing_area_new();
@@ -8872,6 +8902,9 @@ void MainWindow::syncToolbarForToolState(bool animate) {
         if (this->floatingToolbox) {
             this->floatingToolbox->flagRecalculateSizeRequired();
         }
+    }
+    if (this->translatePopover) {
+        this->translatePopover->syncInkPadEraserMode(isEraser);
     }
     (void)isEraser;
 
@@ -11518,6 +11551,46 @@ void MainWindow::toggleReaderMode() {
                      false, false, true);
 }
 
+bool MainWindow::isRecentWin32TouchpadWheel() noexcept {
+#ifdef _WIN32
+    const gint64 lastUs = g_lastWin32TouchpadWheelUs.load(std::memory_order_relaxed);
+    if (lastUs <= 0) {
+        return false;
+    }
+    return (g_get_monotonic_time() - lastUs) < 180000;
+#else
+    return false;
+#endif
+}
+
+void MainWindow::togglePenEraserShortcut() {
+    if (!this->control || !this->control->getToolHandler()) {
+        return;
+    }
+    if (isReaderMode()) {
+        const ToolType curr = getSmartInkToolType();
+        const ToolType next = (curr == TOOL_ERASER) ? getLastSmartInkDrawTool() : TOOL_ERASER;
+        setSmartInkToolType(next);
+        revealMiniInkBarBriefly();
+        return;
+    }
+    ToolHandler* th = this->control->getToolHandler();
+    const ToolType curr = th->getToolType();
+    ToolType next = TOOL_ERASER;
+    if (curr == TOOL_ERASER) {
+        next = th->getLastWritingToolType();
+        if (next != TOOL_PEN && next != TOOL_HIGHLIGHTER) {
+            next = TOOL_PEN;
+        }
+    }
+    if (this->control->getActionDatabase()) {
+        this->control->getActionDatabase()->fireChangeActionState(Action::SELECT_TOOL, next);
+    }
+    if (this->translatePopover) {
+        this->translatePopover->syncInkPadEraserMode(next == TOOL_ERASER);
+    }
+}
+
 void MainWindow::setSmartInkToolType(ToolType type) {
     if (type != TOOL_PEN && type != TOOL_HIGHLIGHTER && type != TOOL_ERASER) {
         return;
@@ -11527,6 +11600,9 @@ void MainWindow::setSmartInkToolType(ToolType type) {
     this->smartInkToolType = type;
     if (type == TOOL_PEN || type == TOOL_HIGHLIGHTER) {
         this->lastSmartInkDrawTool = type;
+    }
+    if (this->translatePopover) {
+        this->translatePopover->syncInkPadEraserMode(type == TOOL_ERASER);
     }
     const int newIdx = (type == TOOL_HIGHLIGHTER) ? 1 : ((type == TOOL_ERASER) ? 2 : 0);
     if (!isReduceMotionEnabled() && this->miniInkBarBox) {

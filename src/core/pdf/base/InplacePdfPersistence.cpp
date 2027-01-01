@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <cairo-pdf.h>
+#include <glib.h>
 
 #include "config-features.h"
 #include "config.h"
@@ -343,6 +344,35 @@ std::string makePageSubtypeNmKey(size_t origPageIdx, const std::string& subtype,
     return "p" + std::to_string(origPageIdx) + ":" + subtype + ":" + nm;
 }
 
+bool hasCjkLegacyBloatedPdfRect(const PdfTextMarkup& m, size_t rectCount, double w, double h, double& outEffH) {
+    if (rectCount != 1 || m.quoteText.empty() || w <= 2.0 || h <= 2.0) {
+        return false;
+    }
+    size_t cjkCount = 0;
+    size_t visCount = 0;
+    const char* p = m.quoteText.c_str();
+    while (*p != '\0') {
+        const gunichar uc = g_utf8_get_char(p);
+        if (uc != ' ' && uc != '\t' && uc != '\n' && uc != '\r') {
+            ++visCount;
+            if ((uc >= 0x3400 && uc <= 0x9FFF) || (uc >= 0xF900 && uc <= 0xFAFF) ||
+                (uc >= 0x20000 && uc <= 0x2FA1F)) {
+                ++cjkCount;
+            }
+        }
+        p = g_utf8_next_char(p);
+    }
+    if (cjkCount == 0 || visCount < 2) {
+        return false;
+    }
+    const double estEm = w / static_cast<double>(visCount);
+    if (estEm > 3.0 && h > estEm * 1.24) {
+        outEffH = estEm * 1.10;
+        return true;
+    }
+    return false;
+}
+
 void buildMarkupAppearanceStream(QPDF& pdf, QPDFObjectHandle& annot, const PdfTextMarkup& m,
                                  const std::vector<std::array<double, 4>>& pdfRects, double rx1, double ry1,
                                  double rx2, double ry2) {
@@ -352,25 +382,9 @@ void buildMarkupAppearanceStream(QPDF& pdf, QPDFObjectHandle& annot, const PdfTe
     const bool isHl = (m.kind == PdfMarkupKind::Highlight);
     const double alpha = std::clamp(m.opacity, isHl ? 0.18 : 0.40, 1.0);
 
-    std::ostringstream ap;
-    ap.imbue(std::locale::classic());
-    ap << std::fixed << std::setprecision(2);
-    ap << "q\n/GS0 gs\n";
-    ap << cr << " " << cg << " " << cb << " rg " << cr << " " << cg << " " << cb << " RG\n";
-    if (isHl) {
-        for (const auto& r: pdfRects) {
-            ap << r[0] << " " << r[1] << " " << (r[2] - r[0]) << " " << (r[3] - r[1]) << " re f\n";
-        }
-    } else {
-        ap << "1 J\n";
-        for (const auto& r: pdfRects) {
-            const double h = std::max(1.0, r[3] - r[1]);
-            const double lw = std::clamp(h * 0.085, 1.0, 2.2);
-            const double ly = (m.kind == PdfMarkupKind::Underline) ? (r[1] + lw * 0.7) : ((r[1] + r[3]) * 0.5);
-            ap << lw << " w " << r[0] << " " << ly << " m " << r[2] << " " << ly << " l S\n";
-        }
-    }
-    ap << "Q\n";
+    QPDFObjectHandle bboxArr = QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
+            QPDFObjectHandle::newReal(rx1, 2), QPDFObjectHandle::newReal(ry1, 2),
+            QPDFObjectHandle::newReal(rx2, 2), QPDFObjectHandle::newReal(ry2, 2)});
 
     QPDFObjectHandle gsDict = QPDFObjectHandle::newDictionary();
     gsDict.replaceKey("/Type", QPDFObjectHandle::newName("/ExtGState"));
@@ -383,13 +397,63 @@ void buildMarkupAppearanceStream(QPDF& pdf, QPDFObjectHandle& annot, const PdfTe
     QPDFObjectHandle apRes = QPDFObjectHandle::newDictionary();
     apRes.replaceKey("/ExtGState", gsMap);
 
+    std::ostringstream ap;
+    ap.imbue(std::locale::classic());
+    ap << std::fixed << std::setprecision(2);
+    if (isHl) {
+        // Isolate opaque highlight rects inside a Transparency Group so overlapping lines never double-darken
+        // in external PDF viewers before multiplying once with /GS0 alpha.
+        std::ostringstream geom;
+        geom.imbue(std::locale::classic());
+        geom << std::fixed << std::setprecision(2);
+        geom << cr << " " << cg << " " << cb << " rg\n";
+        for (const auto& r: pdfRects) {
+            geom << r[0] << " " << r[1] << " " << (r[2] - r[0]) << " " << (r[3] - r[1]) << " re f\n";
+        }
+        QPDFObjectHandle groupDict = QPDFObjectHandle::newDictionary();
+        groupDict.replaceKey("/Type", QPDFObjectHandle::newName("/Group"));
+        groupDict.replaceKey("/S", QPDFObjectHandle::newName("/Transparency"));
+        groupDict.replaceKey("/CS", QPDFObjectHandle::newName("/DeviceRGB"));
+
+        QPDFObjectHandle fm = pdf.newStream(geom.str());
+        QPDFObjectHandle fmDict = fm.getDict();
+        fmDict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
+        fmDict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
+        fmDict.replaceKey("/BBox", bboxArr);
+        fmDict.replaceKey("/Group", groupDict);
+        fmDict.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
+
+        QPDFObjectHandle xobjMap = QPDFObjectHandle::newDictionary();
+        xobjMap.replaceKey("/Fm0", pdf.makeIndirectObject(fm));
+        apRes.replaceKey("/XObject", xobjMap);
+
+        ap << "q\n/GS0 gs /Fm0 Do\nQ\n";
+    } else {
+        ap << "q\n/GS0 gs\n";
+        ap << cr << " " << cg << " " << cb << " RG\n";
+        ap << "1 J\n";
+        const bool isUl = (m.kind == PdfMarkupKind::Underline);
+        for (const auto& r: pdfRects) {
+            const double w = std::max(1.0, r[2] - r[0]);
+            const double h = std::max(1.0, r[3] - r[1]);
+            double effH = h;
+            double effBottom = r[1];
+            if (hasCjkLegacyBloatedPdfRect(m, pdfRects.size(), w, h, effH)) {
+                const double excess = h - effH;
+                effBottom = r[1] + excess * 0.355;
+            }
+            const double lw = isUl ? std::clamp(effH * 0.072, 1.0, 1.70) : std::clamp(effH * 0.068, 0.95, 1.55);
+            const double ly = isUl ? (effBottom + std::max(0.45, lw * 0.45)) : (effBottom + effH * 0.49);
+            ap << lw << " w " << r[0] << " " << ly << " m " << r[2] << " " << ly << " l S\n";
+        }
+        ap << "Q\n";
+    }
+
     QPDFObjectHandle apStream = pdf.newStream(ap.str());
     QPDFObjectHandle apDict = apStream.getDict();
     apDict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
     apDict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Form"));
-    apDict.replaceKey("/BBox", QPDFObjectHandle::newArray(std::vector<QPDFObjectHandle>{
-                                       QPDFObjectHandle::newReal(rx1, 2), QPDFObjectHandle::newReal(ry1, 2),
-                                       QPDFObjectHandle::newReal(rx2, 2), QPDFObjectHandle::newReal(ry2, 2)}));
+    apDict.replaceKey("/BBox", bboxArr);
     apDict.replaceKey("/Resources", apRes);
 
     QPDFObjectHandle apContainer = QPDFObjectHandle::newDictionary();

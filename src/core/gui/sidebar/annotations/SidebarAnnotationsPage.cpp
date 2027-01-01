@@ -91,7 +91,7 @@ void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double
     cairo_close_path(cr);
 }
 
-enum class BadgeKind { Highlight, Underline, Note, TransNote, Ink };
+enum class BadgeKind { Highlight, Underline, StrikeOut, Note, TransNote, Ink };
 
 GtkWidget* makeTypeBadge(BadgeKind kind, uint32_t rgb, int szPx) {
     GtkWidget* da = gtk_drawing_area_new();
@@ -204,6 +204,15 @@ GtkWidget* makeTypeBadge(BadgeKind kind, uint32_t rgb, int szPx) {
                         cairo_line_to(cr, 18, 3);
                         cairo_move_to(cr, 4, 21);
                         cairo_line_to(cr, 20, 21);
+                        cairo_stroke(cr);
+                        break;
+                    case BadgeKind::StrikeOut:
+                        cairo_move_to(cr, 6, 6);
+                        cairo_line_to(cr, 18, 6);
+                        cairo_move_to(cr, 12, 6);
+                        cairo_line_to(cr, 12, 19);
+                        cairo_move_to(cr, 3, 13);
+                        cairo_line_to(cr, 21, 13);
                         cairo_stroke(cr);
                         break;
                     case BadgeKind::Note:
@@ -902,7 +911,7 @@ void SidebarAnnotationsPage::openMoreMenu(GtkWidget* anchorWidget) {
     static const ExtFilter kExt[6] = {
             {"全部批注", FilterKind::All},
             {"仅高亮", FilterKind::Highlight},
-            {"仅下划线", FilterKind::Underline},
+            {"划线", FilterKind::Underline},
             {"仅便签", FilterKind::Note},
             {"仅译注", FilterKind::TransNote},
             {"仅手写", FilterKind::Ink},
@@ -1505,7 +1514,9 @@ void SidebarAnnotationsPage::rebuildList() {
 
             GtkWidget* body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
             GtkWidget* hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
-            const BadgeKind bk = (m.kind == PdfMarkupKind::Underline) ? BadgeKind::Underline : BadgeKind::Highlight;
+            const BadgeKind bk = (m.kind == PdfMarkupKind::Underline) ? BadgeKind::Underline
+                                 : (m.kind == PdfMarkupKind::StrikeOut) ? BadgeKind::StrikeOut
+                                                                        : BadgeKind::Highlight;
             gtk_box_pack_start(GTK_BOX(hdr), makeTypeBadge(bk, colRgb, badgePx), FALSE, FALSE, 0);
             GtkWidget* typeLbl = gtk_label_new(markupKindLabel(m.kind));
             gtk_style_context_add_class(gtk_widget_get_style_context(typeLbl), "annot-card-type");
